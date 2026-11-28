@@ -167,6 +167,7 @@ class SmartVlcAudioMenuIntegrationTests(unittest.TestCase):
             f"Smart VLC audio menu did not contain one {language} entry",
         )
 
+        selected_label = menu.entrycget(matching_indices[0], "label")
         target_id = self.track_ids[language]
         previous_time = self.player.get_time()
         # Tk Menu.invoke executes the same command installed for a real menu click.
@@ -186,7 +187,7 @@ class SmartVlcAudioMenuIntegrationTests(unittest.TestCase):
             f"Playback did not continue after switching to {language}",
         )
         self.assertEqual(
-            self.mixin._in_app_audio_track.get(), language,
+            self.mixin._in_app_audio_track.get(), selected_label,
             "The displayed track selection did not synchronize with the active VLC track",
         )
         switch_state = getattr(self.mixin, "_in_app_audio_switch", None)
