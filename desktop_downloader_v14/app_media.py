@@ -3767,6 +3767,12 @@ class MediaMixin:
             result = player.video_set_spu(-1)
             if result == -1:
                 raise RuntimeError("VLC rejected subtitle disable")
+            # Do not mark the selector Off until VLC confirms that the native
+            # subtitle track is disabled. A successful setter return alone is
+            # not proof that the playback state changed.
+            active_track = player.video_get_spu()
+            if active_track is not None and active_track >= 0:
+                raise RuntimeError("VLC subtitle track remained active")
         except Exception:
             self._set_in_app_player_status(
                 self._t("Subtitle toggle failed; try again")
