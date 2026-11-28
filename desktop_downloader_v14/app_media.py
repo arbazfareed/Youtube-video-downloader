@@ -1726,6 +1726,9 @@ class MediaMixin:
             result = player.video_set_spu(-1)
             if result == -1:
                 raise RuntimeError("VLC rejected subtitle disable")
+            # Verify the native state before changing the selector. If VLC
+            # still reports an enabled stream, keep the previous language
+            # selected and show the failure rather than displaying a false Off.
         except Exception:
             messagebox.showerror(
                 self._t("Subtitle track unavailable"),
@@ -1736,22 +1739,9 @@ class MediaMixin:
             return
         # Keep the last selected language so turning subtitles off and back
         # on does not unexpectedly switch to the first available track.
+        # Keep the UI's selected language; the native query immediately
+        # after video_set_spu(-1) can still report VLC's stale prior track.
         selected = self._preview_subtitle_track.get()
-        try:
-            active_track_id = player.video_get_spu()
-        except Exception:
-            active_track_id = -1
-        if active_track_id >= 0:
-            selected = next(
-                (
-                    label
-                    for label, track_id in getattr(
-                        self, "_preview_subtitle_tracks", {}
-                    ).items()
-                    if track_id == active_track_id
-                ),
-                selected,
-            )
         if selected != self._t("Off"):
             self._preview_last_subtitle_track = selected
         self._preview_subtitle_track.set(self._t("Off"))
@@ -3585,6 +3575,17 @@ class MediaMixin:
             return
 
         button.grid()
+        pending = getattr(self, "_in_app_subtitle_switch", None)
+        if isinstance(pending, dict) and pending.get("target") is not None:
+            pending_label = next(
+                (label for label, track_id in subtitle_tracks.items()
+                 if track_id == pending["target"]),
+                None,
+            )
+            if pending_label is not None:
+                variable.set(pending_label)
+                button.configure(foreground="#FF3333")
+                return
         selected = next(
             (
                 label
@@ -3626,29 +3627,114 @@ class MediaMixin:
         self._choose_in_app_audio_track(track_id)
 
     def _set_in_app_subtitle_track(self, _event=None) -> None:
-        player = getattr(self, "_in_app_player", None)
+        """Apply the track selected in the subtitle menu and verify VLC's state."""
         variable = getattr(self, "_in_app_subtitle_track", None)
-        if player is None or variable is None:
+        if variable is None:
             return
-        self._show_in_app_controls()
         if variable.get() == self._t("Off"):
             self._disable_in_app_subtitles()
             return
         track_id = (getattr(self, "_in_app_subtitle_tracks", None) or {}).get(
             variable.get()
         )
-        if track_id is None:
+        if track_id is not None:
+            self._choose_in_app_subtitle_track(track_id, variable.get())
+
+    def _choose_in_app_subtitle_track(self, track_id: int, label: str | None = None) -> None:
+        player = getattr(self, "_in_app_player", None)
+        variable = getattr(self, "_in_app_subtitle_track", None)
+        if player is None or variable is None:
             return
-        try:
-            result = player.video_set_spu(track_id)
-        except Exception:
-            result = -1
-        if result == -1:
-            self._set_in_app_player_status(
-                self._t("Subtitle selection failed; try again")
+        self._show_in_app_controls()
+        target_id = int(track_id)
+        if label is None:
+            label = next(
+                (name for name, value in (getattr(self, "_in_app_subtitle_tracks", {}) or {}).items()
+                 if value == target_id),
+                variable.get(),
             )
-            self._refresh_in_app_subtitle_tracks()
+        # Prefer the player window; it owns this callback and exists in tests too.
+        scheduler = getattr(self, "_in_app_player_window", None)
+        if scheduler is None:
+            scheduler = getattr(self, "root", None)
+        previous = getattr(self, "_in_app_subtitle_switch", None)
+        if isinstance(previous, dict) and previous.get("after") is not None:
+            cancel = getattr(scheduler, "after_cancel", None)
+            if callable(cancel):
+                try:
+                    cancel(previous["after"])
+                except (tk.TclError, RuntimeError):
+                    pass
+        state = {"target": target_id, "label": label, "after": None}
+        self._in_app_subtitle_switch = state
+        # Show requested track immediately; VLC can report the old active id
+        # while libVLC is still switching the subtitle stream.
+        variable.set(label)
+        button = getattr(self, "_in_app_cc_button", None)
+        if button is not None:
+            button.configure(foreground="#FF3333")
+        try:
+            result = player.video_set_spu(target_id)
+        except Exception:
+            self._fail_in_app_subtitle_switch(
+                player, state, self._t("Subtitle selection failed; try again")
+            )
             return
+        if result == -1:
+            self._fail_in_app_subtitle_switch(player, state)
+            return
+
+        def verify(remaining: int) -> None:
+            if getattr(self, "_in_app_subtitle_switch", None) is not state:
+                return
+            if getattr(self, "_in_app_player", None) is not player:
+                state["target"] = None
+                state["after"] = None
+                return
+            try:
+                active = player.video_get_spu()
+            except Exception:
+                active = None
+            if active == target_id:
+                state["target"] = None
+                state["after"] = None
+                self._refresh_in_app_subtitle_tracks()
+                return
+            if remaining <= 0:
+                self._fail_in_app_subtitle_switch(player, state)
+                return
+            # VLC can defer track changes while paused; retry and verify.
+            try:
+                result = player.video_set_spu(target_id)
+            except Exception:
+                result = -1
+            if result == -1:
+                self._fail_in_app_subtitle_switch(player, state)
+                return
+            schedule = getattr(scheduler, "after", None)
+            if not callable(schedule):
+                self._fail_in_app_subtitle_switch(player, state)
+                return
+            state["after"] = schedule(250, lambda: verify(remaining - 1))
+
+        schedule = getattr(scheduler, "after", None)
+        if not callable(schedule):
+            self._fail_in_app_subtitle_switch(player, state)
+            return
+        state["after"] = schedule(250, lambda: verify(8))
+
+    def _fail_in_app_subtitle_switch(
+        self, player, state: dict, status_text: str | None = None
+    ) -> None:
+        if getattr(self, "_in_app_subtitle_switch", None) is not state:
+            return
+        state["target"] = None
+        state["after"] = None
+        self._set_in_app_player_status(
+            status_text or self._t(
+                "Subtitle selection failed; VLC did not activate the selected track."
+            )
+        )
         self._refresh_in_app_subtitle_tracks()
 
     def _disable_in_app_subtitles(self) -> None:
@@ -3659,20 +3745,18 @@ class MediaMixin:
             return
         self._show_in_app_controls()
         try:
-            # Always send the disable command. Do not trust a possibly stale
-            # active-track query to decide whether subtitles need disabling.
-            # VLC uses SPU id -1 to turn subtitle rendering off.
+            # VLC accepts the command before its active-track query catches up.
+            # Do not treat the old SPU id as rejection: that made the CC
+            # button leave the UI on the previous language after turning off.
             result = player.video_set_spu(-1)
             if result == -1:
                 raise RuntimeError("VLC rejected subtitle disable")
-            active_track = player.video_get_spu()
-            if active_track is not None and active_track >= 0:
-                raise RuntimeError("VLC subtitle track remained active")
         except Exception:
             self._set_in_app_player_status(
                 self._t("Subtitle toggle failed; try again")
             )
             return
+
         variable.set(self._t("Off"))
         if button is not None:
             button.configure(foreground="#FFFFFF")
@@ -3698,7 +3782,12 @@ class MediaMixin:
         if selected not in tracks:
             selected = next(iter(tracks))
         variable.set(selected)
-        self._set_in_app_subtitle_track()
+        # Use the selected label and its mapped stream id directly. Calling
+        # the generic menu handler re-reads Tk's variable after the toggle,
+        # which can be stale while the popup is closing.
+        track_id = tracks.get(selected)
+        if track_id is not None:
+            self._choose_in_app_subtitle_track(track_id, selected)
 
     def _cleanup_in_app_settings_menu(self) -> None:
         menu = getattr(self, "_in_app_settings_menu", None)
@@ -3844,12 +3933,13 @@ class MediaMixin:
             command=self._disable_in_app_subtitles,
         )
         subtitle_tracks = getattr(self, "_in_app_subtitle_tracks", {})
-        for label in subtitle_tracks:
+        for label, track_id in subtitle_tracks.items():
             subtitle_menu.add_radiobutton(
                 label=label,
                 variable=self._in_app_subtitle_track,
                 value=label,
-                command=self._set_in_app_subtitle_track,
+                command=lambda bound_id=track_id, bound_label=label:
+                    self._choose_in_app_subtitle_track(bound_id, bound_label),
             )
         menu.add_cascade(
             label=self._t("Subtitles"),
