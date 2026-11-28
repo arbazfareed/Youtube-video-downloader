@@ -3663,12 +3663,18 @@ class MediaMixin:
                  if value == target_id),
                 variable.get(),
             )
+        # Prefer the player window; it owns this callback and exists in tests too.
+        scheduler = getattr(self, "_in_app_player_window", None)
+        if scheduler is None:
+            scheduler = getattr(self, "root", None)
         previous = getattr(self, "_in_app_subtitle_switch", None)
         if isinstance(previous, dict) and previous.get("after") is not None:
-            try:
-                self.root.after_cancel(previous["after"])
-            except tk.TclError:
-                pass
+            cancel = getattr(scheduler, "after_cancel", None)
+            if callable(cancel):
+                try:
+                    cancel(previous["after"])
+                except (tk.TclError, RuntimeError):
+                    pass
         state = {"target": target_id, "label": label, "after": None}
         self._in_app_subtitle_switch = state
         # Show requested track immediately; VLC can report the old active id
@@ -3715,9 +3721,17 @@ class MediaMixin:
             if result == -1:
                 self._fail_in_app_subtitle_switch(player, state)
                 return
-            state["after"] = self.root.after(250, lambda: verify(remaining - 1))
+            schedule = getattr(scheduler, "after", None)
+            if not callable(schedule):
+                self._fail_in_app_subtitle_switch(player, state)
+                return
+            state["after"] = schedule(250, lambda: verify(remaining - 1))
 
-        state["after"] = self.root.after(250, lambda: verify(8))
+        schedule = getattr(scheduler, "after", None)
+        if not callable(schedule):
+            self._fail_in_app_subtitle_switch(player, state)
+            return
+        state["after"] = schedule(250, lambda: verify(8))
 
     def _fail_in_app_subtitle_switch(
         self, player, state: dict, status_text: str | None = None
