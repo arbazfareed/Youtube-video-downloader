@@ -16,23 +16,26 @@ import tkinter as tk
 import unittest
 from pathlib import Path
 
-import vlc
-
 from app_media import MediaMixin
 
 
 class SmartVlcAudioMenuIntegrationTests(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
-        # The regular cross-platform unit suite is intentionally headless and
-        # does not install VLC/FFmpeg. Run this test only in the dedicated
-        # integration workflow (xvfb on Linux) or on a real Windows desktop.
-        if os.name != "nt" and not os.environ.get("DISPLAY"):
+        # The real-engine integration workflow runs on Linux under Xvfb.
+        # Windows regression/build jobs do not install the VLC DLL and must
+        # skip this integration-only test before importing the python-vlc shim.
+        if os.name == "nt":
+            raise unittest.SkipTest("real libVLC integration runs in the dedicated Linux workflow")
+        if not os.environ.get("DISPLAY"):
             raise unittest.SkipTest("a Tk display is required for the real VLC integration test")
         ffmpeg = shutil.which("ffmpeg")
         if not ffmpeg:
             raise unittest.SkipTest("ffmpeg is installed only in the dedicated VLC integration job")
 
+        import vlc
+
+        cls.vlc = vlc
         cls._temporary_directory = tempfile.TemporaryDirectory(prefix="smart-vlc-audio-")
         cls.media_path = Path(cls._temporary_directory.name) / "four-language-audio.mka"
         frequencies = (440, 550, 660, 770)
@@ -60,7 +63,7 @@ class SmartVlcAudioMenuIntegrationTests(unittest.TestCase):
         cls._temporary_directory.cleanup()
 
     def setUp(self):
-        self.instance = vlc.Instance(
+        self.instance = self.vlc.Instance(
             "--aout=dummy",
             "--no-video",
             "--no-video-title-show",
