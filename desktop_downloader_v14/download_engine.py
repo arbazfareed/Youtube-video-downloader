@@ -2305,10 +2305,14 @@ def resolve_saved_file(reported: str | Path) -> Path:
 
 
 def _uses_direct_download(source: str, url: str, mode: str) -> bool:
+    from github_links import is_github_archive_download
+
     if source == "direct file":
         return True
     if source != "auto":
         return False
+    if is_github_archive_download(url):
+        return True
     if not _is_direct_file_url(url):
         return False
     return not _is_supported_media_site_url(url)
@@ -2347,8 +2351,17 @@ def download_url(
     custom_headers = parse_custom_headers(custom_headers)
     if not isinstance(retry_policy, RetryPolicy):
         raise ValueError("Retry policy must be a RetryPolicy instance.")
+    from github_links import analyze_github_link
+
+    github_link = analyze_github_link(url)
+    if github_link is not None and github_link.download_url:
+        # GitHub repository/branch archives and blob files use their real file
+        # endpoints; preserve all non-GitHub and informational page URLs.
+        url = github_link.download_url
     parsed = urlsplit(url)
     selected_source = source.lower()
+    if github_link is not None and github_link.download_url:
+        selected_source = "direct file"
     torrent_selected = selected_source in {"torrent/magnet", "torrent"}
     if torrent_selected or selected_source == "auto":
         from torrent_engine import download_torrent, is_torrent_url

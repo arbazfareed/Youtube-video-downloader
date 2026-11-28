@@ -26,5 +26,16 @@ class LinkCompatibilityTests(unittest.TestCase):
         self.assertEqual(result.kind, "torrent/magnet")
 
 
+    def test_github_repository_link_gets_specific_compatibility_hint(self):
+        result = analyze_link("https://github.com/example/project")
+        self.assertTrue(result.valid)
+        self.assertEqual(result.kind, "GitHub repository")
+        self.assertIn("ZIP", result.message)
+
+    def test_github_release_page_explains_assets_instead_of_claiming_direct_file(self):
+        result = analyze_link("https://github.com/example/project/releases/tag/v1")
+        self.assertEqual(result.kind, "GitHub release page")
+        self.assertIn("Assets", result.message)
+
 if __name__ == "__main__":
     unittest.main()
