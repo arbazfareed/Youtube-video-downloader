@@ -74,6 +74,16 @@ def analyze_link(url: str) -> LinkAnalysis:
             return LinkAnalysis(True, kind="torrent/magnet", message="Torrent link; use the torrent source.")
         return LinkAnalysis(False, host=host, message="Enter a valid HTTP(S) URL or magnet URI.")
 
+    from github_links import analyze_github_link
+    github_link = analyze_github_link(value)
+    if github_link is not None:
+        return LinkAnalysis(
+            True,
+            host,
+            f"GitHub {github_link.kind}",
+            message=github_link.note,
+        )
+
     query = {key.lower() for key in parse_qs(parsed.query)}
     playlist = bool(query & _PLAYLIST_KEYS) or any(marker in parsed.path.lower() for marker in ("/playlist", "/album/", "/sets/"))
     leaf = parsed.path.rsplit("/", 1)[-1]
