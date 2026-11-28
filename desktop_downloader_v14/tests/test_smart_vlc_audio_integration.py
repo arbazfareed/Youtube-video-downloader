@@ -7,6 +7,7 @@ sufficient.
 """
 from __future__ import annotations
 
+import os
 import shutil
 import subprocess
 import tempfile
@@ -23,9 +24,14 @@ from app_media import MediaMixin
 class SmartVlcAudioMenuIntegrationTests(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
+        # The regular cross-platform unit suite is intentionally headless and
+        # does not install VLC/FFmpeg. Run this test only in the dedicated
+        # integration workflow (xvfb on Linux) or on a real Windows desktop.
+        if os.name != "nt" and not os.environ.get("DISPLAY"):
+            raise unittest.SkipTest("a Tk display is required for the real VLC integration test")
         ffmpeg = shutil.which("ffmpeg")
         if not ffmpeg:
-            raise RuntimeError("ffmpeg is required for the real VLC audio integration test")
+            raise unittest.SkipTest("ffmpeg is installed only in the dedicated VLC integration job")
 
         cls._temporary_directory = tempfile.TemporaryDirectory(prefix="smart-vlc-audio-")
         cls.media_path = Path(cls._temporary_directory.name) / "four-language-audio.mka"
