@@ -3755,23 +3755,50 @@ class MediaMixin:
             return
         self._show_in_app_controls()
         try:
-            # Always send the disable command. Do not trust a possibly stale
-            # active-track query to decide whether subtitles need disabling.
-            # VLC uses SPU id -1 to turn subtitle rendering off.
+            # VLC accepts the command before its active-track query catches up.
+            # Do not treat the old SPU id as rejection: that made the CC
+            # button leave the UI on the previous language after turning off.
             result = player.video_set_spu(-1)
             if result == -1:
                 raise RuntimeError("VLC rejected subtitle disable")
-            active_track = player.video_get_spu()
-            if active_track is not None and active_track >= 0:
-                raise RuntimeError("VLC subtitle track remained active")
         except Exception:
             self._set_in_app_player_status(
                 self._t("Subtitle toggle failed; try again")
             )
             return
+
+        # Reflect the accepted request immediately; verify asynchronously so
+        # a stale video_get_spu() cannot undo the user's Off selection.
         variable.set(self._t("Off"))
         if button is not None:
             button.configure(foreground="#FFFFFF")
+
+        scheduler = getattr(self, "_in_app_player_window", None)
+        if scheduler is None:
+            scheduler = getattr(self, "root", None)
+        schedule = getattr(scheduler, "after", None)
+        if not callable(schedule):
+            return
+
+        def verify_disabled() -> None:
+            if getattr(self, "_in_app_player", None) is not player:
+                return
+            try:
+                active = player.video_get_spu()
+            except Exception:
+                return
+            if active is not None and active >= 0:
+                self._set_in_app_player_status(
+                    self._t("Subtitle disable is still pending; try again")
+                )
+                if button is not None:
+                    button.configure(foreground="#FF3333")
+
+        try:
+            schedule(300, verify_disabled)
+        except (tk.TclError, RuntimeError):
+            # The player window may close during the delayed verification.
+            pass
 
     def _toggle_in_app_subtitles(self) -> None:
         player = getattr(self, "_in_app_player", None)
