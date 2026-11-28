@@ -1726,6 +1726,12 @@ class MediaMixin:
             result = player.video_set_spu(-1)
             if result == -1:
                 raise RuntimeError("VLC rejected subtitle disable")
+            # Verify the native state before changing the selector. If VLC
+            # still reports an enabled stream, keep the previous language
+            # selected and show the failure rather than displaying a false Off.
+            active_track = player.video_get_spu()
+            if active_track is not None and active_track >= 0:
+                raise RuntimeError("VLC subtitle track remained active")
         except Exception:
             messagebox.showerror(
                 self._t("Subtitle track unavailable"),
@@ -3767,38 +3773,9 @@ class MediaMixin:
             )
             return
 
-        # Reflect the accepted request immediately; verify asynchronously so
-        # a stale video_get_spu() cannot undo the user's Off selection.
         variable.set(self._t("Off"))
         if button is not None:
             button.configure(foreground="#FFFFFF")
-
-        scheduler = getattr(self, "_in_app_player_window", None)
-        if scheduler is None:
-            scheduler = getattr(self, "root", None)
-        schedule = getattr(scheduler, "after", None)
-        if not callable(schedule):
-            return
-
-        def verify_disabled() -> None:
-            if getattr(self, "_in_app_player", None) is not player:
-                return
-            try:
-                active = player.video_get_spu()
-            except Exception:
-                return
-            if active is not None and active >= 0:
-                self._set_in_app_player_status(
-                    self._t("Subtitle disable is still pending; try again")
-                )
-                if button is not None:
-                    button.configure(foreground="#FF3333")
-
-        try:
-            schedule(300, verify_disabled)
-        except (tk.TclError, RuntimeError):
-            # The player window may close during the delayed verification.
-            pass
 
     def _toggle_in_app_subtitles(self) -> None:
         player = getattr(self, "_in_app_player", None)
