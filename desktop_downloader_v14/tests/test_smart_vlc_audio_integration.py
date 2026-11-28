@@ -192,14 +192,14 @@ class SmartVlcAudioMenuIntegrationTests(unittest.TestCase):
             lambda: self.player.is_playing() and self.player.get_time() > previous_time,
             f"Playback did not continue after switching to {language}",
         )
+        self._wait_until(
+            lambda: not isinstance(getattr(self.mixin, "_in_app_audio_switch", None), dict)
+            or self.mixin._in_app_audio_switch.get("target") is None,
+            f"Smart VLC did not confirm the {language} track switch after libVLC activated it",
+        )
         self.assertEqual(
             self.mixin._in_app_audio_track.get(), selected_label,
             "The displayed track selection did not synchronize with the active VLC track",
-        )
-        switch_state = getattr(self.mixin, "_in_app_audio_switch", None)
-        self.assertTrue(
-            not isinstance(switch_state, dict) or switch_state.get("target") is None,
-            f"Smart VLC left the {language} track switch pending after libVLC activated it",
         )
 
     def test_english_to_hindi_and_urdu_switches_real_libvlc_stream(self):
