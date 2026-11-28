@@ -3680,7 +3680,10 @@ class MediaMixin:
         try:
             result = player.video_set_spu(target_id)
         except Exception:
-            result = -1
+            self._fail_in_app_subtitle_switch(
+                player, state, self._t("Subtitle selection failed; try again")
+            )
+            return
         if result == -1:
             self._fail_in_app_subtitle_switch(player, state)
             return
@@ -3716,13 +3719,17 @@ class MediaMixin:
 
         state["after"] = self.root.after(250, lambda: verify(8))
 
-    def _fail_in_app_subtitle_switch(self, player, state: dict) -> None:
+    def _fail_in_app_subtitle_switch(
+        self, player, state: dict, status_text: str | None = None
+    ) -> None:
         if getattr(self, "_in_app_subtitle_switch", None) is not state:
             return
         state["target"] = None
         state["after"] = None
         self._set_in_app_player_status(
-            self._t("Subtitle selection failed; VLC did not activate the selected track.")
+            status_text or self._t(
+                "Subtitle selection failed; VLC did not activate the selected track."
+            )
         )
         self._refresh_in_app_subtitle_tracks()
 
@@ -3773,7 +3780,12 @@ class MediaMixin:
         if selected not in tracks:
             selected = next(iter(tracks))
         variable.set(selected)
-        self._set_in_app_subtitle_track()
+        # Use the selected label and its mapped stream id directly. Calling
+        # the generic menu handler re-reads Tk's variable after the toggle,
+        # which can be stale while the popup is closing.
+        track_id = tracks.get(selected)
+        if track_id is not None:
+            self._choose_in_app_subtitle_track(track_id, selected)
 
     def _cleanup_in_app_settings_menu(self) -> None:
         menu = getattr(self, "_in_app_settings_menu", None)
