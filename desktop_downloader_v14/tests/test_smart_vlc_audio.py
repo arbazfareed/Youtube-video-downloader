@@ -1214,9 +1214,9 @@ class SmartVlcAudioTrackTest(unittest.TestCase):
 
     def test_video_preview_subtitle_toggle_restores_last_selected_track(self):
         player = MagicMock()
-        # First toggle sees the selected track; disabling also reads VLC's
-        # active track. The second toggle sees subtitles disabled.
-        player.video_get_spu.side_effect = [7, 7, -1]
+        # First toggle sees the selected track; disable verification confirms
+        # the native track is off; the second toggle sees subtitles disabled.
+        player.video_get_spu.side_effect = [7, -1, -1]
         player.video_set_spu.return_value = 0
         self.mixin._preview_vlc_player = player
         self.mixin._preview_subtitle_track = _FakeTkVar("English")
@@ -1231,6 +1231,25 @@ class SmartVlcAudioTrackTest(unittest.TestCase):
 
         player.video_set_spu.assert_called_with(7)
         self.assertEqual(self.mixin._preview_subtitle_track.get(), "English")
+
+    def test_video_preview_subtitle_disable_keeps_selection_if_track_remains_active(self):
+        player = MagicMock()
+        player.video_set_spu.return_value = 0
+        player.video_get_spu.return_value = 5
+        self.mixin._preview_vlc_player = player
+        self.mixin._preview_subtitle_track = _FakeTkVar("English")
+        self.mixin._preview_subtitle_tracks = {"English": 5}
+        self.mixin.root = MagicMock()
+        self.mixin._refresh_video_preview_subtitle_tracks = MagicMock()
+
+        with patch("app_media.messagebox.showerror") as showerror:
+            self.mixin._disable_video_preview_subtitles()
+
+        player.video_set_spu.assert_called_once_with(-1)
+        player.video_get_spu.assert_called_once()
+        self.assertEqual(self.mixin._preview_subtitle_track.get(), "English")
+        showerror.assert_called_once()
+        self.mixin._refresh_video_preview_subtitle_tracks.assert_called_once()
 
     def test_video_preview_subtitle_disable_exception_keeps_selection(self):
         player = MagicMock()
