@@ -1,0 +1,38 @@
+name: v14 Smart VLC audio integration
+
+on:
+  pull_request:
+    paths:
+      - "desktop_downloader_v14/app_media.py"
+      - "desktop_downloader_v14/tests/test_smart_vlc_audio_integration.py"
+      - ".github/workflows/v14-vlc-audio-integration.yml"
+  push:
+    branches: [main]
+    paths:
+      - "desktop_downloader_v14/app_media.py"
+      - "desktop_downloader_v14/tests/test_smart_vlc_audio_integration.py"
+      - ".github/workflows/v14-vlc-audio-integration.yml"
+
+jobs:
+  real-libvlc-audio-switch:
+    runs-on: ubuntu-22.04
+    defaults:
+      run:
+        working-directory: desktop_downloader_v14
+    steps:
+      - uses: actions/checkout@v4
+      - name: Install real VLC, FFmpeg, and virtual display
+        run: |
+          sudo apt-get update
+          sudo apt-get install --yes ffmpeg libvlc5 vlc-plugin-base xvfb python3-tk
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+          cache: pip
+          cache-dependency-path: desktop_downloader_v14/requirements.txt
+      - name: Install application dependencies
+        run: python -m pip install -r requirements.txt
+      - name: Run real libVLC multi-language audio switching tests
+        env:
+          PYTHONUNBUFFERED: "1"
+        run: xvfb-run --auto-servernum python -m unittest tests.test_smart_vlc_audio_integration -v
