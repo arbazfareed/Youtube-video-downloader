@@ -217,10 +217,20 @@ class SmartVlcAudioTrackTest(unittest.TestCase):
             mock_menu_instance = MagicMock()
             mock_menu_cls.return_value = mock_menu_instance
             mock_menu_instance.winfo_reqheight.return_value = 100
+            bindings = {}
+            mock_menu_instance.bind.side_effect = (
+                lambda sequence, callback, **kwargs: bindings.setdefault(sequence, callback)
+            )
 
             self.mixin._show_in_app_settings_menu(fake_button)
 
             mock_menu_instance.tk_popup.assert_called_once()
+            # tk_popup is non-blocking: the menu must remain alive so the
+            # user's click can invoke a track-selection command.
+            mock_menu_instance.destroy.assert_not_called()
+            mock_menu_instance.grab_release.assert_not_called()
+            self.assertIs(self.mixin._in_app_settings_menu, mock_menu_instance)
+            bindings["<Unmap>"](None)
             mock_menu_instance.grab_release.assert_called_once()
             mock_menu_instance.destroy.assert_called_once()
             self.mixin._end_in_app_control_interaction.assert_called_once()
@@ -1720,13 +1730,22 @@ class SmartVlcAudioTrackTest(unittest.TestCase):
             menu = menu_cls.return_value
             menu.winfo_reqheight.return_value = 80
             callbacks = []
+            bindings = {}
             menu.add_radiobutton.side_effect = lambda **kwargs: callbacks.append(kwargs["command"])
+            menu.bind.side_effect = (
+                lambda sequence, callback, **kwargs: bindings.setdefault(sequence, callback)
+            )
             self.mixin._show_in_app_audio_menu(button)
 
             menu.tk_popup.assert_called_once_with(120, 136)
             self.assertEqual(len(callbacks), 2)
+            # The menu remains available after tk_popup returns; a real click
+            # now reaches the bound VLC audio stream ID.
+            menu.destroy.assert_not_called()
+            self.assertIs(self.mixin._in_app_settings_menu, menu)
             callbacks[1]()
             self.mixin._choose_in_app_audio_track.assert_called_once_with(2)
+            bindings["<Unmap>"](None)
             menu.grab_release.assert_called_once()
             menu.destroy.assert_called_once()
         self.assertIsNone(self.mixin._in_app_settings_menu)

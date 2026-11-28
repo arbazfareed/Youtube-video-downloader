@@ -1772,14 +1772,23 @@ class MediaMixin:
         self._preview_subtitle_track.set(selected)
         self._set_video_preview_subtitle_track()
 
+    def _finish_video_preview_settings_menu(self, menu) -> None:
+        if getattr(self, "_preview_settings_menu", None) is not menu:
+            return
+        self._preview_settings_menu = None
+        try:
+            menu.grab_release()
+        except Exception:
+            pass
+        try:
+            menu.destroy()
+        except Exception:
+            pass
+
     def _cleanup_video_preview_settings_menu(self) -> None:
         menu = getattr(self, "_preview_settings_menu", None)
         if menu is not None:
-            try:
-                menu.destroy()
-            except Exception:
-                pass
-            self._preview_settings_menu = None
+            self._finish_video_preview_settings_menu(menu)
 
     def _show_video_preview_settings(self, button=None) -> None:
         if button is None:
@@ -1846,13 +1855,20 @@ class MediaMixin:
                 state="disabled",
             )
         menu.add_cascade(label=self._t("Subtitles"), menu=subtitle_menu)
+        menu.bind(
+            "<Unmap>",
+            lambda _event: self._finish_video_preview_settings_menu(menu),
+            add="+",
+        )
         try:
+            # Keep the popup alive until the user dismisses it or chooses an item.
             menu.tk_popup(
                 button.winfo_rootx(),
                 max(0, button.winfo_rooty() - menu.winfo_reqheight()),
             )
-        finally:
-            menu.destroy()
+        except Exception:
+            self._finish_video_preview_settings_menu(menu)
+            raise
 
     def _stop_video_preview(self) -> None:
         self._cleanup_video_preview_settings_menu()
@@ -3789,14 +3805,25 @@ class MediaMixin:
         if track_id is not None:
             self._choose_in_app_subtitle_track(track_id, selected)
 
+    def _finish_in_app_settings_menu(self, menu) -> None:
+        """Release and destroy the settings menu only after Tk has unmapped it."""
+        if getattr(self, "_in_app_settings_menu", None) is not menu:
+            return
+        self._in_app_settings_menu = None
+        try:
+            menu.grab_release()
+        except Exception:
+            pass
+        try:
+            menu.destroy()
+        except Exception:
+            pass
+        self._end_in_app_control_interaction()
+
     def _cleanup_in_app_settings_menu(self) -> None:
         menu = getattr(self, "_in_app_settings_menu", None)
         if menu is not None:
-            try:
-                menu.destroy()
-            except Exception:
-                pass
-            self._in_app_settings_menu = None
+            self._finish_in_app_settings_menu(menu)
 
     def _show_in_app_audio_menu(self, button=None) -> None:
         if button is None or not getattr(self, "_in_app_player_window", None):
@@ -3831,27 +3858,18 @@ class MediaMixin:
             )
         menu.bind(
             "<Unmap>",
-            lambda _event: self._end_in_app_control_interaction(),
+            lambda _event: self._finish_in_app_settings_menu(menu),
             add="+",
         )
         x = button.winfo_rootx()
         y = button.winfo_rooty() - menu.winfo_reqheight() - 4
         try:
-            # tk_popup establishes the menu grab so clicks on track entries
-            # are delivered reliably over the translucent VLC control overlay.
+            # tk_popup returns immediately. Keep the menu alive and grabbed
+            # until Tk emits Unmap after the user selects an item or dismisses it.
             menu.tk_popup(x, max(0, y))
-        finally:
-            try:
-                menu.grab_release()
-            except tk.TclError:
-                pass
-            try:
-                menu.destroy()
-            except tk.TclError:
-                pass
-            if getattr(self, "_in_app_settings_menu", None) is menu:
-                self._in_app_settings_menu = None
-            self._end_in_app_control_interaction()
+        except Exception:
+            self._finish_in_app_settings_menu(menu)
+            raise
 
     def _show_in_app_settings_menu(self, button=None) -> None:
         if button is None or not getattr(self, "_in_app_player_window", None):
@@ -3946,15 +3964,21 @@ class MediaMixin:
             menu=subtitle_menu,
         )
 
+        menu.bind(
+            "<Unmap>",
+            lambda _event: self._finish_in_app_settings_menu(menu),
+            add="+",
+        )
         try:
+            # Do not destroy the menu when tk_popup returns: the popup is
+            # still waiting for the user's selection in Tk's event loop.
             menu.tk_popup(
                 button.winfo_rootx(),
                 max(0, button.winfo_rooty() - menu.winfo_reqheight()),
             )
-        finally:
-            self._end_in_app_control_interaction()
-            menu.grab_release()
-            menu.destroy()
+        except Exception:
+            self._finish_in_app_settings_menu(menu)
+            raise
 
     def _toggle_in_app_fullscreen(self, _event=None) -> str:
         window = getattr(self, "_in_app_player_window", None)

@@ -1115,6 +1115,10 @@ class MediaPlaybackTests(unittest.TestCase):
         app.preview_player_settings_button.winfo_rooty.return_value = 120
         menus = [Mock() for _ in range(4)]
         menus[0].winfo_reqheight.return_value = 80
+        bindings = {}
+        menus[0].bind.side_effect = (
+            lambda sequence, callback, **kwargs: bindings.setdefault(sequence, callback)
+        )
 
         with patch("app_media.tk.Menu", side_effect=menus) as menu_factory:
             MediaMixin._show_video_preview_settings(
@@ -1141,7 +1145,12 @@ class MediaPlaybackTests(unittest.TestCase):
         )
         self.assertEqual(app._preview_subtitle_tracks, {"English": 3})
         menus[0].tk_popup.assert_called_once_with(300, 40)
+        menus[0].destroy.assert_not_called()
+        self.assertIs(app._preview_settings_menu, menus[0])
+        bindings["<Unmap>"](None)
+        menus[0].grab_release.assert_called_once_with()
         menus[0].destroy.assert_called_once_with()
+        self.assertIsNone(app._preview_settings_menu)
 
     def test_dashboard_preview_refreshes_subtitles_without_a_separate_cc_button(self):
         app = MediaMixin()
@@ -1623,6 +1632,10 @@ class MediaPlaybackTests(unittest.TestCase):
         button.winfo_rooty.return_value = 120
         menus = [Mock() for _ in range(4)]
         menus[0].winfo_reqheight.return_value = 90
+        bindings = {}
+        menus[0].bind.side_effect = (
+            lambda sequence, callback, **kwargs: bindings.setdefault(sequence, callback)
+        )
 
         with patch("app_media.tk.Menu", side_effect=menus) as menu_factory:
             MediaMixin._show_in_app_settings_menu(app, button)
@@ -1655,6 +1668,10 @@ class MediaPlaybackTests(unittest.TestCase):
             ["Playback speed", "Audio track", "Subtitles"],
         )
         menus[0].tk_popup.assert_called_once_with(300, 30)
+        menus[0].grab_release.assert_not_called()
+        menus[0].destroy.assert_not_called()
+        self.assertIs(app._in_app_settings_menu, menus[0])
+        bindings["<Unmap>"](None)
         menus[0].grab_release.assert_called_once_with()
         menus[0].destroy.assert_called_once_with()
         app._end_in_app_control_interaction.assert_called_once_with()
