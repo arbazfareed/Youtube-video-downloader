@@ -81,3 +81,6 @@ class GitHubScenarioClassificationTests(unittest.TestCase):
         self.assertIsNone(classify_github_url("https://youtube.com/watch?v=abc"))
         self.assertIsNone(classify_github_url("not a url"))
         self.assertIsNone(classify_github_url("javascript://github.com/owner/project"))
+
+if __name__ == "__main__":
+    unittest.main()
