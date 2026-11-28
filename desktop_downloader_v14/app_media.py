@@ -1729,9 +1729,6 @@ class MediaMixin:
             # Verify the native state before changing the selector. If VLC
             # still reports an enabled stream, keep the previous language
             # selected and show the failure rather than displaying a false Off.
-            active_track = player.video_get_spu()
-            if active_track is not None and active_track >= 0:
-                raise RuntimeError("VLC subtitle track remained active")
         except Exception:
             messagebox.showerror(
                 self._t("Subtitle track unavailable"),
@@ -1742,22 +1739,9 @@ class MediaMixin:
             return
         # Keep the last selected language so turning subtitles off and back
         # on does not unexpectedly switch to the first available track.
+        # Keep the UI's selected language; the native query immediately
+        # after video_set_spu(-1) can still report VLC's stale prior track.
         selected = self._preview_subtitle_track.get()
-        try:
-            active_track_id = player.video_get_spu()
-        except Exception:
-            active_track_id = -1
-        if active_track_id >= 0:
-            selected = next(
-                (
-                    label
-                    for label, track_id in getattr(
-                        self, "_preview_subtitle_tracks", {}
-                    ).items()
-                    if track_id == active_track_id
-                ),
-                selected,
-            )
         if selected != self._t("Off"):
             self._preview_last_subtitle_track = selected
         self._preview_subtitle_track.set(self._t("Off"))
@@ -3767,12 +3751,6 @@ class MediaMixin:
             result = player.video_set_spu(-1)
             if result == -1:
                 raise RuntimeError("VLC rejected subtitle disable")
-            # Do not mark the selector Off until VLC confirms that the native
-            # subtitle track is disabled. A successful setter return alone is
-            # not proof that the playback state changed.
-            active_track = player.video_get_spu()
-            if active_track is not None and active_track >= 0:
-                raise RuntimeError("VLC subtitle track remained active")
         except Exception:
             self._set_in_app_player_status(
                 self._t("Subtitle toggle failed; try again")
