@@ -1717,5 +1717,61 @@ class SmartVlcAudioTrackTest(unittest.TestCase):
         self.mixin._end_in_app_control_interaction.assert_called_once()
 
 
+    def test_subtitle_menu_selection_binds_stream_and_waits_for_vlc_confirmation(self):
+        player = MagicMock()
+        player.video_set_spu.return_value = 0
+        player.video_get_spu.return_value = 2
+        self.mixin._in_app_player = player
+        self.mixin._in_app_subtitle_track = _FakeTkVar("Hindi")
+        self.mixin._in_app_subtitle_tracks = {"Hindi": 1, "English": 2}
+        self.mixin._in_app_cc_button = MagicMock()
+        self.mixin._show_in_app_controls = MagicMock()
+        self.mixin._refresh_in_app_subtitle_tracks = MagicMock()
+
+        self.mixin._choose_in_app_subtitle_track(2, "English")
+
+        player.video_set_spu.assert_called_once_with(2)
+        self.assertEqual(self.mixin._in_app_subtitle_track.get(), "English")
+        self.assertEqual(self.mixin._in_app_subtitle_switch["target"], 2)
+        timer = self.mixin._in_app_subtitle_switch["after"]
+        self.mixin.root.timers[timer]()
+        self.assertIsNone(self.mixin._in_app_subtitle_switch["target"])
+        self.mixin._refresh_in_app_subtitle_tracks.assert_called_once()
+
+    def test_subtitle_selection_rejection_restores_actual_track(self):
+        player = MagicMock()
+        player.video_set_spu.return_value = -1
+        player.video_get_spu.return_value = 1
+        self.mixin._in_app_player = player
+        self.mixin._in_app_subtitle_track = _FakeTkVar("English")
+        self.mixin._in_app_subtitle_tracks = {"Hindi": 1, "English": 2}
+        self.mixin._in_app_player_status = _FakeTkVar("")
+        self.mixin._in_app_cc_button = MagicMock()
+        self.mixin._show_in_app_controls = MagicMock()
+        self.mixin._refresh_in_app_subtitle_tracks = MagicMock()
+
+        self.mixin._choose_in_app_subtitle_track(2, "English")
+
+        self.assertIsNone(self.mixin._in_app_subtitle_switch["target"])
+        self.assertIn("did not activate", self.mixin._in_app_player_status.get())
+        self.mixin._refresh_in_app_subtitle_tracks.assert_called_once()
+
+    def test_pending_subtitle_selection_survives_stale_track_refresh(self):
+        player = MagicMock()
+        player.video_get_spu_description.return_value = [(1, b"Hindi"), (2, b"English")]
+        player.video_get_spu.return_value = 1
+        self.mixin._in_app_player = player
+        self.mixin._in_app_subtitle_track = _FakeTkVar("English")
+        self.mixin._in_app_subtitle_tracks = {"Hindi": 1, "English": 2}
+        self.mixin._in_app_subtitle_switch = {"target": 2, "label": "English", "after": None}
+        self.mixin._in_app_cc_button = MagicMock()
+        self.mixin._set_in_app_player_status = MagicMock()
+
+        self.mixin._refresh_in_app_subtitle_tracks()
+
+        self.assertEqual(self.mixin._in_app_subtitle_track.get(), "English")
+        self.mixin._in_app_cc_button.configure.assert_called_with(foreground="#FF3333")
+
+
 if __name__ == "__main__":
     unittest.main()
