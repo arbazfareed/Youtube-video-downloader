@@ -42,11 +42,13 @@ def normalize_link_text(text: str) -> str:
 def split_pasted_links(text: str) -> list[str]:
     """Return the links in pasted text when it holds two or more.
 
-    Links may be separated by spaces or new lines. Text that mixes links with
+    Links may be separated by spaces, new lines, commas or semicolons (a comma or
+    semicolon at the end of a link is a separator, not part of the address). Text that mixes links with
     ordinary words returns an empty list, so a single odd link still reaches the
     normal validation message instead of being split apart.
     """
-    tokens = (text or "").split()
+    tokens = [token.rstrip(",;") for token in (text or "").split()]
+    tokens = [token for token in tokens if token]     # a lone "," or ";" between links
     if len(tokens) < 2:
         return []
     links = [normalize_link_text(token) for token in tokens]

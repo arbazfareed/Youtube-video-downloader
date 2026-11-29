@@ -79,5 +79,15 @@ class MultiLinkCheckerTests(unittest.TestCase):
         self.assertIn("and 25 more", summary)
 
 
+    def test_links_separated_by_commas_or_semicolons_are_split_cleanly(self):
+        from link_compatibility import split_pasted_links
+        self.assertEqual(split_pasted_links("http://a.com/x.mp4, http://a.com/y.mp4"),
+                         ["http://a.com/x.mp4", "http://a.com/y.mp4"])
+        self.assertEqual(split_pasted_links("http://a.com/x.mp4 , http://a.com/y.mp4 ;\nhttps://b.com/z"),
+                         ["http://a.com/x.mp4", "http://a.com/y.mp4", "https://b.com/z"])
+        self.assertEqual(split_pasted_links("http://a.com/x.mp4;http://a.com/y.mp4"), [])   # no space: left alone
+        self.assertEqual(split_pasted_links("http://a.com/x.mp4, hello"), [])               # words: not a link list
+
+
 if __name__ == "__main__":
     unittest.main()
