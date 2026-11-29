@@ -938,6 +938,8 @@ class UiMixin:
         fill = palette["fill"]
 
         preview = preview_skin.GlowCard(inspector, art, outer)
+        # The card must never collapse: the things below it (attributes, buttons) clip instead.
+        inspector.rowconfigure(2, weight=1, minsize=art.px(256))
         self._preview_card = preview
         self.preview_container = preview
         preview.configure(takefocus=True)
@@ -1276,7 +1278,10 @@ class UiMixin:
                 )
                 splitter.columnconfigure(0, weight=1)
                 splitter.rowconfigure(0, weight=3)
-                splitter.rowconfigure(1, weight=1)
+                # Narrow window: the preview gets a fixed minimum height so the player card
+                # is always usable (on a 1024-wide screen it used to shrink to a thin strip).
+                art = getattr(self, "_preview_art", None)
+                splitter.rowconfigure(1, weight=1, minsize=art.px(330) if art else 330)
             else:
                 self._main_content_frame.grid_forget()
                 self._media_inspector.grid_forget()

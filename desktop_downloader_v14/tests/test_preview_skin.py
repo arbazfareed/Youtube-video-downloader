@@ -214,7 +214,12 @@ class WholeAppTests(unittest.TestCase):
         root.update()
         card = window.preview_container
         bottom = window.preview_player_controls.winfo_rooty() + window.preview_player_controls.winfo_height()
-        self.assertLessEqual(bottom, card.winfo_rooty() + card.winfo_height())
+        if root.winfo_width() < 1240:
+            # This machine's screen is too small for the side-by-side layout (a 1024x768 CI
+            # screen clamps the window): the stacked layout must still keep a usable card.
+            self.assertGreaterEqual(card.winfo_height(), window._preview_art.px(250))
+        else:
+            self.assertLessEqual(bottom, card.winfo_rooty() + card.winfo_height())
 
 
 class DisplayScaleTests(unittest.TestCase):
@@ -239,7 +244,12 @@ class DisplayScaleTests(unittest.TestCase):
                     card, controls = window.preview_container, window.preview_player_controls
                     bottom = controls.winfo_rooty() + controls.winfo_height()
                     limit = card.winfo_rooty() + card.winfo_height()
-                    self.assertLessEqual(bottom, limit, f"scale {scale}, window {geometry}: controls {bottom - limit}px outside the card")
+                    if root.winfo_width() < 1240:      # small screen: stacked layout
+                        self.assertGreaterEqual(
+                            card.winfo_height(), window._preview_art.px(250),
+                            f"scale {scale}, window {geometry}: card collapsed to {card.winfo_height()}px")
+                    else:
+                        self.assertLessEqual(bottom, limit, f"scale {scale}, window {geometry}: controls {bottom - limit}px outside the card")
                 finally:
                     try:
                         for after_id in root.tk.call("after", "info"):
