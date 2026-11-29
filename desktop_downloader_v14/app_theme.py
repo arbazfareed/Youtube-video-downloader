@@ -2,6 +2,8 @@ from __future__ import annotations
 
 import tkinter.font as tkfont
 
+import preview_skin
+
 from app_support import (
     tk,
     ttk,
@@ -334,6 +336,72 @@ class ThemeMixin:
             self._refresh_job_style(job_id)
         self.speed_graph.configure(background=field)
         self._draw_speed_graph()
+        self._apply_preview_skin()
+
+    def _apply_preview_skin(self) -> None:
+        """(Re)colour the Smart VLC Player card for the current theme / contrast / text size."""
+        art = getattr(self, "_preview_art", None)
+        card = getattr(self, "_preview_card", None)
+        if art is None or card is None:
+            return
+        palette = preview_skin.make_palette(self.high_contrast.get())
+        art.set_palette(palette)
+        fill = palette["fill"]
+        font_scale = 2 if self.large_text.get() else 0
+        style = ttk.Style(self.root)
+        preview_skin.style_player_widgets(style, palette, font_scale)
+        card.restyle(style.lookup("Card.TFrame", "background") or "#ffffff")
+        for name in ("_preview_header", "_preview_stage_holder", "preview_player_controls", "_preview_seek_row"):
+            getattr(self, name).configure(background=fill)
+        self.preview_player_timeline.configure(background=fill)
+        self._preview_logo.configure(image=art.logo(28), background=fill)
+        self._preview_title.configure(foreground=palette["text"], background=fill,
+                                      font=("Segoe UI", 11 + font_scale // 2, "bold"))
+        self._fit_preview_title()
+        self._preview_status_pill.restyle(fill)
+        self.preview_video_surface.configure(background=palette["stage"], highlightbackground=palette["stage_border"])
+        self.preview_video_placeholder.configure(background=palette["stage"], foreground=palette["text"])
+        self.preview_image_label.restyle(font_scale)
+        for button in (self.preview_player_play_button, self.preview_player_settings_button,
+                       self.preview_player_fullscreen_button):
+            button.restyle(fill)
+        self.preview_player_volume_slider.restyle(fill)
+        self.preview_player_volume_label.restyle(fill)
+        self._preview_time_pill.restyle(fill)
+        self._preview_volume_icon.configure(background=fill)
+        self._sync_preview_volume_icon()
+        self._preview_videos_section.restyle(fill, font_scale)
+        self._preview_audio_header.configure(background=fill, foreground=palette["muted"])
+        self._preview_status_text.configure(background=fill, foreground=palette["muted"])
+        self._preview_timeline_colors = {
+            "track": palette["track"], "played": palette["accent"], "handle": "#ffffff",
+        }
+        self._draw_video_preview_timeline()
+
+    def _sync_preview_volume_icon(self) -> None:
+        """Speaker icon follows the volume: muted symbol at 0."""
+        icon = getattr(self, "_preview_volume_icon", None)
+        art = getattr(self, "_preview_art", None)
+        if icon is None or art is None:
+            return
+        try:
+            muted = int(float(self.preview_player_volume.get())) <= 0
+        except (tk.TclError, ValueError):
+            return
+        image = art.icon("mute" if muted else "volume", 20, art.palette["icon"])
+        icon.configure(image=image)
+        icon.image = image
+
+    def _toggle_video_preview_mute(self) -> None:
+        """Click on the speaker: mute, click again: back to the previous volume."""
+        current = int(float(self.preview_player_volume.get()))
+        if current > 0:
+            self._preview_volume_before_mute = current
+            target = 0
+        else:
+            target = getattr(self, "_preview_volume_before_mute", 80) or 80
+        self.preview_player_volume.set(target)
+        self._set_video_preview_volume(str(target))
 
     @staticmethod
     def _style_menu(

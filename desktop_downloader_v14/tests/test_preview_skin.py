@@ -1,0 +1,221 @@
+"""The dashboard Smart VLC Player card: drawn icons, glow card, and the widgets that replace
+the old text buttons. Widget tests need a display and skip themselves without one."""
+import sys
+import unittest
+from pathlib import Path
+
+BASE_DIR = Path(__file__).resolve().parent.parent
+if str(BASE_DIR) not in sys.path:
+    sys.path.insert(0, str(BASE_DIR))
+
+import preview_skin
+
+ICONS = ("play", "pause", "volume", "mute", "gear", "fullscreen", "film", "chevron_down", "chevron_up")
+
+
+def _tk():
+    try:
+        import tkinter as tk
+        if not hasattr(tk.Label, "configure"):      # a stub tkinter (headless test runs)
+            raise unittest.SkipTest("tkinter is stubbed")
+        root = tk.Tk()
+        root.withdraw()
+        return tk, root
+    except Exception as error:  # no tkinter / no display
+        raise unittest.SkipTest(f"Tk display unavailable: {error}")
+
+
+class DrawingTests(unittest.TestCase):
+    def test_every_icon_is_drawn_and_icons_differ(self):
+        masks = {}
+        for name in ICONS:
+            mask = preview_skin._glyph(name, 24)
+            self.assertEqual(mask.size, (24, 24))
+            self.assertGreater(mask.getbbox() is not None and sum(mask.histogram()[128:]), 20, name)
+            masks[name] = mask.tobytes()
+        self.assertEqual(len(set(masks.values())), len(ICONS), "two icons look identical")
+
+    def test_big_pictures_have_the_asked_size_and_are_not_blank(self):
+        palette = preview_skin.make_palette()
+        self.assertEqual(preview_skin.render_round_button("play", 28, palette, False).size[0], 28 + 2 * 6)
+        self.assertEqual(preview_skin.render_logo(28, palette).size, (28, 28))
+        art = preview_skin.render_illustration(180, 120, palette)
+        self.assertEqual(art.size, (180, 120))
+        self.assertIsNotNone(art.getchannel("A").getbbox())
+        card = preview_skin.render_card(300, 200, palette, "#ffffff", 12, 16)
+        self.assertEqual(card.size, (300, 200))
+        self.assertEqual(card.getpixel((0, 0)), (255, 255, 255))       # outside corner = page colour
+        self.assertEqual(card.getpixel((150, 100))[:3], preview_skin._rgb(palette["fill"]))
+        self.assertEqual(preview_skin.render_pill(90, 24, palette["pill"], palette["pill_border"], "#0a1731").size, (90, 24))
+
+    def test_high_contrast_palette_has_no_glow_and_same_keys(self):
+        normal, contrast = preview_skin.make_palette(False), preview_skin.make_palette(True)
+        self.assertEqual(set(normal), set(contrast))
+        self.assertEqual(contrast["glow_alpha"], "0")
+        self.assertEqual(contrast["fill"], "#000000")
+
+
+class WidgetTests(unittest.TestCase):
+    def setUp(self):
+        self.tk, self.root = _tk()
+        self.addCleanup(self.root.destroy)
+        self.art = preview_skin.Art(self.root)
+
+    def test_play_button_understands_the_old_text_values(self):
+        button = preview_skin.IconButton(self.root, self.art, "play", 26, round_button=True)
+        for text, kind in (("Pause", "pause"), ("Play", "play"), ("Ⅱ", "pause"), ("▶", "play"), ("Resume?", "play")):
+            button.configure(text=text)
+            self.assertEqual(button.kind, kind, text)
+        self.assertTrue(str(button.cget("image")))
+
+    def test_icon_button_click_disabled_and_keyboard(self):
+        calls = []
+        button = preview_skin.IconButton(self.root, self.art, "gear", 20, command=lambda: calls.append(1))
+        button.invoke()
+        button.configure(state="disabled")
+        button.invoke()
+        self.assertEqual(calls, [1])
+        self.assertEqual(button.cget("state"), "disabled")
+        button.configure(state="normal")
+        button.invoke()
+        self.assertEqual(calls, [1, 1])
+
+    def test_pill_text_follows_configure_and_variable(self):
+        pill = preview_skin.Pill(self.root, self.art, text="80%")
+        pill.configure(text="55%")
+        self.assertEqual(pill.cget("text"), "55%")
+        var = self.tk.StringVar(value="No item selected")
+        bound = preview_skin.Pill(self.root, self.art, textvariable=var, dot=True, max_text=10)
+        var.set("Downloading now, please wait")
+        self.assertEqual(bound.cget("text"), "Downloading now, please wait")   # full text kept, drawn shortened
+
+    def test_slider_drag_wheel_and_limits(self):
+        var = self.tk.IntVar(value=80)
+        seen = []
+        slider = preview_skin.GlowSlider(self.root, self.art, var, command=seen.append)
+        slider.place(x=0, y=0, width=200, height=26)
+        self.root.update_idletasks()
+        self.root.deiconify()
+        self.root.update()
+        slider._step(5)
+        self.assertEqual((var.get(), seen[-1]), (85, "85"))
+        for _ in range(10):
+            slider._step(5)
+        self.assertEqual(var.get(), 100)
+        for _ in range(30):
+            slider._step(-5)
+        self.assertEqual(var.get(), 0)
+        slider._set_from_x(slider.winfo_width() / 2)
+        self.assertIn(var.get(), range(45, 56))
+
+    def test_stage_shows_empty_state_messages_and_thumbnail(self):
+        stage = preview_skin.StageView(self.root, self.art)
+        stage.place(x=0, y=0, width=320, height=220)
+        self.root.deiconify()
+        self.root.update()
+        self.assertEqual(stage._title.cget("text"), "Select a file to preview")
+        self.assertIn("Choose a video", stage._subtitle.cget("text"))
+        stage.configure(image="", text="Preview unavailable:\nlibvlc not found")
+        self.assertEqual(stage._title.cget("text"), "Preview unavailable:")
+        self.assertEqual(stage._subtitle.cget("text"), "libvlc not found")
+        stage.configure(wraplength=200)
+        photo = self.art.icon("play", 40, "#ffffff")
+        stage.configure(image=photo, text="")
+        self.assertTrue(stage._picture.winfo_manager())
+        self.assertFalse(stage._title.winfo_manager())
+
+    def test_changing_palette_keeps_old_images_alive(self):
+        label = self.tk.Label(self.root, image=self.art.icon("film", 20, "#3a9bff"))
+        self.art.set_palette(preview_skin.make_palette(True))
+        label.configure(background="#000000")           # used to raise: image "pyimageN" doesn't exist
+        label.configure(image=self.art.icon("film", 20, "#ffff00"))
+
+    def test_collapsible_toggles_body(self):
+        count = self.tk.StringVar(value="0 items")
+        section = preview_skin.Collapsible(self.root, self.art, "Available videos", count, "#0a1731")
+        section.header.grid(row=0, column=0)
+        section.attach_body(1)
+        self.root.deiconify()
+        self.root.update()
+        self.assertFalse(section.body.winfo_ismapped())
+        section.toggle()
+        self.root.update()
+        self.assertTrue(section.expanded and section.body.winfo_ismapped())
+        section.toggle(False)
+        self.root.update()
+        self.assertFalse(section.body.winfo_ismapped())
+
+
+class WholeAppTests(unittest.TestCase):
+    """Build the real window and drive the same calls the player logic makes."""
+
+    def test_preview_card_in_the_real_app(self):
+        import os
+        import tempfile
+        tk, root = _tk()
+        root.destroy()
+        os.environ["XDG_DATA_HOME"] = tempfile.mkdtemp()
+        import app as appmod
+        root = tk.Tk()
+
+        def close() -> None:
+            try:
+                for after_id in root.tk.call("after", "info"):   # stop the app's polling timers
+                    root.tk.call("after", "cancel", after_id)
+                root.destroy()
+            except tk.TclError:
+                pass
+
+        self.addCleanup(close)
+        window = appmod.DownloaderApp(root)
+        root.update()
+        # icons, not font symbols
+        self.assertEqual(window.preview_player_play_button.kind, "play")
+        window.preview_player_play_button.configure(text="Ⅱ")
+        self.assertEqual(window.preview_player_play_button.kind, "pause")
+        # volume logic keeps label, slider variable and speaker icon in step
+        window._adjust_video_preview_volume(-30)
+        self.assertEqual((window.preview_player_volume.get(), window.preview_player_volume_label.cget("text")), (50, "50%"))
+        window._toggle_video_preview_mute()
+        self.assertEqual(window.preview_player_volume.get(), 0)
+        window._toggle_video_preview_mute()
+        self.assertEqual(window.preview_player_volume.get(), 50)
+        # time pill follows the two time variables
+        window.preview_player_current_time.set("01:05")
+        window.preview_player_duration.set("12:30")
+        self.assertEqual(window._preview_time_text.get(), "01:05 / 12:30")
+        # status pill follows the inspector status
+        window.inspector_status.set("Complete")
+        self.assertEqual(window._preview_status_pill.cget("text"), "Complete")
+        # messages and clearing go through the stage view
+        window._clear_thumbnail("File is not available locally.")
+        self.assertEqual(window.preview_image_label.cget("text"), "File is not available locally.")
+        # the title always fits next to the status pill, even in a narrow panel
+        import tkinter.font as tkfont
+        window._fit_preview_title()
+        root.update()
+        room = (window._preview_header.winfo_width() - window._preview_logo.winfo_reqwidth()
+                - window._preview_status_pill.winfo_reqwidth() - 24)
+        title_font = tkfont.Font(root=root, font=window._preview_title.cget("font"))
+        self.assertTrue(title_font.measure("Smart VLC Player") <= room or title_font.actual("size") <= 8,
+                        f"title {title_font.measure('Smart VLC Player')}px does not fit in {room}px")
+        # several videos open the list automatically
+        window.preview_video_count.set("3 items")
+        self.assertTrue(window._preview_videos_section.expanded)
+        # every theme switch works (used to be able to raise on dropped images)
+        for dark, contrast, large in ((True, False, False), (False, True, False), (False, False, True), (False, False, False)):
+            window.dark_mode.set(dark)
+            window.high_contrast.set(contrast)
+            window.large_text.set(large)
+            window._apply_theme()
+            root.update()
+        # controls stay inside the card at a small laptop window size
+        root.geometry("1326x688")
+        root.update()
+        card = window.preview_container
+        bottom = window.preview_player_controls.winfo_rooty() + window.preview_player_controls.winfo_height()
+        self.assertLessEqual(bottom, card.winfo_rooty() + card.winfo_height())
+
+
+if __name__ == "__main__":
+    unittest.main()

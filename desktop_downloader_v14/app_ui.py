@@ -1,5 +1,9 @@
 from __future__ import annotations
 
+import tkinter.font as tkfont
+
+import preview_skin
+
 from datetime import datetime, timedelta
 
 from app_support import (
@@ -122,6 +126,29 @@ class UiMixin:
         )
         for sequence, callback in shortcuts:
             self.root.bind_all(sequence, callback, add="+")
+
+    def _fit_preview_title(self) -> None:
+        """Shrink the "Smart VLC Player" title step by step so it is never cut off."""
+        title = getattr(self, "_preview_title", None)
+        header = getattr(self, "_preview_header", None)
+        pill = getattr(self, "_preview_status_pill", None)
+        logo = getattr(self, "_preview_logo", None)
+        if title is None or header is None or pill is None or logo is None:
+            return
+        try:
+            room = (header.winfo_width() - logo.winfo_reqwidth() - pill.winfo_reqwidth() - 24)
+            if header.winfo_width() <= 1:
+                return
+            base = 11 + (2 if self.large_text.get() else 0) // 2
+            text = title.cget("text")
+            for size in range(base, 7, -1):
+                font = ("Segoe UI", size, "bold")
+                if tkfont.Font(root=self.root, font=font).measure(text) <= room or size == 8:
+                    if str(title.cget("font")) != str(font) and tuple(title.cget("font")) != font:
+                        title.configure(font=font)
+                    break
+        except tk.TclError:
+            pass
 
     def _build_ui(self) -> None:
         outer = ttk.Frame(self.root)
@@ -901,247 +928,203 @@ class UiMixin:
         self.jobs.bind("<space>", self._toggle_pause_from_queue)
         self.jobs.bind("<<TreeviewSelect>>", self._show_selected_thumbnail)
 
-        preview_header = ttk.Frame(inspector, style="Card.TFrame")
-        preview_header.grid(row=0, column=0, columnspan=2, sticky="ew")
-        preview_header.columnconfigure(0, weight=1)
-        ttk.Label(
-            preview_header,
-            text=self._t("Media preview"),
-            style="Card.TLabel",
-            font=("Segoe UI", 13, "bold"),
-        ).grid(row=0, column=0, sticky="w")
-        self.inspector_status = tk.StringVar(value=self._t("No item selected"))
-        ttk.Label(
-            preview_header,
-            textvariable=self.inspector_status,
-            style="Preview.Status.TLabel",
-            anchor="e",
-        ).grid(row=0, column=1, sticky="e", padx=(8, 0))
-        ttk.Separator(inspector).grid(
-            row=1, column=0, columnspan=2, sticky="ew", pady=(10, 12)
-        )
+        # --- Smart VLC Player card (look: preview_skin.py; all icons are drawn, not font glyphs)
+        art = preview_skin.Art(self.root)
+        art.set_palette(preview_skin.make_palette(self.high_contrast.get()))
+        self._preview_art = art
+        palette = art.palette
+        font_scale = 2 if self.large_text.get() else 0
+        outer = ttk.Style(self.root).lookup("Card.TFrame", "background") or "#ffffff"
+        fill = palette["fill"]
 
-        preview = ttk.Frame(inspector, style="Card.TFrame", padding=10)
+        preview = preview_skin.GlowCard(inspector, art, outer)
+        self._preview_card = preview
         self.preview_container = preview
         preview.configure(takefocus=True)
         preview.bind("<Button-1>", lambda _event: preview.focus_set(), add="+")
         preview.grid(row=2, column=0, columnspan=2, sticky="nsew")
-        preview.columnconfigure(0, weight=1)
-        preview.rowconfigure(0, weight=1, minsize=224)
+        body = preview.body
+        body.columnconfigure(0, weight=1)
+        body.rowconfigure(1, weight=1, minsize=art.px(150))
+        self._preview_body = body
 
-        # Cinematic preview stage: a consistent dark surface in both app themes.
+        # Header: logo + title on the left, status pill on the right.
+        header = tk.Frame(body, background=fill)
+        header.grid(row=0, column=0, sticky="ew", padx=10, pady=(8, 0))
+        header.columnconfigure(1, weight=1)
+        self._preview_logo = tk.Label(header, background=fill, image=art.logo(28))
+        self._preview_logo.grid(row=0, column=0, padx=(0, 8))
+        self._preview_title = tk.Label(
+            header, text=self._t("Smart VLC Player"), background=fill,
+            foreground=palette["text"], font=("Segoe UI", 11 + font_scale // 2, "bold"), anchor="w",
+        )
+        self._preview_title.grid(row=0, column=1, sticky="w")
+        self.inspector_status = tk.StringVar(value=self._t("No item selected"))
+        self._preview_status_pill = preview_skin.Pill(
+            header, art, textvariable=self.inspector_status, dot=True, max_text=18,
+            font=("Segoe UI", 9 + font_scale // 2, "bold"), background=fill,
+        )
+        self._preview_status_pill.grid(row=0, column=2, sticky="e", padx=(8, 0))
+        self._preview_header = header
+        header.bind("<Configure>", lambda _e: self._fit_preview_title(), add="+")
+        self._preview_status_pill.bind("<Configure>", lambda _e: self._fit_preview_title(), add="+")
+
+        # Stage: the picture / empty-state (preview_image_label) or the live VLC surface.
+        stage_holder = tk.Frame(body, background=fill)
+        stage_holder.grid(row=1, column=0, sticky="nsew", padx=10, pady=(8, 6))
+        stage_holder.columnconfigure(0, weight=1)
+        stage_holder.rowconfigure(0, weight=1)
         self.preview_video_surface = tk.Frame(
-            preview, background="#081426", height=224, takefocus=True,
-            highlightthickness=1, highlightbackground="#24466d",
+            stage_holder, background=palette["stage"], width=1, height=1, takefocus=True,
+            highlightthickness=1, highlightbackground=palette["stage_border"],
         )
-        self.preview_video_surface.grid(
-            row=0, column=0, sticky="nsew", pady=(0, 10),
-        )
+        self.preview_video_surface.grid(row=0, column=0, sticky="nsew")
         self.preview_video_surface.grid_remove()
         self.preview_video_placeholder = tk.Label(
             self.preview_video_surface,
             text=self._t("Select a video to preview"),
-            background="#081426",
-            foreground="#dcecff",
-            font=("Segoe UI", 12, "bold"),
+            background=palette["stage"],
+            foreground=palette["text"],
+            font=("Segoe UI", 11 + font_scale, "bold"),
             anchor="center",
             justify="center",
             wraplength=260,
             padx=18,
             pady=18,
         )
-        self.preview_video_placeholder.place(
-            relx=0.5, rely=0.5, anchor="center",
+        self.preview_video_placeholder.place(relx=0.5, rely=0.5, anchor="center")
+        self.preview_image_label = preview_skin.StageView(
+            stage_holder, art, translate=self._t, font_scale=font_scale,
         )
+        self.preview_image_label.grid(row=0, column=0, sticky="nsew")
+        self._preview_stage_holder = stage_holder
 
-        self.preview_player_controls = ttk.Frame(
-            preview, style="Preview.Toolbar.TFrame", padding=(8, 8),
-        )
-        self.preview_player_controls.grid(
-            row=1, column=0, sticky="ew", pady=(0, 10),
-        )
-        for column in range(7):
-            self.preview_player_controls.columnconfigure(column, weight=0)
-        self.preview_player_controls.columnconfigure(2, weight=1)
-
-        self.preview_player_play_button = ttk.Button(
-            self.preview_player_controls,
-            text=self._t("Play"),
-            command=self._toggle_video_preview,
-            style="Preview.Play.TButton",
-            width=7,
-        )
-        self.preview_player_play_button.grid(
-            row=0, column=0, rowspan=2, sticky="ns", padx=(0, 8),
-        )
-        ttk.Label(
-            self.preview_player_controls,
-            text=self._t("Volume"),
-            style="Preview.Muted.TLabel",
-            takefocus=False,
-        ).grid(row=0, column=1, sticky="w", padx=(0, 5))
-        self.preview_player_volume = tk.IntVar(value=80)
-        ttk.Scale(
-            self.preview_player_controls,
-            from_=0,
-            to=100,
-            variable=self.preview_player_volume,
-            command=self._set_video_preview_volume,
-            takefocus=True,
-            length=104,
-        ).grid(row=0, column=2, sticky="ew", padx=(0, 6))
-        self.preview_player_volume_label = ttk.Label(
-            self.preview_player_controls,
-            text="80%",
-            style="Preview.Value.TLabel",
-            width=4,
-            anchor="e",
-            takefocus=False,
-        )
-        self.preview_player_volume_label.grid(row=0, column=3, padx=(0, 8))
-        self.preview_player_current_time = tk.StringVar(value="00:00")
-        ttk.Label(
-            self.preview_player_controls,
-            textvariable=self.preview_player_current_time,
-            width=5,
-            anchor="e",
-            style="Preview.Value.TLabel",
-        ).grid(row=1, column=1, padx=(0, 4), sticky="w")
+        # Seek bar (thin) and the control bar.
         self.preview_player_position = tk.DoubleVar(value=0)
+        seek_row = tk.Frame(body, background=fill)
+        seek_row.grid(row=2, column=0, sticky="ew", padx=10, pady=(0, 2))
+        seek_row.columnconfigure(0, weight=1)
+        self._preview_seek_row = seek_row
         self.preview_player_timeline = tk.Canvas(
-            self.preview_player_controls,
-            width=20,
-            height=18,
-            background="#14243a",
-            highlightthickness=0,
-            cursor="hand2",
+            seek_row, height=art.px(18), background=fill, highlightthickness=0, cursor="hand2",
         )
-        self.preview_player_timeline.grid(
-            row=1, column=2, sticky="ew", padx=(0, 4),
+        self.preview_player_timeline.grid(row=0, column=0, sticky="ew")
+        self.preview_player_timeline.bind(
+            "<Configure>", lambda _event: self._draw_video_preview_timeline(), add="+",
+        )
+        self.preview_player_timeline.bind("<ButtonPress-1>", self._begin_video_preview_seek, add="+")
+        self.preview_player_timeline.bind("<B1-Motion>", self._update_video_preview_seek, add="+")
+        self.preview_player_timeline.bind("<ButtonRelease-1>", self._seek_video_preview, add="+")
+        self.preview_player_timeline.bind(
+            "<Enter>", lambda _event: self._set_video_preview_timeline_hover(True), add="+",
         )
         self.preview_player_timeline.bind(
-            "<Configure>", lambda _event: self._draw_video_preview_timeline(),
-            add="+",
+            "<Leave>", lambda _event: self._set_video_preview_timeline_hover(False), add="+",
         )
-        self.preview_player_timeline.bind(
-            "<ButtonPress-1>", self._begin_video_preview_seek, add="+",
+
+        controls = tk.Frame(body, background=fill)
+        self.preview_player_controls = controls
+        controls.grid(row=3, column=0, sticky="ew", padx=10, pady=(0, 8))
+        controls.columnconfigure(2, weight=1)
+        self.preview_player_play_button = preview_skin.IconButton(
+            controls, art, "play", 28, round_button=True, command=self._toggle_video_preview,
+            background=fill, label=self._t("Play"),
         )
-        self.preview_player_timeline.bind(
-            "<B1-Motion>", self._update_video_preview_seek, add="+",
+        self.preview_player_play_button.grid(row=0, column=0, padx=(0, 4))
+        self.preview_player_volume = tk.IntVar(value=80)
+        self._preview_volume_icon = tk.Label(controls, background=fill, image=art.icon("volume", 20, palette["icon"]))
+        self._preview_volume_icon.grid(row=0, column=1, padx=(2, 0))
+        self._preview_volume_icon.bind("<Button-1>", lambda _e: self._toggle_video_preview_mute(), add="+")
+        self._preview_volume_icon.configure(cursor="hand2")
+        self.preview_player_volume_slider = preview_skin.GlowSlider(
+            controls, art, self.preview_player_volume, command=self._set_video_preview_volume, background=fill,
         )
-        self.preview_player_timeline.bind(
-            "<ButtonRelease-1>", self._seek_video_preview, add="+",
+        self.preview_player_volume_slider.grid(row=0, column=2, sticky="ew")
+        self.preview_player_volume_label = preview_skin.Pill(
+            controls, art, text="80%", min_width=46, font=("Segoe UI", 9 + font_scale, "bold"), background=fill,
         )
-        self.preview_player_timeline.bind(
-            "<Enter>", lambda _event: self._set_video_preview_timeline_hover(True),
-            add="+",
-        )
-        self.preview_player_timeline.bind(
-            "<Leave>", lambda _event: self._set_video_preview_timeline_hover(False),
-            add="+",
-        )
+        self.preview_player_volume_label.grid(row=0, column=3, padx=(2, 8))
+        self.preview_player_current_time = tk.StringVar(value="00:00")
         self.preview_player_duration = tk.StringVar(value="00:00")
-        ttk.Label(
-            self.preview_player_controls,
-            textvariable=self.preview_player_duration,
-            width=5,
-            anchor="w",
-            style="Preview.Value.TLabel",
-        ).grid(row=1, column=3, sticky="w")
+        self._preview_time_text = tk.StringVar(value="00:00 / 00:00")
 
-        # Keep secondary actions on their own row so they never squeeze the
-        # volume slider or timeline in a narrow inspector pane.
-        self.preview_player_action_controls = ttk.Frame(
-            preview, style="Preview.Toolbar.TFrame", padding=(8, 6),
-        )
-        self.preview_player_action_controls.grid(
-            row=2, column=0, sticky="ew", pady=(0, 10),
-        )
-        self.preview_player_action_controls.columnconfigure(0, weight=1)
-        self.preview_player_action_controls.columnconfigure(1, weight=1)
-        self.preview_player_settings_button = ttk.Button(
-            self.preview_player_action_controls,
-            text=self._t("Settings"),
-            command=lambda: self._show_video_preview_settings(
-                self.preview_player_settings_button
-            ),
-            style="Preview.Action.TButton",
-        )
-        self.preview_player_settings_button.grid(
-            row=0, column=0, sticky="ew", padx=(0, 5),
-        )
-        self.preview_player_fullscreen_button = ttk.Button(
-            self.preview_player_action_controls,
-            text=self._t("Fullscreen"),
-            command=self._open_preview_fullscreen,
-            style="Preview.Action.TButton",
-        )
-        self.preview_player_fullscreen_button.grid(
-            row=0, column=1, sticky="ew", padx=(5, 0),
-        )
+        def _sync_time_text(*_args) -> None:
+            self._preview_time_text.set(
+                f"{self.preview_player_current_time.get()} / {self.preview_player_duration.get()}"
+            )
 
-        videos_header = ttk.Frame(preview, style="Card.TFrame")
-        videos_header.grid(row=3, column=0, sticky="ew", pady=(0, 4))
-        videos_header.columnconfigure(0, weight=1)
-        videos_header.columnconfigure(1, weight=0)
-        ttk.Label(
-            videos_header,
-            text=self._t("Available videos"),
-            style="Preview.Section.TLabel",
-        ).grid(row=0, column=0, sticky="w")
+        self.preview_player_current_time.trace_add("write", _sync_time_text)
+        self.preview_player_duration.trace_add("write", _sync_time_text)
+        self._preview_time_pill = preview_skin.Pill(
+            seek_row, art, textvariable=self._preview_time_text, font=("Segoe UI", 9 + font_scale, "bold"),
+            background=fill,
+        )
+        self._preview_time_pill.grid(row=0, column=1, padx=(8, 0))
+        self.preview_player_settings_button = preview_skin.IconButton(
+            controls, art, "gear", 20,
+            command=lambda: self._show_video_preview_settings(self.preview_player_settings_button),
+            background=fill, label=self._t("Settings"),
+        )
+        self.preview_player_settings_button.grid(row=0, column=4, padx=(0, 2))
+        self.preview_player_fullscreen_button = preview_skin.IconButton(
+            controls, art, "fullscreen", 20, command=self._open_preview_fullscreen,
+            background=fill, label=self._t("Fullscreen"),
+        )
+        self.preview_player_fullscreen_button.grid(row=0, column=5)
+
+        # "Available videos": collapsed row; opens the video list and audio track chooser.
         self.preview_video_count = tk.StringVar(value="0 items")
-        ttk.Label(
-            videos_header, textvariable=self.preview_video_count,
-            style="Preview.Count.TLabel", anchor="e",
-        ).grid(row=0, column=1, sticky="e")
+        videos = preview_skin.Collapsible(
+            body, art, self._t("Available videos"), self.preview_video_count, fill, font_scale,
+        )
+        self._preview_videos_section = videos
+        videos.header.grid(row=4, column=0, sticky="ew", padx=10, pady=(0, 6))
+        videos.attach_body(5, padx=10)
+        videos.body.columnconfigure(0, weight=1)
         self.preview_video_choice = tk.StringVar(value="")
         self.preview_video_selector = ttk.Combobox(
-            preview,
-            textvariable=self.preview_video_choice,
-            state="disabled",
-            takefocus=True,
+            videos.body, textvariable=self.preview_video_choice, state="disabled",
+            takefocus=True, style="Player.TCombobox",
         )
-        self.preview_video_selector.grid(
-            row=4, column=0, sticky="ew", pady=(0, 8),
-        )
+        self.preview_video_selector.grid(row=0, column=0, sticky="ew", pady=(0, 6))
+        body.bind("<Configure>", self._resize_preview_text, add="+")
         preview.bind("<Configure>", self._resize_preview_text, add="+")
         self.preview_video_selector.bind(
-            "<<ComboboxSelected>>",
-            self._select_preview_video,
-            add="+",
+            "<<ComboboxSelected>>", self._select_preview_video, add="+",
         )
-
-        audio_header = ttk.Label(
-            preview,
-            text=self._t("Audio track"),
-            style="Preview.Section.TLabel",
+        self._preview_audio_header = tk.Label(
+            videos.body, text=self._t("Audio track"), background=fill, foreground=palette["muted"],
+            font=("Segoe UI", 9 + font_scale, "bold"), anchor="w",
         )
-        audio_header.grid(row=5, column=0, sticky="w", pady=(0, 4))
+        self._preview_audio_header.grid(row=1, column=0, sticky="w", pady=(0, 3))
         self._preview_audio_track = tk.StringVar(value="")
         self.preview_audio_selector = ttk.Combobox(
-            preview,
-            textvariable=self._preview_audio_track,
-            state="disabled",
-            takefocus=True,
+            videos.body, textvariable=self._preview_audio_track, state="disabled",
+            takefocus=True, style="Player.TCombobox",
         )
-        self.preview_audio_selector.grid(
-            row=6, column=0, sticky="ew", pady=(0, 8),
-        )
+        self.preview_audio_selector.grid(row=2, column=0, sticky="ew", pady=(0, 6))
         self.preview_audio_selector.bind(
-            "<<ComboboxSelected>>",
-            lambda _event: self._select_video_preview_audio_track(),
-            add="+",
+            "<<ComboboxSelected>>", lambda _event: self._select_video_preview_audio_track(), add="+",
         )
+
         self.preview_video_status = tk.StringVar(
             value=self._t("Select a download to list its videos.")
         )
-        ttk.Label(
-            preview,
-            textvariable=self.preview_video_status,
-            style="Preview.StatusText.TLabel",
-            wraplength=260,
-            justify="left",
-        ).grid(row=7, column=0, sticky="ew", pady=(2, 0))
+        self._preview_status_text = tk.Label(
+            body, textvariable=self.preview_video_status, background=fill, foreground=palette["muted"],
+            font=("Segoe UI", 9 + font_scale), wraplength=260, justify="left", anchor="w",
+        )
+        self._preview_status_text.grid(row=6, column=0, sticky="ew", padx=12, pady=(0, 8))
+
+        def _auto_expand_videos(*_args) -> None:
+            # Several videos in one download: open the list so the choice is visible.
+            try:
+                if int(self.preview_video_count.get().split()[0]) >= 2 and not videos.expanded:
+                    videos.toggle(True)
+            except (ValueError, IndexError, tk.TclError):
+                pass
+
+        self.preview_video_count.trace_add("write", _auto_expand_videos)
 
         self._preview_video_choices = {}
         self._preview_video_refresh_after = None
@@ -1154,16 +1137,6 @@ class UiMixin:
         self._preview_duration_ms = 0
         self._preview_timeline_hover = False
         self._preview_seeking = False
-        self.preview_image_label = ttk.Label(
-            preview,
-            text=self._t("Select a video to preview"),
-            style="Preview.Empty.TLabel",
-            anchor="center",
-            justify="center",
-            wraplength=260,
-            padding=(16, 22),
-        )
-        self.preview_image_label.grid(row=0, column=0, sticky="nsew", pady=(0, 10))
         self.preview_video_surface.bind(
             "<Double-Button-1>", lambda _event: self._open_preview_fullscreen(),
         )
@@ -1172,6 +1145,8 @@ class UiMixin:
             lambda _event: self.preview_video_surface.focus_set(),
             add="+",
         )
+        self.preview_player_volume.trace_add("write", lambda *_: self._sync_preview_volume_icon())
+        self._apply_preview_skin()
         ttk.Label(
             inspector,
             text=self._t("File attributes"),
