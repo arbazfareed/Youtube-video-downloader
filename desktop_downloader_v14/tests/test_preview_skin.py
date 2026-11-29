@@ -239,7 +239,22 @@ class DisplayScaleTests(unittest.TestCase):
                     card, controls = window.preview_container, window.preview_player_controls
                     bottom = controls.winfo_rooty() + controls.winfo_height()
                     limit = card.winfo_rooty() + card.winfo_height()
-                    self.assertLessEqual(bottom, limit, f"scale {scale}, window {geometry}: controls {bottom - limit}px outside the card")
+                    if bottom > limit:
+                        body = window._preview_body
+                        insp = card.master
+                        lines = [f"scale {scale} geo {geometry}: controls {bottom - limit}px outside",
+                                 f"root {root.winfo_width()}x{root.winfo_height()} screen {root.winfo_screenwidth()}x{root.winfo_screenheight()} tkscaling {root.tk.call('tk','scaling')}",
+                                 f"card y{card.winfo_rooty()} h{card.winfo_height()} req{card.winfo_reqheight()}; body y{body.winfo_rooty()} h{body.winfo_height()} req{body.winfo_reqheight()}",
+                                 f"inspector h{insp.winfo_height()} req{insp.winfo_reqheight()}"]
+                        for child in sorted(body.grid_slaves(), key=lambda w: int(w.grid_info()["row"])):
+                            lines.append(f" body row {child.grid_info()['row']} {type(child).__name__} y{child.winfo_rooty()} h{child.winfo_height()} req{child.winfo_reqheight()}")
+                        for child in sorted(insp.grid_slaves(), key=lambda w: int(w.grid_info()["row"])):
+                            lines.append(f" insp row {child.grid_info()['row']} {type(child).__name__} h{child.winfo_height()} req{child.winfo_reqheight()}")
+                        for name in ("_preview_stage_holder", "preview_video_surface", "preview_image_label", "preview_video_placeholder"):
+                            w = getattr(window, name, None)
+                            if w is not None:
+                                lines.append(f" {name} h{w.winfo_height()} req{w.winfo_reqheight()} mapped{w.winfo_ismapped()}")
+                        self.fail("DIAG " + " || ".join(lines))
                 finally:
                     try:
                         for after_id in root.tk.call("after", "info"):
