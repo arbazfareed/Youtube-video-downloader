@@ -1,3 +1,4 @@
+import gc
 import os
 import sys
 import tempfile
@@ -45,6 +46,10 @@ class ScrollFrameTests(unittest.TestCase):
 
     def tearDown(self):
         self.root.destroy()
+        # Free the Tk objects now, on this thread: if Python's collector reaches them later
+        # from a worker thread, Tcl aborts the whole test run ("Tcl_AsyncDelete" on Windows).
+        self.host = self.body = self.rows = self.root = self.tk = None
+        gc.collect()
 
     def test_no_scrollbar_when_everything_fits(self):
         self.root.geometry("300x900")
@@ -131,6 +136,9 @@ class WholeAppPanelTests(unittest.TestCase):
                 root.destroy()
             except Exception:
                 pass
+            window = host = canvas = None
+            root = None
+            gc.collect()
 
 
 if __name__ == "__main__":

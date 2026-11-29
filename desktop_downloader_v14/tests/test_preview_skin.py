@@ -1,5 +1,6 @@
 """The dashboard Smart VLC Player card: drawn icons, glow card, and the widgets that replace
 the old text buttons. Widget tests need a display and skip themselves without one."""
+import gc
 import sys
 import unittest
 from pathlib import Path
@@ -257,6 +258,8 @@ class DisplayScaleTests(unittest.TestCase):
                         root.destroy()
                     except tk.TclError:
                         pass
+                    window = card = controls = root = None
+                    gc.collect()     # free Tk objects on this thread, not later from a worker thread
 
 
 if __name__ == "__main__":
