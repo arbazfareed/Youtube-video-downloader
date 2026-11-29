@@ -1929,6 +1929,12 @@ class MediaMixin:
             volume_label.configure(text=f"{volume}%")
         placeholder = getattr(self, "preview_video_placeholder", None)
         if placeholder is not None:
+            stopped_path = getattr(self, "_preview_media_path", None)
+            if stopped_path is not None:
+                # Do not leave "Loading preview" up once the preview has stopped.
+                placeholder.configure(
+                    text=f"{Path(stopped_path).name}\n{self._t('Press play to preview')}",
+                )
             placeholder.place(relx=0.5, rely=0.5, anchor="center")
         self._preview_duration_ms = 0
         cc_button = getattr(self, "preview_player_cc_button", None)
