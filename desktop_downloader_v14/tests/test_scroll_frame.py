@@ -94,6 +94,12 @@ class ScrollFrameTests(unittest.TestCase):
         self.assertGreaterEqual(self.body.winfo_width(), self.host._canvas.winfo_width() - 2)
         self.assertGreaterEqual(self.body.winfo_height(), self.host._canvas.winfo_height() - 2)
 
+    def test_wheel_handler_is_not_a_global_binding(self):
+        # bind_all bindings are never cleaned up by Tk and kept destroyed windows alive
+        # (it aborted the Windows test run with Tcl_AsyncDelete).
+        self.assertEqual(self.root.tk.call("bind", "all", "<MouseWheel>"), "")
+        self.assertNotEqual(self.root.winfo_toplevel().bind("<MouseWheel>"), "")
+
     def test_wheel_scrolls_only_when_needed(self):
         class Event:
             delta, num = -120, None

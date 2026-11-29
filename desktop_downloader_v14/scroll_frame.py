@@ -28,8 +28,11 @@ class VerticalScrollFrame(ttk.Frame):
         self._bar_visible = False
         self.body.bind("<Configure>", lambda _e: self._layout(), add="+")
         self._canvas.bind("<Configure>", lambda _e: self._layout(), add="+")
+        # Bound on the window (not with bind_all): Tk removes these when the window is
+        # destroyed. bind_all callbacks are never cleaned up and kept the whole window alive.
+        toplevel = self.winfo_toplevel()
         for sequence in ("<MouseWheel>", "<Button-4>", "<Button-5>"):
-            self.bind_all(sequence, self._on_wheel, add="+")
+            toplevel.bind(sequence, self._on_wheel, add="+")
 
     @property
     def scrollbar_visible(self) -> bool:
