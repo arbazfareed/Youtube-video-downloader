@@ -409,6 +409,14 @@ class GlowCard(tk.Frame):
 
     def restyle(self, outer: str | None = None) -> None:
         if outer:
+            # Windows reports theme colours by name ("SystemButtonFace"); the
+            # card renderer needs hex, so resolve through Tk.
+            if not (len(outer) == 7 and outer.startswith("#")):
+                try:
+                    r, g, b = self.winfo_rgb(outer)
+                    outer = "#%02x%02x%02x" % (r >> 8, g >> 8, b >> 8)
+                except tk.TclError:
+                    outer = "#ffffff"
             self.outer = outer
         self.configure(background=self.outer)
         self._bg.configure(background=self.outer)

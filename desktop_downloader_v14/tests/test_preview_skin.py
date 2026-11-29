@@ -62,6 +62,14 @@ class WidgetTests(unittest.TestCase):
         self.addCleanup(self.root.destroy)
         self.art = preview_skin.Art(self.root)
 
+    def test_card_accepts_named_system_colours(self):
+        # Windows reports theme colours as names such as "SystemButtonFace".
+        card = preview_skin.GlowCard(self.root, self.art, "#ffffff")
+        card.restyle("white")
+        self.assertEqual(card.outer, "#ffffff")
+        card.restyle("not-a-colour")
+        self.assertEqual(card.outer, "#ffffff")
+
     def test_play_button_understands_the_old_text_values(self):
         button = preview_skin.IconButton(self.root, self.art, "play", 26, round_button=True)
         for text, kind in (("Pause", "pause"), ("Play", "play"), ("Ⅱ", "pause"), ("▶", "play"), ("Resume?", "play")):
