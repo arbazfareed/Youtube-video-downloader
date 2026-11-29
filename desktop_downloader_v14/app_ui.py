@@ -3,6 +3,7 @@ from __future__ import annotations
 import tkinter.font as tkfont
 
 import preview_skin
+from scroll_frame import VerticalScrollFrame
 
 from datetime import datetime, timedelta
 
@@ -296,12 +297,14 @@ class UiMixin:
         self._main_content_frame = frame
         frame.columnconfigure(0, weight=1)
         frame.rowconfigure(5, weight=1)
-        inspector = ttk.Frame(splitter, style="Card.TFrame", padding=14)
-        self._media_inspector = inspector
+        inspector_host = VerticalScrollFrame(splitter, style="Card.TFrame", padding=14)
+        inspector = inspector_host.body
+        self._media_inspector = inspector_host
+        self._media_inspector_body = inspector
         inspector.columnconfigure(0, weight=1)
         inspector.rowconfigure(2, weight=1)
         splitter.add(frame, weight=4)
-        splitter.add(inspector, weight=1)
+        splitter.add(inspector_host, weight=1)
 
         header = ttk.Frame(frame, style="Card.TFrame", padding=(14, 9))
         header.grid(row=0, column=0, sticky="ew", pady=(0, 10))

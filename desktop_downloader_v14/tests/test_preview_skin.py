@@ -1,5 +1,6 @@
 """The dashboard Smart VLC Player card: drawn icons, glow card, and the widgets that replace
 the old text buttons. Widget tests need a display and skip themselves without one."""
+import gc
 import sys
 import unittest
 from pathlib import Path
@@ -60,6 +61,14 @@ class WidgetTests(unittest.TestCase):
         self.tk, self.root = _tk()
         self.addCleanup(self.root.destroy)
         self.art = preview_skin.Art(self.root)
+
+    def test_card_accepts_named_system_colours(self):
+        # Windows reports theme colours as names such as "SystemButtonFace".
+        card = preview_skin.GlowCard(self.root, self.art, "#ffffff")
+        card.restyle("white")
+        self.assertEqual(card.outer, "#ffffff")
+        card.restyle("not-a-colour")
+        self.assertEqual(card.outer, "#ffffff")
 
     def test_play_button_understands_the_old_text_values(self):
         button = preview_skin.IconButton(self.root, self.art, "play", 26, round_button=True)
@@ -257,6 +266,8 @@ class DisplayScaleTests(unittest.TestCase):
                         root.destroy()
                     except tk.TclError:
                         pass
+                    window = card = controls = root = None
+                    gc.collect()     # free Tk objects on this thread, not later from a worker thread
 
 
 if __name__ == "__main__":
