@@ -922,15 +922,49 @@ def _progress_details(
     return " | ".join(parts)
 
 
+def format_size(size_bytes: float) -> str:
+    """1536 -> '1.5 KB', 3_500_000_000 -> '3.26 GB' (the way people read file sizes)."""
+    size = float(max(0, size_bytes))
+    for unit in ("bytes", "KB", "MB", "GB", "TB"):
+        if size < 1024 or unit == "TB":
+            if unit == "bytes":
+                return f"{int(size)} bytes"
+            return f"{size:.1f} {unit}" if size < 100 or unit in ("KB", "MB") else f"{size:.0f} {unit}"
+        size /= 1024
+    return f"{size:.1f} TB"
+
+
 def _ensure_disk_space(directory: Path, required_bytes: int) -> None:
     if required_bytes <= 0:
         return
     free_bytes = shutil.disk_usage(directory).free
     if free_bytes < required_bytes:
         raise OSError(
-            "Insufficient disk space: "
-            f"need {required_bytes} bytes but only {free_bytes} bytes are available."
+            "Insufficient disk space: this download needs about "
+            f"{format_size(required_bytes)} but only {format_size(free_bytes)} is free "
+            f"where it is being saved ({directory}). Free some space, choose another "
+            "folder, or pick a smaller quality."
         )
+
+
+def _check_stream_fits(directory: Path, data: dict, checked: set) -> None:
+    """Site downloads (yt-dlp): stop early, with a clear message, when the file cannot fit.
+
+    Runs once per downloaded stream. Only a certain shortfall stops the download (the bytes
+    still to come versus the free space), so it never blocks a download that would work.
+    """
+    name = data.get("filename") or data.get("tmpfilename") or ""
+    total = data.get("total_bytes") or data.get("total_bytes_estimate")
+    if not total or name in checked:
+        return
+    checked.add(name)
+    remaining = int(total) - int(data.get("downloaded_bytes") or 0)
+    try:
+        _ensure_disk_space(directory, remaining)
+    except OSError as error:
+        if str(error).startswith("Insufficient disk space"):
+            raise
+        # The drive could not be read (network share, permissions): do not block.
 
 
 def _response_filename(response: requests.Response) -> str:
@@ -1964,6 +1998,7 @@ def _download_with_ytdlp(
     last_download_identity: list[tuple[object, object] | None] = [None]
     live_started_at: float | None = None
     downloaded_playlist_items: set[str] = set()
+    space_checked: set = set()
 
     def progress_hook(data: dict) -> None:
         nonlocal live_started_at
@@ -1998,6 +2033,7 @@ def _download_with_ytdlp(
                 ):
                     raise DownloadCancelled("Download cancelled.")
             total = data.get("total_bytes") or data.get("total_bytes_estimate")
+            _check_stream_fits(Path(directory), data, space_checked)
             percent = downloaded * 100 / total if downloaded and total else None
             is_live = (
                 info_dict.get("is_live") is True
