@@ -217,5 +217,37 @@ class WholeAppTests(unittest.TestCase):
         self.assertLessEqual(bottom, card.winfo_rooty() + card.winfo_height())
 
 
+class DisplayScaleTests(unittest.TestCase):
+    """Windows laptops run at 100-150% display scale; the controls must stay inside the card."""
+
+    def test_controls_stay_inside_the_card_at_common_scales_and_sizes(self):
+        import os
+        import tempfile
+        tk, probe = _tk()
+        probe.destroy()
+        os.environ["XDG_DATA_HOME"] = tempfile.mkdtemp()
+        import app as appmod
+        for scale in (1.0, 1.25, 1.5):
+            for geometry in ("1326x688", "1366x768"):
+                root = tk.Tk()
+                try:
+                    root.tk.call("tk", "scaling", scale * 96 / 72)
+                    window = appmod.DownloaderApp(root)
+                    root.geometry(geometry)
+                    root.update()
+                    root.update()
+                    card, controls = window.preview_container, window.preview_player_controls
+                    bottom = controls.winfo_rooty() + controls.winfo_height()
+                    limit = card.winfo_rooty() + card.winfo_height()
+                    self.assertLessEqual(bottom, limit, f"scale {scale}, window {geometry}: controls {bottom - limit}px outside the card")
+                finally:
+                    try:
+                        for after_id in root.tk.call("after", "info"):
+                            root.tk.call("after", "cancel", after_id)
+                        root.destroy()
+                    except tk.TclError:
+                        pass
+
+
 if __name__ == "__main__":
     unittest.main()
