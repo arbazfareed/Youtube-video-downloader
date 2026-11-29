@@ -35,7 +35,7 @@ class MessageTests(unittest.TestCase):
         with patch.object(shutil, "disk_usage", return_value=Usage(10, 0, 320 * MB)):
             with self.assertRaises(OSError) as raised:
                 _ensure_disk_space(Path("/videos"), int(1.4 * 1024 * MB))
-        text = str(raised.exception)
+        text = str(raised.exception).replace("\\", "/")
         for part in ("Insufficient disk space", "1.4 GB", "320.0 MB", "/videos", "smaller quality"):
             self.assertIn(part, text)
         self.assertNotIn("bytes but only", text)
