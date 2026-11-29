@@ -945,7 +945,7 @@ class UiMixin:
         preview.grid(row=2, column=0, columnspan=2, sticky="nsew")
         body = preview.body
         body.columnconfigure(0, weight=1)
-        body.rowconfigure(1, weight=1, minsize=art.px(150))
+        body.rowconfigure(1, weight=1, minsize=art.px(36))
         self._preview_body = body
 
         # Header: logo + title on the left, status pill on the right.
