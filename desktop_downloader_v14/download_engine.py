@@ -291,6 +291,21 @@ def _geo_restriction_countries(error: BaseException) -> tuple[str, ...]:
     return ()
 
 
+_PERMANENT_REQUEST_ERRORS = (
+    requests.exceptions.TooManyRedirects,
+    requests.exceptions.InvalidURL,
+    requests.exceptions.InvalidSchema,
+    requests.exceptions.MissingSchema,
+    requests.exceptions.InvalidHeader,
+)
+
+
+def _permanent_error_text(error: Exception) -> str:
+    if isinstance(error, requests.exceptions.TooManyRedirects):
+        return "the link redirects in a loop (too many redirects) and never reaches a file"
+    return str(error)
+
+
 def _is_transient_network_error(error: Exception) -> bool:
     message = _clean_terminal_text(error).casefold()
     return any(phrase in message for phrase in TRANSIENT_NETWORK_ERRORS)
@@ -505,7 +520,8 @@ def _is_supported_media_site_url(url: str) -> bool:
 
 
 def _is_unsupported_url_error(error: BaseException) -> bool:
-    return "unsupported url" in _clean_terminal_text(error).casefold()
+    text = _clean_terminal_text(error).casefold()
+    return "unsupported url" in text or "extracted extension" in text
 
 
 def _safe_filename(filename: str) -> str:
@@ -1855,6 +1871,10 @@ def _download_direct(
                             expected_response_bytes = None
 
                     content_length = response.headers.get("Content-Length")
+                    if response.headers.get("Content-Encoding", "identity").strip().lower() not in ("", "identity"):
+                        # Content-Length counts the compressed bytes, but requests
+                        # hands us the decoded ones, so it cannot be used to check.
+                        content_length = None
                     if not append and response.status_code != 206:
                         total = (
                             existing + int(content_length)
@@ -1929,6 +1949,9 @@ def _download_direct(
                     return str(target)
             except requests.RequestException as error:
                 last_error = error
+                if isinstance(error, _PERMANENT_REQUEST_ERRORS):
+                    # Retrying cannot fix these, so do not make the user wait.
+                    raise RuntimeError(f"Direct download was rejected: {_permanent_error_text(error)}") from error
                 if (
                     error.response is not None
                     and 400 <= error.response.status_code < 500
@@ -2354,6 +2377,58 @@ def _uses_direct_download(source: str, url: str, mode: str) -> bool:
     return not _is_supported_media_site_url(url)
 
 
+_scan_state = threading.local()
+
+
+def _download_from_page_scan(url, directory, source, mode, quality, playlist_scope,
+                             cancel_event, report, speed_mode, resume_event, max_speed,
+                             bandwidth_limiter, job_id, proxy, browser_cookies,
+                             custom_headers, retry_policy, audio_languages,
+                             download_subtitles, subtitle_languages, geo_bypass_country) -> str:
+    """No extractor knows this page: look inside it for the video and download that."""
+    from page_scanner import fetch_page, find_media_candidates
+
+    depth = getattr(_scan_state, "depth", 0)
+    if depth >= 2:
+        raise RuntimeError("No video link could be found inside this web page.")
+    report("Scanning the page for a video", None, "No site extractor matched; looking inside the page.")
+    try:
+        page = fetch_page(url, dict(custom_headers or {}), proxy or None)
+    except Exception as error:
+        raise RuntimeError(f"The page could not be opened to look for a video: {_clean_terminal_text(error)}") from error
+    media, frames = find_media_candidates(page, url)
+    candidates = media + frames
+    if not candidates:
+        raise RuntimeError(
+            "No video was found in this web page. The video may need you to sign in, "
+            "may only start after you press play in a browser, or may be protected."
+        )
+    last_error: Exception | None = None
+    _scan_state.depth = depth + 1
+    try:
+        for candidate in candidates:
+            _check_cancelled(cancel_event)
+            report("Trying a video found in the page", None, candidate)
+            try:
+                return download_url(
+                    candidate, directory, source, mode, quality, playlist_scope,
+                    cancel_event, report, speed_mode, resume_event, max_speed,
+                    bandwidth_limiter, job_id, proxy, browser_cookies, custom_headers,
+                    retry_policy, audio_languages, download_subtitles, subtitle_languages,
+                    "", geo_bypass_country,
+                )
+            except DownloadCancelled:
+                raise
+            except Exception as error:
+                last_error = error
+    finally:
+        _scan_state.depth = depth
+    raise RuntimeError(
+        f"Found {len(candidates)} possible video link(s) in the page, but none could be "
+        f"downloaded. Last error: {_clean_terminal_text(last_error)}"
+    )
+
+
 def download_url(
     url: str,
     directory: Path,
@@ -2567,13 +2642,22 @@ def download_url(
                             "No supported-site extractor matched this link; "
                             "retrying as a direct file.",
                         )
-                        result = _download_direct(
-                            url, directory, cancel_event, report, resume_event, max_speed,
-                            speed_mode, bandwidth_limiter, proxy_rotator.next_url() or proxy, browser_cookies,
-                            custom_headers=custom_headers,
-                            retry_policy=retry_policy,
-                            mode=mode,
-                        )
+                        try:
+                            result = _download_direct(
+                                url, directory, cancel_event, report, resume_event, max_speed,
+                                speed_mode, bandwidth_limiter, proxy_rotator.next_url() or proxy, browser_cookies,
+                                custom_headers=custom_headers,
+                                retry_policy=retry_policy,
+                                mode=mode,
+                            )
+                        except WebPageResponseError:
+                            result = _download_from_page_scan(
+                                url, directory, source, mode, quality, playlist_scope,
+                                cancel_event, report, speed_mode, resume_event, max_speed,
+                                bandwidth_limiter, job_id, proxy, browser_cookies,
+                                custom_headers, retry_policy, audio_languages,
+                                download_subtitles, subtitle_languages, geo_bypass_country,
+                            )
                 break
             except DownloadCancelled:
                 raise
