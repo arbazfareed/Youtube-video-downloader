@@ -35,7 +35,8 @@ from yt_dlp.postprocessor.ffmpeg import FFmpegPostProcessor
 
 ProgressCallback = Callable[[str, float | None, str], None]
 DIRECT_CHUNK_SIZE = 1024 * 1024
-FRAGMENT_WORKERS = {"balanced": 4, "fast": 8, "maximum": 16}
+WATCHABLE_CHUNK_SIZE = 64 * 1024   # in-order mode: write often so the file can be played while it grows
+FRAGMENT_WORKERS = {"balanced": 4, "fast": 8, "maximum": 16, "in order": 1}
 PARALLEL_MIN_SIZE = 4 * 1024 * 1024
 PARALLEL_RETRIES = 5
 DELTA_MANIFEST_HEADER = "X-Chunk-Hash-Manifest"
@@ -1995,7 +1996,9 @@ def _download_direct(
                     )
                     write_mode = "ab" if append else "wb"
                     with partial.open(write_mode) as output:
-                        for chunk in response.iter_content(chunk_size=DIRECT_CHUNK_SIZE):
+                        for chunk in response.iter_content(
+                            chunk_size=WATCHABLE_CHUNK_SIZE if speed_mode == "in order" else DIRECT_CHUNK_SIZE
+                        ):
                             _wait_until_resumed(cancel_event, resume_event)
                             if chunk:
                                 USAGE_METER.add(len(chunk))
@@ -2126,10 +2129,19 @@ def _download_with_ytdlp(
     downloaded_playlist_items: set[str] = set()
     space_checked: set = set()
     size_notes: dict = {}
+    meta_written: set = set()
 
     def progress_hook(data: dict) -> None:
         nonlocal live_started_at
         _wait_until_resumed(cancel_event, resume_event)
+        temp_name = data.get("tmpfilename")
+        if temp_name:
+            if data.get("status") == "finished":
+                _partial_meta_path(Path(temp_name)).unlink(missing_ok=True)
+            elif data.get("total_bytes") and temp_name not in meta_written:
+                # lets the player know the final size, so it can show a timeline and seek
+                meta_written.add(temp_name)
+                _write_partial_meta(Path(temp_name), "", int(data["total_bytes"]))
         if data.get("status") == "downloading":
             downloaded = data.get("downloaded_bytes")
             info_dict = data.get("info_dict") or {}

@@ -1503,8 +1503,13 @@ class UiMixin:
         ttk.Label(transfer, text=self._t("Download speed")).grid(row=0, column=0, sticky="w", pady=7)
         ttk.Combobox(
             transfer, textvariable=self.speed_mode,
-            values=("Balanced", "Fast", "Maximum"), state="readonly", width=18,
+            values=("Balanced", "Fast", "Maximum", "In order"), state="readonly", width=18,
         ).grid(row=0, column=1, sticky="w", padx=10, pady=7)
+        ttk.Label(
+            transfer,
+            text=self._t("In order: one connection, so you can watch while it downloads."),
+            style="Card.TLabel",
+        ).grid(row=0, column=2, sticky="w", padx=(0, 4))
         ttk.Label(transfer, text=self._t("Limit for this download")).grid(
             row=1, column=0, sticky="w", pady=7
         )
