@@ -30,6 +30,7 @@ class TestNewV14Features(unittest.TestCase):
             patch("subprocess.run", return_value=mock_proc) as mock_run,
             patch.dict("sys.modules", {"yt_dlp": mock_ytdlp}),
             patch("importlib.metadata.version", return_value="2026.01.01"),
+            patch("update_engine.reload_ytdlp"),
         ):
             old_ver, new_ver = update_ytdlp()
             mock_run.assert_called_once()

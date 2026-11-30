@@ -212,6 +212,7 @@ class DownloaderApp(UiMixin, ThemeMixin, PreferencesMixin, QueueMixin, Downloads
         self._bind_keyboard_shortcuts()
         if self.check_updates.get():
             self.root.after(2500, lambda: self._check_for_updates(interactive=False))
+            self.root.after(15000, self._refresh_ytdlp_weekly)
         self.root.protocol("WM_DELETE_WINDOW", self._close)
 
 
