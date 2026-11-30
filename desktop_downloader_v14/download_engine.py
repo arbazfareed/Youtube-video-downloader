@@ -1592,6 +1592,40 @@ def _convert_to_mp3_if_needed(target: Path, mode: str) -> Path:
     finally:
         _release_target(mp3_target)
 
+def _partial_meta_path(partial: Path) -> Path:
+    return partial.with_name(partial.name + ".meta")
+
+
+def _read_partial_meta(partial: Path) -> dict:
+    try:
+        data = json.loads(_partial_meta_path(partial).read_text(encoding="utf-8"))
+        return data if isinstance(data, dict) else {}
+    except (OSError, ValueError):
+        return {}
+
+
+def _write_partial_meta(partial: Path, validator: str, total: int | None) -> None:
+    """Remember which version of the file a partial download belongs to."""
+    try:
+        _partial_meta_path(partial).write_text(
+            json.dumps({"validator": validator, "total": total}), encoding="utf-8")
+    except OSError:
+        pass
+
+
+def _discard_partial(partial: Path) -> None:
+    partial.unlink(missing_ok=True)
+    _partial_meta_path(partial).unlink(missing_ok=True)
+
+
+def _if_range_value(validator: str) -> str:
+    if validator.startswith("etag:"):
+        return validator[5:]
+    if validator.startswith("last-modified:"):
+        return validator[14:]
+    return ""
+
+
 def _range_download_validator(headers: Mapping[str, str]) -> str:
     etag = headers.get("ETag", "").strip()
     if etag and not etag.lstrip().startswith("W/"):
@@ -1772,39 +1806,62 @@ def _download_direct(
 
         if parallel_info:
             candidate_name, total, validator = parallel_info
-            target = _claim_target(directory, candidate_name)
-            reserved_target = target
-            try:
-                downloaded_result = _parallel_range_download(
-                    url,
-                    target,
-                    total,
-                    _fragment_workers(speed_mode),
-                    validator,
-                    cancel_event,
-                    resume_event,
-                    progress,
-                    bandwidth_limiter,
-                    proxy_rotator,
-                    cookie_jar,
-                    dict(getattr(session, "headers", None) or custom_headers or {}),
-                )
-            except DownloadCancelled:
-                raise
-            except Exception as parallel_error:
-                # A server can advertise byte ranges in the probe but reject
-                # them on subsequent requests. Discard range fragments and let
-                # the established single-stream retry/resume path take over.
-                for segment_path in directory.glob(f"{target.name}.part.segment-*"):
-                    segment_path.unlink(missing_ok=True)
-                _parallel_metadata_path(target).unlink(missing_ok=True)
-                target.with_name(target.name + ".part").unlink(missing_ok=True)
-                progress(
-                    "Parallel download unavailable; retrying normally",
-                    None,
-                    _clean_terminal_text(parallel_error),
-                )
-            else:
+            downloaded_result = None
+            lost_connections = 0
+            while downloaded_result is None:
+                target = _claim_target(directory, candidate_name)
+                reserved_target = target
+                try:
+                    downloaded_result = _parallel_range_download(
+                        url,
+                        target,
+                        total,
+                        _fragment_workers(speed_mode),
+                        validator,
+                        cancel_event,
+                        resume_event,
+                        progress,
+                        bandwidth_limiter,
+                        proxy_rotator,
+                        cookie_jar,
+                        dict(getattr(session, "headers", None) or custom_headers or {}),
+                    )
+                except DownloadCancelled:
+                    raise
+                except requests.RequestException as error:
+                    # The connection dropped. Every finished piece stays on disk, so
+                    # retrying now - or pressing Resume days later - only fetches what
+                    # is still missing.
+                    lost_connections += 1
+                    if lost_connections >= retry_policy.attempts:
+                        raise RuntimeError(
+                            "The connection was lost and the download is paused with its "
+                            "progress saved. Retry it later to continue from where it "
+                            f"stopped. Details: {_clean_terminal_text(error)}"
+                        ) from error
+                    delay = retry_policy.delay(lost_connections)
+                    progress(
+                        f"Connection lost - retry {lost_connections}/{retry_policy.attempts} in {delay:g}s",
+                        None,
+                        "Finished parts are kept; only the missing parts will be fetched.",
+                    )
+                    if _wait_for_retry(cancel_event, delay):
+                        raise DownloadCancelled("Download cancelled.") from error
+                except Exception as parallel_error:
+                    # A server can advertise byte ranges in the probe but reject
+                    # them on subsequent requests. Discard range fragments and let
+                    # the established single-stream retry/resume path take over.
+                    for segment_path in directory.glob(f"{target.name}.part.segment-*"):
+                        segment_path.unlink(missing_ok=True)
+                    _parallel_metadata_path(target).unlink(missing_ok=True)
+                    target.with_name(target.name + ".part").unlink(missing_ok=True)
+                    progress(
+                        "Parallel download unavailable; retrying normally",
+                        None,
+                        _clean_terminal_text(parallel_error),
+                    )
+                    break
+            if downloaded_result is not None:
                 return str(_convert_to_mp3_if_needed(Path(downloaded_result), mode))
 
         for attempt in range(retry_policy.attempts):
@@ -1812,8 +1869,14 @@ def _download_direct(
             headers = {}
             partial = target.with_name(target.name + ".part") if target else None
             existing = partial.stat().st_size if partial and partial.exists() else 0
+            saved_meta = _read_partial_meta(partial) if partial and existing else {}
             if existing:
                 headers["Range"] = f"bytes={existing}-"
+                if_range = _if_range_value(str(saved_meta.get("validator") or ""))
+                if if_range:
+                    # If the file changed since we started, the server answers with the
+                    # whole new file instead of a range, and we start over cleanly.
+                    headers["If-Range"] = if_range
 
             try:
                 with session.get(
@@ -1833,6 +1896,7 @@ def _download_direct(
                             target = _replace_with_retry(
                                 partial, target, cancel_event, resume_event
                             )
+                            _partial_meta_path(partial).unlink(missing_ok=True)
                             reserved_target = target
                             target = _convert_to_mp3_if_needed(target, mode)
                             progress("Download complete", 100.0, str(target))
@@ -1894,6 +1958,12 @@ def _download_direct(
                         else:
                             expected_response_bytes = None
 
+                    if append and saved_meta.get("total") and total and int(saved_meta["total"]) != int(total):
+                        # Same address, different size: not the file we were saving.
+                        _discard_partial(partial)
+                        raise requests.ConnectionError(
+                            "The file on the server changed while the download was paused; starting it again."
+                        )
                     content_length = response.headers.get("Content-Length")
                     if response.headers.get("Content-Encoding", "identity").strip().lower() not in ("", "identity"):
                         # Content-Length counts the compressed bytes, but requests
@@ -1911,6 +1981,11 @@ def _download_direct(
                             int(content_length),
                         )
                     downloaded = existing
+                    if partial is not None:
+                        if not append:
+                            _discard_partial(partial)   # nothing from an older version stays behind
+                        if not append or not saved_meta:
+                            _write_partial_meta(partial, _range_download_validator(response.headers), total)
                     direct_note = size_note(Path(directory), int(total), existing) if total else ""
                     direct_note = f" | {direct_note}" if direct_note else ""
                     progress(
@@ -1971,6 +2046,7 @@ def _download_direct(
                     _check_cancelled(cancel_event)
                     target = _final_target(target)
                     target = _replace_with_retry(partial, target, cancel_event, resume_event)
+                    _partial_meta_path(partial).unlink(missing_ok=True)
                     target = _convert_to_mp3_if_needed(target, mode)
                     progress("Download complete", 100.0, str(target))
                     return str(target)

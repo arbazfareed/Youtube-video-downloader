@@ -34,6 +34,7 @@ class FailureExplainerTests(unittest.TestCase):
             "Download failed after 3 network attempts: Connection broken: IncompleteRead(38449 bytes read": "network",
             "Insufficient disk space: this download needs about 1.4 GB": "disk",
             "HTTP Error 429: Too Many Requests": "rate_limit",
+            "ERROR: [download] Got error: HTTP Error 503: Service Unavailable. Giving up after 1 retries": "network",
             "both formats failed": "unknown",
         }
         for message, expected in cases.items():
