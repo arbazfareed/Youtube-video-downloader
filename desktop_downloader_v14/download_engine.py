@@ -27,6 +27,8 @@ from cookies import (
 from plugins import emit as emit_plugin_event
 from proxy import ProxyRotator
 import requests
+
+from usage_meter import METER as USAGE_METER
 import yt_dlp
 from yt_dlp.postprocessor.ffmpeg import FFmpegPostProcessor
 
@@ -180,6 +182,7 @@ class WebPageResponseError(ValueError):
 
 
 @dataclass(frozen=True)
+
 class RetryPolicy:
     attempts: int = 10
     base_delay: float = 1.0
@@ -983,6 +986,26 @@ def _check_stream_fits(directory: Path, data: dict, checked: set) -> None:
         # The drive could not be read (network share, permissions): do not block.
 
 
+_ONE_GIB = 1024 ** 3
+
+
+def size_note(directory: Path, total: int, downloaded: int = 0) -> str:
+    """'Size 4.2 GB · 18 GB free' for big downloads, with a warning when space gets tight."""
+    if not total:
+        return ""
+    try:
+        free = shutil.disk_usage(directory).free
+    except OSError:
+        return ""
+    left = free - max(0, int(total) - int(downloaded))
+    if left < 2 * _ONE_GIB:
+        return (f"Low space: {format_size(total)} download, {format_size(free)} free "
+                f"(about {format_size(max(0, left))} left afterwards)")
+    if total >= _ONE_GIB:
+        return f"Size {format_size(total)} · {format_size(free)} free here"
+    return ""
+
+
 def _response_filename(response: requests.Response) -> str:
     disposition = response.headers.get("Content-Disposition", "")
     message = email.message.Message()
@@ -1369,6 +1392,7 @@ def _parallel_range_download(
                                 _wait_until_resumed(cancel_event, resume_event)
                                 if not chunk:
                                     continue
+                                USAGE_METER.add(len(chunk))
                                 if output.tell() + len(chunk) > expected_length:
                                     raise RuntimeError("The server sent more bytes than requested.")
                                 if bandwidth_limiter and not bandwidth_limiter.acquire(
@@ -1887,16 +1911,19 @@ def _download_direct(
                             int(content_length),
                         )
                     downloaded = existing
+                    direct_note = size_note(Path(directory), int(total), existing) if total else ""
+                    direct_note = f" | {direct_note}" if direct_note else ""
                     progress(
                         "Downloading direct file",
                         0.0 if total else None,
-                        _progress_details(str(target), downloaded, total),
+                        _progress_details(str(target), downloaded, total) + direct_note,
                     )
                     write_mode = "ab" if append else "wb"
                     with partial.open(write_mode) as output:
                         for chunk in response.iter_content(chunk_size=DIRECT_CHUNK_SIZE):
                             _wait_until_resumed(cancel_event, resume_event)
                             if chunk:
+                                USAGE_METER.add(len(chunk))
                                 _limit_chunk_rate(
                                     len(chunk),
                                     max_speed,
@@ -1913,7 +1940,7 @@ def _download_direct(
                                 progress(
                                     "Downloading direct file",
                                     percent,
-                                    _progress_details(str(target), downloaded, total),
+                                    _progress_details(str(target), downloaded, total) + direct_note,
                                 )
 
                     if content_length and content_length.isdigit():
@@ -2022,6 +2049,7 @@ def _download_with_ytdlp(
     live_started_at: float | None = None
     downloaded_playlist_items: set[str] = set()
     space_checked: set = set()
+    size_notes: dict = {}
 
     def progress_hook(data: dict) -> None:
         nonlocal live_started_at
@@ -2049,6 +2077,7 @@ def _download_with_ytdlp(
                     else downloaded - last_downloaded[0]
                 )
                 last_downloaded[0] = downloaded
+                USAGE_METER.add(delta)
                 if identity_available:
                     last_download_identity[0] = item_identity
                 if bandwidth_limiter and not bandwidth_limiter.acquire(
@@ -2075,6 +2104,10 @@ def _download_with_ytdlp(
                 details += f"Recorded {elapsed // 60}:{elapsed % 60:02d}"
                 progress("Recording live stream", None, details)
                 return
+            stream = data.get("filename") or data.get("tmpfilename") or ""
+            if total and stream not in size_notes:
+                size_notes[stream] = size_note(Path(directory), int(total), int(downloaded or 0))
+            note = size_notes.get(stream, "")
             progress(
                 "Downloading media",
                 percent,
@@ -2084,7 +2117,7 @@ def _download_with_ytdlp(
                     total,
                     data.get("speed"),
                     data.get("eta"),
-                ),
+                ) + (f" | {note}" if note else ""),
             )
         elif data.get("status") == "finished":
             info_dict = data.get("info_dict") or {}

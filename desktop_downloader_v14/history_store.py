@@ -139,6 +139,14 @@ class DownloadHistory:
                 )
                 """
             )
+            connection.execute(
+                """
+                CREATE TABLE IF NOT EXISTS data_usage (
+                    day TEXT PRIMARY KEY,
+                    bytes INTEGER NOT NULL DEFAULT 0
+                )
+                """
+            )
             columns = {
                 row["name"] for row in connection.execute("PRAGMA table_info(downloads)")
             }
@@ -255,6 +263,33 @@ class DownloadHistory:
         values["hidden"] = bool(values["hidden"])
         values["options"] = options
         return DownloadRecord(**values)
+
+    def add_usage(self, day: str, nbytes: int) -> None:
+        """Add downloaded bytes to a day (ISO date, e.g. 2026-11-30)."""
+        if nbytes <= 0:
+            return
+        with closing(self._connect()) as connection:
+            connection.execute(
+                """
+                INSERT INTO data_usage (day, bytes) VALUES (?, ?)
+                ON CONFLICT(day) DO UPDATE SET bytes = bytes + excluded.bytes
+                """,
+                (day, int(nbytes)),
+            )
+            connection.commit()
+
+    def usage_totals(self, day: str) -> tuple[int, int, int]:
+        """Return (bytes on `day`, bytes in that day's month, bytes ever)."""
+        month = day[:7]
+        with closing(self._connect()) as connection:
+            today = connection.execute(
+                "SELECT COALESCE(SUM(bytes), 0) FROM data_usage WHERE day = ?", (day,)
+            ).fetchone()[0]
+            this_month = connection.execute(
+                "SELECT COALESCE(SUM(bytes), 0) FROM data_usage WHERE substr(day, 1, 7) = ?", (month,)
+            ).fetchone()[0]
+            ever = connection.execute("SELECT COALESCE(SUM(bytes), 0) FROM data_usage").fetchone()[0]
+        return int(today), int(this_month), int(ever)
 
     def get_setting(self, key: str, default: str = "") -> str:
         with closing(self._connect()) as connection:

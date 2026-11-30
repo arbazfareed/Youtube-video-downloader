@@ -15,6 +15,8 @@ from app_support import (
     messagebox,
     translate,
 )
+from usage_meter import today_key
+from download_engine import format_size
 from statistics_engine import DownloadStatistics, calculate_statistics
 
 class UiMixin:
@@ -708,6 +710,14 @@ class UiMixin:
                 statistics.failed + statistics.cancelled + statistics.interrupted,
             ),
         )
+        today_bytes, month_bytes, ever_bytes = self.history.usage_totals(today_key())
+        usage_row = ttk.Label(
+            content,
+            text=self._t("Data used") + f": {format_size(today_bytes)} " + self._t("today")
+            + f" · {format_size(month_bytes)} " + self._t("this month")
+            + f" · {format_size(ever_bytes)} " + self._t("in total"),
+            style="Card.TLabel",
+        )
         for column, (label, value) in enumerate(metrics):
             card = ttk.Frame(cards, style="Card.TFrame", padding=12)
             card.grid(row=0, column=column, sticky="nsew", padx=(0, 8))
@@ -719,6 +729,7 @@ class UiMixin:
                 font=("Segoe UI", 20, "bold"),
             ).pack(anchor="w", pady=(6, 0))
 
+        usage_row.pack(anchor="w", pady=(10, 10))
         ttk.Label(
             content,
             text=self._t("Top source domains"),
@@ -865,6 +876,9 @@ class UiMixin:
             takefocus=True,
         )
         self.progress_summary_label.pack(side="right")
+        self.data_used_text = tk.StringVar(value="")
+        ttk.Label(progress_header, textvariable=self.data_used_text, style="Card.TLabel").pack(
+            side="right", padx=(0, 18))
         self.overall_progress = ttk.Progressbar(
             progress_card, mode="determinate", maximum=100, takefocus=True,
         )
