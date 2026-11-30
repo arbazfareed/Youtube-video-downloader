@@ -208,6 +208,7 @@ class DownloaderApp(UiMixin, ThemeMixin, PreferencesMixin, QueueMixin, Downloads
             )
         self.global_max_speed.trace_add("write", self._update_global_bandwidth)
         self.root.after(100, self._process_events)
+        self.root.after(1500, self._flush_usage)
         self.root.after(800, self._watch_clipboard)
         self._bind_keyboard_shortcuts()
         if self.check_updates.get():

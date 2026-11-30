@@ -176,6 +176,19 @@ class PreferencesMixin:
             parent=parent,
         )
 
+    def _flush_usage(self, *, repeat: bool = True) -> None:
+        """Move bytes counted by the download threads into history and refresh the label."""
+        from usage_meter import METER, today_key, usage_text
+
+        try:
+            self.history.add_usage(today_key(), METER.drain())
+            today, month, _ever = self.history.usage_totals(today_key())
+            self.data_used_text.set(usage_text(today, month) if (today or month) else "")
+        except Exception as error:  # never let bookkeeping disturb a download
+            self._capture_diagnostic("data usage", error)
+        if repeat:
+            self.root.after(3000, self._flush_usage)
+
     def _refresh_ytdlp_weekly(self) -> None:
         """Quietly keep yt-dlp current (not in the packaged app): once a week."""
         import time

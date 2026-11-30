@@ -460,6 +460,7 @@ class EventsMixin:
         timer_id[0] = dialog.after(1000, tick)
 
     def _close(self) -> None:
+        self._flush_usage(repeat=False)
         self._clear_video_preview()
         self._close_in_app_player()
         for timer in self.schedule_timers.values():
