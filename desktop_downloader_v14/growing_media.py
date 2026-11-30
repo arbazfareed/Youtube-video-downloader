@@ -54,8 +54,8 @@ def check_ready(path: Path) -> tuple[str, str]:
         size = path.stat().st_size
         with path.open("rb") as handle:
             head = handle.read(64 * 1024)
-    except OSError as error:
-        return "not_yet", f"Waiting for the file to appear ({error.__class__.__name__})."
+    except OSError:
+        return "not_yet", "Buffering the start of the video…"   # not there yet, or briefly locked: just retry
     name = final_path_for(path).name.casefold()
     suffix = "." + name.rsplit(".", 1)[-1] if "." in name else ""
     if suffix in MP4_LIKE:
