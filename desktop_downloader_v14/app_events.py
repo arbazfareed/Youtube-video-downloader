@@ -316,7 +316,7 @@ class EventsMixin:
                             f"{status} - {detail or self.jobs.set(job_id, 'link')}"
                         )
                         if status == "Failed" and detail:
-                            messagebox.showerror("Download failed", detail)
+                            self._show_failure_dialog(job_id, detail)
                     else:
                         self.progress_summary.set(f"{status} - {detail}")
                     self._persist_job(

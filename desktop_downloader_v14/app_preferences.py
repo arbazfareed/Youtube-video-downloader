@@ -176,6 +176,34 @@ class PreferencesMixin:
             parent=parent,
         )
 
+    def _refresh_ytdlp_weekly(self) -> None:
+        """Quietly keep yt-dlp current (not in the packaged app): once a week."""
+        import time
+        from update_engine import update_ytdlp, ytdlp_update_blocked
+
+        if ytdlp_update_blocked() or getattr(self, "_ytdlp_update_active", False):
+            return
+        try:
+            last = float(self.history.get_setting("ytdlp_last_refresh", "0") or 0)
+        except (TypeError, ValueError):
+            last = 0.0
+        if time.time() - last < 7 * 24 * 3600:
+            return
+        self._ytdlp_update_active = True
+
+        def task() -> None:
+            try:
+                old, new = update_ytdlp()
+                self.history.set_setting("ytdlp_last_refresh", str(time.time()))
+                if old != new:
+                    self.root.after(0, lambda: self.progress_summary.set(f"yt-dlp refreshed: {old} -> {new}"))
+            except Exception as error:
+                self._capture_diagnostic("ytdlp weekly refresh", error)
+            finally:
+                self._ytdlp_update_active = False
+
+        self.executor.submit(task)
+
     def _update_ytdlp_action(self) -> None:
         if getattr(self, "_ytdlp_update_active", False):
             return

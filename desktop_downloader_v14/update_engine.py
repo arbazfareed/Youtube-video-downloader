@@ -179,9 +179,14 @@ def update_ytdlp() -> tuple[str, str]:
     import importlib.metadata
     import subprocess
     import sys
+    if ytdlp_update_blocked():
+        raise UpdateError(
+            "This packaged app carries its own copy of yt-dlp and cannot change it. "
+            "Install the newest Smart Downloader release to get a newer yt-dlp."
+        )
     try:
         import yt_dlp
-        old_version = str(getattr(yt_dlp, "__version__", "unknown"))
+        old_version = _module_version(yt_dlp)
     except ImportError:
         old_version = "not installed"
 
@@ -212,4 +217,44 @@ def update_ytdlp() -> tuple[str, str]:
     except importlib.metadata.PackageNotFoundError:
         new_version = old_version
 
+    if new_version != old_version:
+        try:
+            reload_ytdlp()
+        except Exception:
+            pass  # the update is installed; it will be used after a restart
     return old_version, new_version
+
+
+def _module_version(module) -> str:
+    try:
+        return str(module.version.__version__)
+    except AttributeError:
+        return str(getattr(module, "__version__", "unknown"))
+
+
+def ytdlp_update_blocked() -> bool:
+    """The PyInstaller build cannot run pip, so yt-dlp can only change with the app."""
+    import sys
+    return bool(getattr(sys, "frozen", False))
+
+
+def reload_ytdlp() -> str:
+    """Make the running app use the yt-dlp that pip just installed (no restart).
+
+    Python keeps the old modules in memory after an upgrade, so drop them, import
+    the new ones, and point the engine at them.  Returns the version now in use.
+    """
+    import importlib
+    import sys
+
+    importlib.invalidate_caches()
+    for name in [n for n in sys.modules if n == "yt_dlp" or n.startswith("yt_dlp.")]:
+        del sys.modules[name]
+    import yt_dlp
+    import yt_dlp.postprocessor.ffmpeg as ffmpeg_module
+
+    engine = sys.modules.get("download_engine")
+    if engine is not None:
+        engine.yt_dlp = yt_dlp
+        engine.FFmpegPostProcessor = ffmpeg_module.FFmpegPostProcessor
+    return _module_version(yt_dlp)

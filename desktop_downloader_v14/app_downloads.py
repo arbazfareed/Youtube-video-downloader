@@ -633,6 +633,92 @@ class DownloadsMixin:
         )
         self._submit_download(job_id)
 
+    # ---- one-click fixes for failed downloads -------------------------------
+    def _show_failure_dialog(self, job_id: str, detail: str) -> None:
+        from failure_actions import fix_actions
+        from failure_dialog import FailureDialog
+        from failure_explainer import explain_failure
+        from update_engine import ytdlp_update_blocked
+
+        existing = getattr(self, "_failure_dialog", None)
+        try:
+            if existing is not None and existing.winfo_exists():
+                existing.add_more()
+                return
+        except tk.TclError:
+            pass
+        _category, actions = fix_actions(detail, can_update=not ytdlp_update_blocked())
+        cause, step = explain_failure(detail)
+        self._failure_dialog = FailureDialog(
+            self.root, "Download failed", cause, step, detail, actions,
+            lambda key, job=job_id: self._run_failure_fix(job, key),
+        )
+
+    def _run_failure_fix(self, job_id: str, key: str) -> None:
+        options = self.download_options.get(job_id)
+        if key == "fresh_link":
+            self.url_entry.focus_set()
+            self.url_entry.selection_range(0, "end")
+            self.progress_summary.set("Paste a fresh link from the video page, then press Add download.")
+            return
+        if options is None:
+            return
+        if key == "cookies":
+            before = self.browser_cookies.get()
+            self._choose_cookies_file()
+            if self.browser_cookies.get() == before:
+                return
+            options["browser_cookies"] = self.browser_cookies.get()
+        elif key == "folder":
+            before = self.destination.get()
+            self._choose_folder()
+            if self.destination.get() == before:
+                return
+            options["destination"] = Path(self.destination.get())
+            self.jobs.set(job_id, "location", self.destination.get())
+        elif key == "update":
+            self._update_ytdlp_then_retry(job_id)
+            return
+        self._retry_failed_job(job_id)
+
+    def _update_ytdlp_then_retry(self, job_id: str) -> None:
+        from update_engine import update_ytdlp
+
+        if getattr(self, "_ytdlp_update_active", False):
+            return
+        self._ytdlp_update_active = True
+        self.progress_summary.set("Updating yt-dlp, then retrying…")
+
+        def task() -> None:
+            try:
+                old, new = update_ytdlp()
+                message = (f"yt-dlp updated {old} -> {new}; retrying." if old != new
+                           else f"yt-dlp is already the newest ({new}); retrying once anyway.")
+                failure = ""
+            except Exception as error:
+                message, failure = "", f"Could not update yt-dlp: {error}"
+            self._ytdlp_update_active = False
+
+            def done() -> None:
+                if failure:
+                    self.progress_summary.set(failure)
+                    messagebox.showerror("yt-dlp update failed", failure, parent=self.root)
+                    return
+                self.progress_summary.set(message)
+                self._retry_failed_job(job_id)
+
+            self.root.after(0, done)
+
+        self.executor.submit(task)
+
+    def _retry_failed_job(self, job_id: str) -> None:
+        """Select the failed row and run the normal retry."""
+        try:
+            self.jobs.selection_set(job_id)
+        except tk.TclError:
+            return
+        self.resume_selected()
+
     def show_format_tips(self) -> None:
         from format_assistant import preset_details
 
