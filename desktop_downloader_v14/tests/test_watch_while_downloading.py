@@ -138,6 +138,7 @@ class AppWatchTests(unittest.TestCase):
     def _close(self):
         try:
             self.app._stop_watch_server()
+            self.app._stop_in_app_watch_server()
             for after_id in self.root.tk.call("after", "info"):
                 self.root.tk.call("after", "cancel", after_id)
             self.root.destroy()
@@ -198,6 +199,40 @@ class AppWatchTests(unittest.TestCase):
         self.app.jobs.selection_set("1")
         self.app._refresh_preview_video_choices()
         self.assertIn("In order", self.status())
+
+    # ---- Smart Player window ------------------------------------------------
+    def test_smart_player_picks_the_growing_file_when_the_output_is_only_a_folder(self):
+        self.part.write_bytes(FTYP + MOOV + MDAT[:2000])
+        self.app.jobs.selection_set("1")
+        self.app._selected_output_path = lambda: self.folder      # what a running download reports
+        self.app._integrity_guard = lambda job: True
+        with mock.patch("app_media.messagebox.showinfo") as shown:
+            self.assertEqual(self.app._selected_media_path(), self.part)
+        shown.assert_not_called()
+
+    def test_smart_player_explains_when_the_start_has_not_arrived(self):
+        self.part.write_bytes(FTYP)
+        self.app.jobs.selection_set("1")
+        self.app._selected_output_path = lambda: self.folder
+        self.app._integrity_guard = lambda job: True
+        with mock.patch("app_media.messagebox.showinfo") as shown:
+            self.assertIsNone(self.app._selected_media_path())
+        self.assertIn("Try again", shown.call_args[0][1])
+
+    def test_smart_player_gets_a_stream_for_part_files_and_remembers_no_position(self):
+        instance = mock.MagicMock()
+        self.part.write_bytes(FTYP + MOOV + MDAT)
+        self.app._in_app_media_for(instance, self.part)
+        self.assertTrue(instance.media_new.call_args[0][0].startswith("http://127.0.0.1:"))
+        self.assertIsNotNone(self.app._in_app_watch_server)
+        done = self.folder / "done.mp4"
+        done.write_bytes(MDAT)
+        self.app._in_app_media_for(instance, done)
+        self.assertEqual(instance.media_new.call_args[0][0], str(done))
+        self.assertIsNone(self.app._in_app_watch_server)
+        self.app._in_app_media_path = self.part
+        self.app._resume_store = mock.Mock(side_effect=AssertionError("must not remember a .part position"))
+        self.app._resume_save_now()      # must return quietly for a file that is still downloading
 
 
 if __name__ == "__main__":
