@@ -657,6 +657,11 @@ class MediaMixin:
             if not self._integrity_guard(selected[0]):
                 return
             path = self._selected_output_path()
+        if path is None and selected:
+            path = self._growing_file_for_job(selected[0])
+        if path is not None and path.name.casefold().endswith(".part") and path.is_file():
+            self._watch_growing(path)
+            return
         if path is None or not path.is_file():
             path = self._choose_local_video()
             if path is None:
@@ -752,6 +757,17 @@ class MediaMixin:
         # showing stale media even though the selector has refreshed.
         preview_cleared = False
         active_path = getattr(self, "_preview_media_path", None)
+        if active_path is not None and active_path.name.casefold().endswith(".part") and not active_path.is_file():
+            from growing_media import final_path_for
+
+            finished = final_path_for(active_path)
+            if finished.is_file() and getattr(self, "_watch_server", None) is not None:
+                # The download finished while we were watching: playback carries
+                # on from the finished file, so just follow the rename.
+                self._preview_media_path = finished
+                if getattr(self, "_local_media_path", None) == active_path:
+                    self._local_media_path = finished
+                active_path = finished
         if active_path is not None and not active_path.is_file():
             preview_cleared = True
             self._clear_video_preview()
@@ -810,12 +826,20 @@ class MediaMixin:
             ):
                 status.set(
                     self._t(
-                        "This video is still downloading. Preview may not work "
-                        "until the download has finished."
+                        "Still downloading. Press Play in preview to watch it "
+                        "now (works best with Download speed set to \"In order\")."
                     )
                 )
             elif labels:
                 status.set("")
+            elif selected and any(
+                True for root in roots for _ in root.rglob("*.part.segment-*")
+            ):
+                status.set(self._t(
+                    "This fast download is fetching the file in several pieces at once, "
+                    "so it cannot be watched yet. Set Download speed to \"In order\" "
+                    "to watch while downloading."
+                ))
             elif selected:
                 status.set(self._t("No videos found in this download."))
             elif local_path is not None:
@@ -845,20 +869,12 @@ class MediaMixin:
             self._refresh_preview_video_choices()
             return
         if path.suffix.lower() not in VIDEO_MEDIA_EXTENSIONS:
-            # A .part file is still being written by the downloader. Do not
-            # hand an incomplete file to VLC.
-            self._clear_video_preview()
-            status = getattr(self, "preview_video_status", None)
-            if status is not None:
-                status.set(
-                    self._t(
-                        "This video is still downloading. Preview is available "
-                        "after the download finishes."
-                    )
-                )
+            # A .part file is still being written by the downloader. The player
+            # reads it through a small local server (see growing_media).
             self._local_media_path = path
             self.current_thumbnail = None
             self.inspector_status.set(self._t("Downloading"))
+            self._watch_growing(path)
             return
         self._local_media_path = path
         self.current_thumbnail = None
@@ -1013,7 +1029,10 @@ class MediaMixin:
             self._preview_vlc_instance = instance
             player = instance.media_player_new()
             self._preview_vlc_player = player
-            player.set_media(instance.media_new(str(path)))
+            media = instance.media_new(self._preview_media_target(path))
+            if path.name.casefold().endswith(".part"):
+                media.add_option(":network-caching=1500")
+            player.set_media(media)
             surface = self.preview_video_surface
             surface.update()
             handle = surface.winfo_id()
@@ -1067,6 +1086,66 @@ class MediaMixin:
                 text=f"{path.name}\n{self._t('Preview unavailable')}:\n{error}",
             )
             self.preview_image_label.grid()
+
+    # ---- watch while downloading -------------------------------------------
+    def _growing_file_for_job(self, job_id: str) -> Path | None:
+        """The .part file a running download is writing, if there is one."""
+        folder = self._download_paths.get(job_id)
+        if folder is None or not folder.is_dir():
+            return None
+        parts = [p for p in folder.rglob("*.part") if self._is_preview_video_path(p)]
+        return max(parts, key=lambda p: p.stat().st_mtime) if parts else None
+
+    def _watch_growing(self, part: Path) -> None:
+        """Play a video that is still downloading, as soon as its start has arrived."""
+        from growing_media import check_ready
+
+        self._cancel_watch_retry()
+        status = getattr(self, "preview_video_status", None)
+        verdict, reason = check_ready(part)
+        if verdict == "unsupported":
+            self._clear_video_preview()
+            if status is not None:
+                status.set(self._t(reason))
+            return
+        if verdict == "not_yet":
+            if not part.is_file():
+                if status is not None:
+                    status.set(self._t("This download has finished."))
+                return
+            if status is not None:
+                status.set(self._t(reason or "Buffering the start of the video…"))
+            self._watch_retry_after = self.root.after(1500, lambda: self._watch_growing(part))
+            return
+        self._local_media_path = part
+        self._show_video_preview(part)
+        if status is not None:
+            status.set(self._t("Watching while it downloads. Seek within the downloaded part."))
+
+    def _cancel_watch_retry(self) -> None:
+        after_id = getattr(self, "_watch_retry_after", None)
+        if after_id is not None:
+            try:
+                self.root.after_cancel(after_id)
+            except tk.TclError:
+                pass
+        self._watch_retry_after = None
+
+    def _preview_media_target(self, path: Path) -> str:
+        """What VLC opens: the file itself, or a local stream for a growing .part file."""
+        self._stop_watch_server()
+        if not path.name.casefold().endswith(".part"):
+            return str(path)
+        from growing_media import GrowingServer
+
+        self._watch_server = GrowingServer(path, active=path.is_file)
+        return self._watch_server.url
+
+    def _stop_watch_server(self) -> None:
+        server = getattr(self, "_watch_server", None)
+        self._watch_server = None
+        if server is not None:
+            server.stop()
 
     def _schedule_video_preview_poll(self) -> None:
         root = getattr(self, "root", None)
@@ -1889,6 +1968,7 @@ class MediaMixin:
         self._preview_audio_switch = None
         self._preview_audio_tracks = {}
         self._preview_subtitle_tracks = {}
+        self._cancel_watch_retry()
         player = getattr(self, "_preview_vlc_player", None)
         cleanup_failed = False
         if player is not None:
@@ -1911,6 +1991,7 @@ class MediaMixin:
         self._preview_vlc_player = None
         self._preview_vlc_instance = None
         self._preview_vlc = None
+        self._stop_watch_server()
         status = getattr(self, "preview_video_status", None)
         if status is not None:
             status.set(

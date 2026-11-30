@@ -28,7 +28,7 @@ class SmartVlcPreviewLifecycleTests(unittest.TestCase):
         self.mixin._stop_video_preview = MagicMock()
         self.mixin._schedule_video_preview_poll = MagicMock()
 
-    def test_incomplete_download_is_not_opened_in_vlc_preview(self):
+    def test_download_whose_start_has_not_arrived_waits_before_opening_in_vlc_preview(self):
         with tempfile.NamedTemporaryFile(suffix=".mp4.part") as partial:
             path = Path(partial.name)
             self.mixin.preview_video_choice = MagicMock()
@@ -38,16 +38,17 @@ class SmartVlcPreviewLifecycleTests(unittest.TestCase):
             self.mixin.preview_video_status = MagicMock()
             self.mixin.inspector_status = MagicMock()
             self.mixin._show_video_preview = MagicMock()
+            self.mixin.root = MagicMock()
             self.mixin.current_thumbnail = object()
 
             self.mixin._select_preview_video()
 
-            self.mixin._clear_video_preview.assert_called_once_with()
+            # nothing is handed to VLC yet; the app waits for the start of the file
             self.mixin._show_video_preview.assert_not_called()
             self.mixin.preview_video_status.set.assert_called_once_with(
-                "This video is still downloading. Preview is available "
-                "after the download finishes."
+                "Buffering the start of the video…"
             )
+            self.mixin.root.after.assert_called_once()
             self.mixin.inspector_status.set.assert_called_once_with("Downloading")
             self.assertIsNone(self.mixin.current_thumbnail)
 

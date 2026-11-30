@@ -438,7 +438,7 @@ class UiStartupWiringTests(unittest.TestCase):
             "playlist/01 - completed.mp4"
         )
 
-    def test_selecting_active_partial_video_loads_it_into_preview(self):
+    def test_selecting_active_partial_video_waits_for_its_start_before_loading_it(self):
         with tempfile.TemporaryDirectory() as directory:
             path = Path(directory) / "video.mp4.part"
             path.write_bytes(b"partial video")
@@ -459,11 +459,12 @@ class UiStartupWiringTests(unittest.TestCase):
 
             MediaMixin._select_preview_video(app)
 
-        app._clear_video_preview.assert_called_once_with()
+        # 13 bytes is not enough of a video to play: wait for its start, do not open it
         app._show_video_preview.assert_not_called()
         self.assertIsNone(app.current_thumbnail)
         app.inspector_status.set.assert_called_once_with("Downloading")
         app.preview_video_status.set.assert_called_once()
+        app.root.after.assert_called_once()
         self.assertEqual(app._local_media_path, path)
 
     def test_active_playlist_preview_uses_finished_entry_and_lists_partial_entry(self):
