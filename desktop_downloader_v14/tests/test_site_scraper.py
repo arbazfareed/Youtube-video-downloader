@@ -429,6 +429,143 @@ class PlatformLayoutTests(unittest.TestCase):
         self.assertEqual(site_scraper._PRICE.search("12.50 EUR").group(0), "12.50 EUR")
 
 
+class DiscoveryUnitTests(unittest.TestCase):
+    def test_urls_are_normalised_and_tracking_removed(self):
+        import site_discovery as d
+        self.assertEqual(d.normalize_url("HTTPS://Example.com:443/a//b/?utm_source=x&b=2&a=1#top"),
+                         "https://example.com/a/b?a=1&b=2")
+        self.assertEqual(d.site_key("http://www.example.com/a/"), d.site_key("https://example.com/a?fbclid=1"))
+        self.assertEqual(d.normalize_url("https://example.com/index.html"), "https://example.com/")
+        self.assertNotEqual(d.site_key("https://example.com/p?page=2"), d.site_key("https://example.com/p?page=3"))
+
+    def test_pages_not_worth_reading_are_recognised(self):
+        import site_discovery as d
+        for noisy in ("https://x.test/shop?sort=price", "https://x.test/cart", "https://x.test/my-account/orders",
+                      "https://x.test/a/b/a/b/a/b", "https://x.test/p?a=1&b=2&c=3&d=4", "https://x.test/wp-admin/x",
+                      "https://x.test/list?orderby=date"):
+            self.assertTrue(d.is_noise_url(noisy), noisy)
+        for fine in ("https://x.test/products/shoe-1", "https://x.test/blog/2026/post", "https://x.test/p?page=2"):
+            self.assertFalse(d.is_noise_url(fine), fine)
+
+    def test_sitemap_parsing(self):
+        import site_discovery as d
+        urlset = '<urlset xmlns="http://www.sitemaps.org/schemas/sitemap/0.9"><url><loc>https://e.com/a</loc></url><url><loc> https://e.com/b </loc></url></urlset>'
+        index = '<sitemapindex xmlns="http://www.sitemaps.org/schemas/sitemap/0.9"><sitemap><loc>https://e.com/s1.xml</loc></sitemap></sitemapindex>'
+        self.assertEqual(d.parse_sitemap(urlset), (["https://e.com/a", "https://e.com/b"], []))
+        self.assertEqual(d.parse_sitemap(index), ([], ["https://e.com/s1.xml"]))
+        self.assertEqual(d.parse_sitemap("<html>not xml"), ([], []))
+        self.assertEqual(d.robots_sitemaps("User-agent: *\nSitemap: https://e.com/x.xml\nsitemap:https://e.com/y.xml"),
+                         ["https://e.com/x.xml", "https://e.com/y.xml"])
+
+    def test_sitemap_index_is_followed_and_foreign_hosts_ignored(self):
+        import site_discovery as d
+        files = {
+            "https://e.com/robots.txt": "Sitemap: https://e.com/index.xml",
+            "https://e.com/index.xml": '<sitemapindex><sitemap><loc>https://e.com/s1.xml</loc></sitemap><sitemap><loc>https://evil.test/s2.xml</loc></sitemap></sitemapindex>',
+            "https://e.com/s1.xml": '<urlset><url><loc>https://e.com/a</loc></url><url><loc>https://other.test/z</loc></url></urlset>',
+        }
+
+        def fetch(url):
+            if url not in files:
+                raise ScrapeError("missing", "gone")
+            return files[url]
+
+        urls, notes = d.discover_sitemap_urls(fetch, "https://e.com/", lambda a, b: a.split("/")[2] == b.split("/")[2])
+        self.assertEqual(urls, ["https://e.com/a"])
+        self.assertIn("1 pages", notes[0])
+        self.assertEqual(d.discover_sitemap_urls(lambda u: (_ for _ in ()).throw(ScrapeError("x", "gone")),
+                                                 "https://e.com/", lambda a, b: True), ([], []))
+
+
+class SiteCrawlDiscoveryTests(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls):
+        cls.requested = []
+        owner = cls
+
+        def page(title, links="", canonical=""):
+            head = f'<link rel="canonical" href="{canonical}">' if canonical else ""
+            return f"<html><head><title>{title}</title>{head}</head><body><main><h1>{title}</h1><p>{title} text that is long enough to matter for the reader of this page.</p>{links}</main></body></html>"
+
+        class H(http.server.BaseHTTPRequestHandler):
+            def log_message(self, *args):
+                pass
+
+            def do_GET(self):
+                base = f"http://127.0.0.1:{owner.server.server_address[1]}"
+                path = self.path
+                owner.requested.append(path)
+                bare = path.split("?")[0]
+                if bare == "/":
+                    links = "".join(f'<a href="{h}">link</a>' for h in (
+                        "/a?utm_source=news", "/a", "/a/", "/b?sort=price", "/cart", "/c", "/dupe",
+                        "/trap/x/trap/x/trap/x", f"{base}/c#section"))
+                    body, kind = page("Home", links), "text/html"
+                elif bare == "/robots.txt":
+                    body, kind = f"User-agent: *\nSitemap: {base}/map2.xml\n", "text/plain"
+                elif bare == "/sitemap.xml":
+                    body = f'<urlset><url><loc>{base}/d</loc></url><url><loc>{base}/a</loc></url><url><loc>{base}/e?utm_medium=x</loc></url></urlset>'
+                    kind = "application/xml"
+                elif bare == "/map2.xml":
+                    body, kind = f'<urlset><url><loc>{base}/f</loc></url></urlset>', "application/xml"
+                elif bare in {"/a", "/a/", "/b", "/c", "/d", "/e", "/f", "/cart"}:
+                    body, kind = page("Page " + bare.strip("/")), "text/html"
+                elif bare == "/dupe":
+                    body, kind = page("Page a again", canonical=f"{base}/a"), "text/html"
+                else:
+                    self.send_response(404)
+                    self.send_header("Content-Length", "0")
+                    self.end_headers()
+                    return
+                data = body.encode()
+                self.send_response(200)
+                self.send_header("Content-Type", kind)
+                self.send_header("Content-Length", str(len(data)))
+                self.end_headers()
+                self.wfile.write(data)
+
+        from unittest import mock
+        cls._url_validation_patch = mock.patch.object(site_scraper, "_validate_public_url", side_effect=lambda url: url)
+        cls._url_validation_patch.start()
+        cls.server = http.server.ThreadingHTTPServer(("127.0.0.1", 0), H)
+        threading.Thread(target=cls.server.serve_forever, daemon=True).start()
+        cls.base = f"http://127.0.0.1:{cls.server.server_address[1]}"
+
+    @classmethod
+    def tearDownClass(cls):
+        cls.server.shutdown()
+        cls.server.server_close()
+        cls._url_validation_patch.stop()
+
+    def crawl(self, **kwargs):
+        self.requested.clear()
+        site = site_scraper.scrape(self.base + "/", follow="site", max_pages=30, delay=0, **kwargs)
+        return site, [p.split("?")[0].rstrip("/") or "/" for p in self.requested if not p.startswith(("/robots", "/sitemap", "/map2"))]
+
+    def test_duplicates_filters_and_traps_are_not_fetched(self):
+        site, fetched = self.crawl()
+        titles = sorted(p.title for p in site.pages)
+        self.assertEqual(fetched.count("/a"), 1)                     # /a, /a/, /a?utm_source=... are one page
+        self.assertEqual(fetched.count("/c"), 1)                     # /c#section is /c
+        self.assertNotIn("/b", fetched)                              # sorted view
+        self.assertNotIn("/cart", fetched)
+        self.assertFalse(any("trap" in f for f in fetched))
+        self.assertNotIn("Page a again", titles)                     # canonical duplicate dropped
+        self.assertTrue(any("duplicate" in n for n in site.notes))
+
+    def test_sitemap_pages_are_found_even_when_nothing_links_to_them(self):
+        site, fetched = self.crawl()
+        for wanted in ("/d", "/e", "/f"):                            # /f comes from the Sitemap: line in robots.txt
+            self.assertIn(wanted, fetched)
+        self.assertTrue(any("sitemap" in n for n in site.notes))
+        self.assertFalse(any("utm_" in p for p in self.requested))   # tracking parameters are never sent
+
+    def test_sitemap_can_be_turned_off(self):
+        _, fetched = self.crawl(use_sitemap=False)
+        self.assertNotIn("/d", fetched)
+        self.assertNotIn("/f", fetched)
+
+
 class TranslationTests(unittest.TestCase):
     def test_website_data_screens_are_translated_in_every_language(self):
         from localization import LANGUAGES, translate

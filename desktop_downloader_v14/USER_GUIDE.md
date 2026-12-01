@@ -121,3 +121,14 @@ After the page is read, a **What was found** window lists every table with its r
 ## Will it fit?
 
 Paste a link and click **Will it fit?** before downloading. The app asks the site what it offers (nothing is downloaded) and shows, for every quality, the size, the time it would take at your recent download speed, and how much disk space would be left. It recommends the best quality that still fits (it keeps about 0.5 GB free), and **Use this quality** fills in the Resolution box for you. Sizes marked ≈ are estimates; for playlists the first video is measured and multiplied by the number of videos. The speed is learned from your recent downloads, so it shows "unknown" until you have downloaded something.
+
+### Smarter crawling of a whole website
+
+When you choose "other pages of the same website", the app now:
+
+- reads the site's **sitemap** (from `robots.txt` or `/sitemap.xml`) and adds pages that nothing links to;
+- treats `/page`, `/page/`, `/page?utm_source=…` and `#section` links as **one page**, and removes tracking parameters before asking the site;
+- skips **sorted or filtered views** (`?sort=`, `?filter…`, `?orderby=`), carts, logins, accounts, feeds, and endless-path traps;
+- drops a page that says (`rel=canonical`) it is just another address of a page it already read.
+
+Skipped duplicates are listed in the notes. Page limits and delays still apply.
