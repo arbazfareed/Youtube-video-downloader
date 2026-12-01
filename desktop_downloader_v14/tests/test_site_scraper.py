@@ -689,7 +689,7 @@ class URLSafetyTests(unittest.TestCase):
         redirect.status_code = 302
         redirect.headers = {"Location": "http://127.0.0.1/admin"}
         with mock.patch.object(site_scraper, "_validate_public_url", side_effect=lambda url: (
-                (_ for _ in ()).throw(ScrapeError("blocked", "unsafe_url")) if "127.0.0.1" in url else url)), \\
+                (_ for _ in ()).throw(ScrapeError("blocked", "unsafe_url")) if "127.0.0.1" in url else url)), \
              mock.patch.object(session, "get", return_value=redirect) as get:
             with self.assertRaises(ScrapeError) as caught:
                 site_scraper.safe_get(session, "https://public.example/")
