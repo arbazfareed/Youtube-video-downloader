@@ -7,7 +7,11 @@ from pathlib import Path
 from tkinter import messagebox, ttk
 from urllib.parse import urlsplit
 
+import json
+import time
+
 import site_export
+import site_schedule
 import site_scraper
 from site_scraper import RobotsDisallowed, ScrapeError
 
@@ -78,17 +82,25 @@ class SiteDataMixin:
         ttk.Checkbutton(
             body, text=self._t("Respect the site's robots.txt (recommended)"), variable=robots).grid(
             row=12, column=0, sticky="w", pady=(10, 0))
+        repeat = tk.StringVar(value="Don't repeat")
+        repeat_row = ttk.Frame(body)
+        repeat_row.grid(row=13, column=0, sticky="w", pady=(6, 0))
+        ttk.Label(repeat_row, text=self._t("Repeat")).pack(side="left")
+        ttk.Combobox(repeat_row, textvariable=repeat, state="readonly", width=16,
+                     values=["Don't repeat", *site_schedule.EVERY]).pack(side="left", padx=6)
+        ttk.Label(repeat_row, text=self._t("(only while this app is open)")).pack(side="left")
         render = tk.BooleanVar(value=False)
         ttk.Checkbutton(
             body, text=self._t("Page needs JavaScript (opens it in your Edge/Chrome, slower)"), variable=render).grid(
-            row=13, column=0, sticky="w")
+            row=14, column=0, sticky="w")
         ttk.Label(body, text=self._t(LIMITS_TEXT), wraplength=520, style="Hint.TLabel").grid(
-            row=14, column=0, sticky="w", pady=(10, 0))
+            row=15, column=0, sticky="w", pady=(10, 0))
         ttk.Label(body, text=f"{self._t('Files go to')}: {folder}", wraplength=520).grid(
-            row=15, column=0, sticky="w", pady=(6, 0))
+            row=16, column=0, sticky="w", pady=(6, 0))
 
         buttons = ttk.Frame(body)
-        buttons.grid(row=16, column=0, sticky="e", pady=(14, 0))
+        buttons.grid(row=17, column=0, sticky="e", pady=(14, 0))
+        ttk.Button(buttons, text=self._t("Scheduled…"), command=self._site_schedule_window).pack(side="left", padx=(0, 40))
 
         def start() -> None:
             formats = [f for f, var in chosen.items() if var.get()]
@@ -102,7 +114,7 @@ class SiteDataMixin:
             settings = {
                 "url": url, "folder": folder, "formats": formats,
                 "follow": scope.get(), "max_pages": count if scope.get() != "none" else 1,
-                "respect_robots": robots.get(), "render_js": render.get(),
+                "respect_robots": robots.get(), "render_js": render.get(), "repeat": repeat.get(),
             }
             dialog.destroy()
             self._run_site_scrape(settings)
@@ -140,6 +152,22 @@ class SiteDataMixin:
                         " ".join(site.notes) or "No readable data was found on this page.", "empty")
                 state["message"] = writing_text
                 folder, files = site_export.export_site(site, settings["folder"], settings["formats"])
+                change_text = ""
+                if settings.get("schedule_id"):
+                    snapshot = folder / "snapshot.json"
+                    current = site_export.site_to_dict(site)
+                    snapshot.write_text(json.dumps(current, ensure_ascii=False), encoding="utf-8")
+                    previous_path = Path(settings.get("last_json") or "")
+                    if previous_path.is_file():
+                        previous = json.loads(previous_path.read_text(encoding="utf-8"))
+                        changes = site_schedule.diff_tables(previous, current)
+                        files.append(site_schedule.write_change_report(
+                            changes, folder / "changes.md", previous_path.parent.name))
+                        change_text = site_schedule.summarize(changes)
+                    else:
+                        change_text = "First run (nothing to compare yet)"
+                    settings["_snapshot"] = str(snapshot)
+                    settings["_change_text"] = change_text
                 return site, folder, files
             except Exception as error:      # reported on the Tk thread below
                 return error
@@ -157,6 +185,10 @@ class SiteDataMixin:
         self.root.after(150, check)
 
     def _site_scrape_finished(self, settings: dict, outcome) -> None:
+        schedule_id = settings.get("schedule_id")
+        if schedule_id:
+            self._site_scheduled_run_finished(settings, outcome)
+            return
         if isinstance(outcome, RobotsDisallowed):
             self.progress_summary.set(self._t("The site's robots.txt asks tools not to read this page."))
             if messagebox.askyesno(
@@ -175,6 +207,8 @@ class SiteDataMixin:
             messagebox.showerror(self._t("Could not get website data"), f"{type(outcome).__name__}: {outcome}", parent=self.root)
             return
         site, folder, files = outcome
+        if settings.get("repeat") in site_schedule.EVERY:
+            self._site_schedule_add(settings, folder, site)
         self.progress_summary.set(f"{self._t('Website data saved')}: {folder}")
         self._set_link_feedback(
             f"{self._t('Website data saved')}: {site.summary()}\n{folder}")
@@ -184,3 +218,109 @@ class SiteDataMixin:
                 f"{site.summary()}.\n\n{len(files)} file(s) in:\n{folder}{notes}\n\n{self._t('Open the folder now?')}",
                 parent=self.root):
             self._open_path(folder)
+
+    # ------------------------------------------------------------ repeating
+    def _site_schedules(self) -> list:
+        return site_schedule.load(self.history.get_setting(site_schedule.SETTING_KEY, "[]"))
+
+    def _site_schedules_save(self, schedules: list) -> None:
+        self.history.set_setting(site_schedule.SETTING_KEY, site_schedule.dump(schedules))
+
+    def _site_schedule_add(self, settings: dict, first_folder: Path, site) -> None:
+        schedule = site_schedule.Schedule(
+            url=settings["url"], folder=str(settings["folder"]), formats=list(settings["formats"]),
+            every_minutes=site_schedule.EVERY[settings["repeat"]], follow=settings["follow"],
+            max_pages=settings["max_pages"], respect_robots=settings["respect_robots"],
+            render_js=settings.get("render_js", False))
+        snapshot = first_folder / "snapshot.json"
+        snapshot.write_text(json.dumps(site_export.site_to_dict(site), ensure_ascii=False), encoding="utf-8")
+        site_schedule.mark_run(schedule, "First run saved", str(snapshot))
+        self._site_schedules_save(self._site_schedules() + [schedule])
+
+    def _site_schedule_start(self) -> None:
+        """Called once at start-up; checks every minute for runs that are due."""
+        self._site_running_ids = set()
+        self.root.after(20000, self._site_schedule_tick)
+
+    def _site_schedule_tick(self) -> None:
+        try:
+            for schedule in site_schedule.due(self._site_schedules()):
+                self._site_schedule_run(schedule)
+        finally:
+            self.root.after(60000, self._site_schedule_tick)
+
+    def _site_schedule_run(self, schedule) -> None:
+        running = getattr(self, "_site_running_ids", None)
+        if running is None:
+            running = self._site_running_ids = set()
+        if schedule.id in running:
+            return
+        running.add(schedule.id)
+        self._run_site_scrape({
+            "url": schedule.url, "folder": Path(schedule.folder), "formats": schedule.formats,
+            "follow": schedule.follow, "max_pages": schedule.max_pages,
+            "respect_robots": schedule.respect_robots, "render_js": schedule.render_js,
+            "schedule_id": schedule.id, "last_json": schedule.last_json})
+
+    def _site_scheduled_run_finished(self, settings: dict, outcome) -> None:
+        self._site_running_ids.discard(settings["schedule_id"])
+        schedules = self._site_schedules()
+        schedule = next((s for s in schedules if s.id == settings["schedule_id"]), None)
+        if schedule is None:
+            return
+        if isinstance(outcome, Exception):
+            site_schedule.mark_run(schedule, f"Failed: {outcome}"[:200])
+        else:
+            _site, folder, _files = outcome
+            site_schedule.mark_run(
+                schedule, settings.get("_change_text") or "Saved", settings.get("_snapshot", ""))
+            self.progress_summary.set(f"{self._t('Website data saved')} ({schedule.last_result}): {folder}")
+        self._site_schedules_save(schedules)
+        window = getattr(self, "_site_schedule_win", None)
+        if window is not None and window.winfo_exists():
+            self._site_schedule_fill()
+
+    def _site_schedule_window(self) -> None:
+        window = getattr(self, "_site_schedule_win", None)
+        if window is not None and window.winfo_exists():
+            window.lift()
+            return
+        window = self._site_schedule_win = tk.Toplevel(self.root)
+        window.title(self._t("Scheduled website data"))
+        window.geometry("760x320")
+        window.columnconfigure(0, weight=1)
+        window.rowconfigure(1, weight=1)
+        ttk.Label(window, text=self._t("These run only while the app is open. A run that was missed happens once when you open the app."),
+                  wraplength=720).grid(row=0, column=0, sticky="w", padx=12, pady=(10, 4))
+        columns = ("url", "every", "next", "last")
+        tree = self._site_schedule_tree = ttk.Treeview(window, columns=columns, show="headings", selectmode="browse")
+        for name, label, width in (("url", "Address", 300), ("every", "Repeats", 90), ("next", "Next run", 130), ("last", "Last result", 190)):
+            tree.heading(name, text=self._t(label))
+            tree.column(name, width=width, anchor="w")
+        tree.grid(row=1, column=0, sticky="nsew", padx=12, pady=4)
+        bar = ttk.Frame(window)
+        bar.grid(row=2, column=0, sticky="e", padx=12, pady=(4, 10))
+        ttk.Button(bar, text=self._t("Run now"), command=self._site_schedule_run_selected).pack(side="left", padx=4)
+        ttk.Button(bar, text=self._t("Stop repeating"), command=self._site_schedule_remove_selected).pack(side="left", padx=4)
+        ttk.Button(bar, text=self._t("Close"), command=window.destroy).pack(side="left", padx=4)
+        self._site_schedule_fill()
+
+    def _site_schedule_fill(self) -> None:
+        tree = self._site_schedule_tree
+        tree.delete(*tree.get_children())
+        names = {v: k for k, v in site_schedule.EVERY.items()}
+        for s in self._site_schedules():
+            nxt = time.strftime("%d %b %H:%M", time.localtime(s.next_run))
+            tree.insert("", "end", iid=s.id, values=(s.url, names.get(s.every_minutes, f"{s.every_minutes} min"), nxt, s.last_result))
+
+    def _site_schedule_run_selected(self) -> None:
+        selected = self._site_schedule_tree.selection()
+        for s in self._site_schedules():
+            if selected and s.id == selected[0]:
+                self._site_schedule_run(s)
+
+    def _site_schedule_remove_selected(self) -> None:
+        selected = self._site_schedule_tree.selection()
+        if selected:
+            self._site_schedules_save([s for s in self._site_schedules() if s.id != selected[0]])
+            self._site_schedule_fill()

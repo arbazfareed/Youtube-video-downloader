@@ -105,3 +105,7 @@ Limits, honestly:
 - Only collect data you are allowed to use; check the site's terms.
 
 For pages that only show their content after JavaScript runs (many shops and dashboards), tick **Page needs JavaScript** in the Website data window. The page is then opened invisibly in the Microsoft Edge or Google Chrome already installed on your computer, and the finished page is read. Nothing extra is installed and the app does not grow; it is slower (several seconds per page). It still does not sign in or pass bot checks.
+
+### Repeating a scrape
+
+In the Website data window, set **Repeat** to every hour, day or week. After the first run the page is read again on that schedule, each time into a new dated folder, together with a `changes.md` file listing what is new, gone or changed (for example a price) since the previous run. **Scheduled…** shows the list, lets you run one now or stop it. Repeating only works while the app is open; if it was closed at the due time, the run happens once when you open it again.
