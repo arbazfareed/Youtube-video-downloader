@@ -588,5 +588,55 @@ class ScheduledRunFlowTests(AppFlowTests):
         self.assertGreater(done.next_run, __import__("time").time())
 
 
+class FetchBudgetTests(unittest.TestCase):
+    def _response(self, chunks, headers=None):
+        from unittest.mock import Mock
+        response = Mock()
+        response.headers = headers or {"Content-Type": "text/html"}
+        response.encoding = "utf-8"
+        response.status_code = 200
+        response.url = "https://example.test/"
+        response.iter_content.return_value = iter(chunks)
+        return response
+
+    def test_oversized_page_is_rejected_instead_of_silently_truncated(self):
+        from unittest import mock
+        fetcher = site_scraper.Fetcher(respect_robots=False)
+        response = self._response([b"1234", b"5678"])
+        with mock.patch.object(fetcher.session, "get", return_value=response), \
+             mock.patch.object(site_scraper, "MAX_PAGE_BYTES", 6):
+            with self.assertRaises(ScrapeError) as caught:
+                fetcher.get("https://example.test/")
+        self.assertEqual(caught.exception.reason, "size_limit")
+        response.close.assert_called_once()
+
+    def test_declared_oversized_page_is_rejected_before_body_read(self):
+        from unittest import mock
+        fetcher = site_scraper.Fetcher(respect_robots=False)
+        response = self._response([], {"Content-Type": "text/html", "Content-Length": "99"})
+        with mock.patch.object(fetcher.session, "get", return_value=response), \
+             mock.patch.object(site_scraper, "MAX_PAGE_BYTES", 10):
+            with self.assertRaises(ScrapeError) as caught:
+                fetcher.get("https://example.test/")
+        self.assertEqual(caught.exception.reason, "size_limit")
+        response.iter_content.assert_not_called()
+        response.close.assert_called_once()
+
+    def test_total_crawl_response_budget_is_enforced_across_pages(self):
+        from unittest import mock
+        fetcher = site_scraper.Fetcher(respect_robots=False)
+        first = self._response([b"1234"])
+        second = self._response([b"5678"])
+        with mock.patch.object(fetcher.session, "get", side_effect=[first, second]), \
+             mock.patch.object(site_scraper, "MAX_PAGE_BYTES", 10), \
+             mock.patch.object(site_scraper, "MAX_CRAWL_BYTES", 6):
+            fetcher.get("https://example.test/one")
+            with self.assertRaises(ScrapeError) as caught:
+                fetcher.get("https://example.test/two")
+        self.assertEqual(caught.exception.reason, "crawl_budget")
+        self.assertEqual(fetcher.bytes_read, 4)
+        second.close.assert_called_once()
+
+
 if __name__ == "__main__":
     unittest.main()

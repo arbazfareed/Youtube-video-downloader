@@ -45,6 +45,8 @@ BROWSER_UA = (
     "(KHTML, like Gecko) Chrome/126.0.0.0 Safari/537.36"
 )
 MAX_PAGE_BYTES = 8 * 1024 * 1024
+MAX_CRAWL_BYTES = 64 * 1024 * 1024
+MAX_CRAWL_SECONDS = 300.0
 MAX_TEXT_CHARS = 200_000
 MAX_LINKS = 2000
 MAX_IMAGES = 1000
@@ -775,6 +777,7 @@ class Fetcher:
         self.respect_robots = respect_robots
         self.timeout = timeout
         self._robots: dict[str, robotparser.RobotFileParser | None | bool] = {}
+        self.bytes_read = 0
 
     def allowed(self, url: str) -> bool:
         if not self.respect_robots:
@@ -817,11 +820,26 @@ class Fetcher:
         except requests.exceptions.RequestException as error:
             raise ScrapeError(f"Could not reach the site: {error}", "network") from error
         try:
+            declared_length = response.headers.get("Content-Length", "").strip()
+            if declared_length.isdigit() and int(declared_length) > MAX_PAGE_BYTES:
+                raise ScrapeError(
+                    f"This page is larger than the {MAX_PAGE_BYTES // (1024 * 1024)} MB per-page limit.",
+                    "size_limit")
             body = bytearray()
             for chunk in response.iter_content(65536):
+                if not chunk:
+                    continue
+                if len(body) + len(chunk) > MAX_PAGE_BYTES:
+                    raise ScrapeError(
+                        f"This page exceeded the {MAX_PAGE_BYTES // (1024 * 1024)} MB per-page limit; "
+                        "the response was stopped rather than silently parsing incomplete data.",
+                        "size_limit")
+                if self.bytes_read + len(chunk) > MAX_CRAWL_BYTES:
+                    raise ScrapeError(
+                        f"This crawl reached its {MAX_CRAWL_BYTES // (1024 * 1024)} MB total response limit.",
+                        "crawl_budget")
                 body.extend(chunk)
-                if len(body) > MAX_PAGE_BYTES:
-                    break
+                self.bytes_read += len(chunk)
         finally:
             response.close()
         content_type = response.headers.get("Content-Type", "").split(";")[0].strip().casefold()
@@ -953,8 +971,12 @@ def scrape(
     site = SiteData(url, fetched_at=datetime.now(timezone.utc).isoformat(timespec="seconds"))
     queue: deque[str] = deque([url])
     seen: set[str] = set()
+    started_at = time.monotonic()
     report = progress or (lambda _msg: None)
     while queue and len(site.pages) < max_pages:
+        if time.monotonic() - started_at >= MAX_CRAWL_SECONDS:
+            site.notes.append(f"Stopped after the {int(MAX_CRAWL_SECONDS)} second crawl time budget.")
+            break
         if cancelled and cancelled():
             site.notes.append("Stopped before every page was read.")
             break
