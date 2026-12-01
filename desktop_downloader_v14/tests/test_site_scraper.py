@@ -1,0 +1,376 @@
+"""Website data scraper: parsing, following pages, robots.txt and the export files."""
+import csv
+import http.server
+import json
+import sys
+import tempfile
+import threading
+import unittest
+from pathlib import Path
+
+BASE_DIR = Path(__file__).resolve().parent.parent
+if str(BASE_DIR) not in sys.path:
+    sys.path.insert(0, str(BASE_DIR))
+
+import site_export
+import site_scraper
+from site_scraper import RobotsDisallowed, ScrapeError
+
+SHOP = """<!doctype html><html lang="en"><head><title>Demo Shop – Laptops</title>
+<meta name="description" content="Laptops for sale"><meta property="og:image" content="/img/og.png">
+<script type="application/ld+json">{"@type":"ItemList","itemListElement":[
+ {"@type":"ListItem","item":{"@type":"Product","name":"Alpha 14","offers":{"price":"799.00"}}},
+ {"@type":"ListItem","item":{"@type":"Product","name":"Beta 15","offers":{"price":"999.00"}}}]}</script></head>
+<body><header><nav><ul><li><a href="/">Home</a></li><li><a href="/shop">Shop</a></li><li><a href="/about">About</a></li></ul></nav></header>
+<main><h1>Laptops</h1><p>Browse our range of laptops with free shipping on every order over $500 anywhere in the country.</p>
+<div class="grid" id="products">
+<div class="card product"><a href="/p/1"><img src="/img/1.jpg" alt="Alpha"></a><h3 class="product-title"><a href="/p/1">Alpha 14</a></h3><span class="price">$799.00</span><div class="rating" aria-label="4.5 out of 5">★★★★½</div><span class="brand">Acme</span></div>
+<div class="card product"><a href="/p/2"><img src="/img/2.jpg" alt="Beta"></a><h3 class="product-title"><a href="/p/2">Beta 15</a></h3><span class="price">$999.00</span><span class="brand">Bolt</span></div>
+<div class="card product"><a href="/p/3"><img src="/img/3.jpg" alt="Gamma"></a><h3 class="product-title"><a href="/p/3">Gamma 13</a></h3><span class="price">$1,249.50</span><span class="brand">Acme</span></div>
+<div class="card product"><a href="/p/4"><img src="/img/4.jpg" alt="Delta"></a><h3 class="product-title"><a href="/p/4">Delta 17</a></h3><span class="price">$1,499.00</span><span class="brand">Corex</span></div>
+</div>
+<table><caption>Specs</caption><thead><tr><th>Model</th><th>RAM</th><th>Disk</th></tr></thead>
+<tbody><tr><td>Alpha 14</td><td>16 GB</td><td>512 GB</td></tr><tr><td>Beta 15</td><td>16 GB</td><td>1 TB</td></tr></tbody></table>
+<a rel="next" href="/page2">Next</a>
+<p>Questions? <a href="mailto:sales@demo.example">sales@demo.example</a> <a href="tel:+1555010">call</a></p>
+</main><footer><ul><li><a href="/terms">Terms</a></li><li><a href="/privacy">Privacy</a></li><li><a href="/jobs">Jobs</a></li></ul></footer></body></html>"""
+
+PAGE2 = SHOP.replace("Alpha 14", "Epsilon 11").replace("Beta 15", "Zeta 12").replace("Gamma 13", "Eta 10") \
+    .replace("Delta 17", "Theta 9").replace('<a rel="next" href="/page2">Next</a>', "").replace("/p/", "/q/")
+
+ARTICLE = """<html><head><title>How tides work</title><meta property="og:type" content="article"></head><body>
+<nav><a href="/">Home</a></nav><article><h1>How tides work</h1>
+<p>Tides are caused by the gravitational pull of the moon and the sun on the oceans of the Earth, which bulge toward them.</p>
+<p>Because the Earth rotates, most coasts see two high tides and two low tides in a little over a day, with spring tides at new and full moon.</p>
+</article><footer>© Example</footer></body></html>"""
+
+JS_ONLY = """<html><head><title>App</title><script src="a.js"></script><script src="b.js"></script><script src="c.js"></script></head>
+<body><div id="root"></div></body></html>"""
+
+NEXT_DATA = """<html><head><title>Listings</title></head><body><div id="__next"></div>
+<script id="__NEXT_DATA__" type="application/json">{"props":{"pageProps":{"jobs":[
+ {"id":1,"title":"Engineer","city":"Lahore","salary":100},{"id":2,"title":"Designer","city":"Karachi","salary":90},
+ {"id":3,"title":"Analyst","city":"Multan","salary":80},{"id":4,"title":"Writer","city":"Quetta","salary":70}]}}}</script></body></html>"""
+
+BLOCKED = "<html><head><title>Just a moment...</title></head><body>Checking if you are a human. Enable JavaScript and cookies to continue</body></html>"
+
+PEOPLE = """<html><head><title>Team</title></head><body><main><ul class="team">
+<li class="member"><h4>Ada Lovelace</h4><span class="role">Mathematician</span><a href="mailto:ada@x.example">mail</a></li>
+<li class="member"><h4>Grace Hopper</h4><span class="role">Admiral</span></li>
+<li class="member"><h4>Alan Turing</h4><span class="role">Cryptanalyst</span></li></ul></main></body></html>"""
+
+ROUTES = {
+    "/shop": ("text/html; charset=utf-8", SHOP), "/page2": ("text/html; charset=utf-8", PAGE2),
+    "/article": ("text/html", ARTICLE), "/js": ("text/html", JS_ONLY), "/next": ("text/html", NEXT_DATA),
+    "/blocked": ("text/html", BLOCKED), "/team": ("text/html", PEOPLE),
+    "/api/items": ("application/json", json.dumps([{"id": i, "name": f"n{i}", "tags": ["a", "b"]} for i in range(5)])),
+    "/data.csv": ("text/csv", "name;score\nann;3\nbob;5\n"),
+    "/private/secret": ("text/html", "<html><body><p>secret</p></body></html>"),
+    "/robots.txt": ("text/plain", "User-agent: *\nDisallow: /private/\n"),
+}
+
+
+class Handler(http.server.BaseHTTPRequestHandler):
+    def log_message(self, *args):
+        pass
+
+    def do_GET(self):
+        route = ROUTES.get(self.path.split("?")[0])
+        if self.path == "/pdf":
+            route = ("application/pdf", "%PDF-1.4")
+        if route is None:
+            self.send_response(404)
+            self.send_header("Content-Length", "0")
+            self.end_headers()
+            return
+        body = route[1].encode("utf-8")
+        self.send_response(403 if self.path == "/blocked" else 200)
+        self.send_header("Content-Type", route[0])
+        self.send_header("Content-Length", str(len(body)))
+        self.end_headers()
+        self.wfile.write(body)
+
+
+class ParsePageTests(unittest.TestCase):
+    def test_shop_page_gives_cards_table_structured_data_and_details(self):
+        page = site_scraper.parse_page(SHOP, "http://x.test/shop")
+        self.assertEqual(page.title, "Demo Shop – Laptops")
+        self.assertEqual(page.language, "en")
+        self.assertEqual(page.description, "Laptops for sale")
+        self.assertEqual(page.next_url, "http://x.test/page2")
+        self.assertEqual(page.contacts["emails"], ["sales@demo.example"])
+        kinds = {d.kind: d for d in page.datasets}
+        items = kinds["items"]
+        self.assertEqual(len(items.rows), 4)
+        row = dict(zip(items.headers, items.rows[0]))
+        self.assertEqual((row["title"], row["price"], row["brand"]), ("Alpha 14", "$799.00", "Acme"))
+        self.assertEqual(row["link"], "http://x.test/p/1")
+        self.assertEqual(row["image"], "http://x.test/img/1.jpg")
+        self.assertEqual(row["rating"], "4.5 out of 5")
+        self.assertNotIn("★", row.get("description", ""))
+        table = kinds["table"]
+        self.assertEqual((table.name, table.headers), ("Specs", ["Model", "RAM", "Disk"]))
+        self.assertEqual(table.rows[1], ["Beta 15", "16 GB", "1 TB"])
+        self.assertEqual([r[1] for r in kinds["structured"].rows], ["Alpha 14", "Beta 15"])
+        self.assertIn("http://x.test/img/og.png", [i["url"] for i in page.images])
+
+    def test_menus_and_footers_are_not_reported_as_data(self):
+        page = site_scraper.parse_page(SHOP, "http://x.test/shop")
+        for dataset in page.datasets:
+            joined = " ".join(" ".join(r) for r in dataset.rows)
+            self.assertNotIn("Privacy", joined)
+            self.assertNotIn("Terms", joined)
+
+    def test_article_text_without_menus(self):
+        page = site_scraper.parse_page(ARTICLE, "http://x.test/article")
+        self.assertIn("gravitational pull", page.text)
+        self.assertNotIn("Home", page.text)
+        self.assertNotIn("Example", page.text)
+        self.assertEqual(page.headings, [(1, "How tides work")])
+
+    def test_plain_list_of_people(self):
+        page = site_scraper.parse_page(PEOPLE, "http://x.test/team")
+        items = [d for d in page.datasets if d.kind == "items"][0]
+        self.assertEqual(items.headers[0], "title")
+        self.assertEqual([r[0] for r in items.rows], ["Ada Lovelace", "Grace Hopper", "Alan Turing"])
+        self.assertIn("Mathematician", " ".join(items.rows[0]))
+
+    def test_data_embedded_as_json_becomes_a_table(self):
+        page = site_scraper.parse_page(NEXT_DATA, "http://x.test/next")
+        dataset = [d for d in page.datasets if d.kind == "embedded"][0]
+        self.assertEqual(len(dataset.rows), 4)
+        self.assertIn("city", dataset.headers)
+        self.assertEqual(page.notes, [])
+
+    def test_javascript_only_page_is_explained(self):
+        page = site_scraper.parse_page(JS_ONLY, "http://x.test/js")
+        self.assertTrue(any("JavaScript" in n for n in page.notes))
+
+    def test_login_wall_is_noted(self):
+        page = site_scraper.parse_page('<html><body><form><input type="password"></form></body></html>', "http://x.test/")
+        self.assertTrue(any("sign in" in n for n in page.notes))
+
+
+class NetworkTests(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls):
+        cls.server = http.server.ThreadingHTTPServer(("127.0.0.1", 0), Handler)
+        threading.Thread(target=cls.server.serve_forever, daemon=True).start()
+        cls.base = f"http://127.0.0.1:{cls.server.server_address[1]}"
+
+    @classmethod
+    def tearDownClass(cls):
+        cls.server.shutdown()
+        cls.server.server_close()
+
+    def test_single_page(self):
+        site = site_scraper.scrape(self.base + "/shop")
+        self.assertEqual(len(site.pages), 1)
+        self.assertIn("1 page", site.summary())
+
+    def test_follows_next_links_and_merges_tables(self):
+        site = site_scraper.scrape(self.base + "/shop", follow="next", max_pages=5, delay=0)
+        self.assertEqual(len(site.pages), 2)
+        items = [d for d in site.datasets if d.kind == "items"][0]
+        self.assertEqual(len(items.rows), 8)
+        self.assertEqual(items.headers[-1], "Source page")
+        self.assertEqual(site.datasets[0].kind, "pages")
+
+    def test_crawls_same_site_and_respects_the_page_limit(self):
+        site = site_scraper.scrape(self.base + "/shop", follow="site", max_pages=3, delay=0)
+        self.assertLessEqual(len(site.pages), 3)
+        self.assertTrue(all(p.final_url.startswith(self.base) for p in site.pages))
+
+    def test_robots_txt_is_respected_unless_overridden(self):
+        with self.assertRaises(RobotsDisallowed):
+            site_scraper.scrape(self.base + "/private/secret")
+        site = site_scraper.scrape(self.base + "/private/secret", respect_robots=False)
+        self.assertIn("secret", site.pages[0].text)
+
+    def test_bot_wall_is_reported_not_bypassed(self):
+        with self.assertRaises(ScrapeError) as ctx:
+            site_scraper.scrape(self.base + "/blocked")
+        self.assertEqual(ctx.exception.reason, "blocked")
+        self.assertIn("does not get around", str(ctx.exception))
+
+    def test_missing_page_and_bad_links_and_files(self):
+        with self.assertRaises(ScrapeError) as ctx:
+            site_scraper.scrape(self.base + "/nothing-here")
+        self.assertEqual(ctx.exception.reason, "gone")
+        with self.assertRaises(ScrapeError) as ctx:
+            site_scraper.scrape("not a link")
+        self.assertEqual(ctx.exception.reason, "invalid")
+        with self.assertRaises(ScrapeError) as ctx:
+            site_scraper.scrape(self.base + "/pdf")
+        self.assertEqual(ctx.exception.reason, "not_page")
+        with self.assertRaises(ScrapeError) as ctx:
+            site_scraper.scrape("http://127.0.0.1:9/")
+        self.assertEqual(ctx.exception.reason, "network")
+
+    def test_json_and_csv_links_become_tables(self):
+        site = site_scraper.scrape(self.base + "/api/items")
+        table = site.datasets[0]
+        self.assertEqual(len(table.rows), 5)
+        self.assertIn("tags", table.headers)
+        site = site_scraper.scrape(self.base + "/data.csv")
+        self.assertEqual(site.datasets[0].headers, ["name", "score"])
+        self.assertEqual(site.datasets[0].rows, [["ann", "3"], ["bob", "5"]])
+
+    def test_export_writes_every_format(self):
+        site = site_scraper.scrape(self.base + "/shop", follow="next", max_pages=2, delay=0)
+        with tempfile.TemporaryDirectory() as tmp:
+            folder, files = site_export.export_site(site, Path(tmp), ("xlsx", "csv", "json", "md"))
+            names = {f.name for f in files}
+            self.assertIn("127-0-0-1.xlsx", names)
+            self.assertTrue(any(n.endswith("-items-1-products.csv") or "items" in n for n in names))
+            data = json.loads((folder / "127-0-0-1.json").read_text(encoding="utf-8"))
+            self.assertEqual(len(data["pages"]), 2)
+            items = [t for t in data["tables"] if t["kind"] == "items"][0]
+            self.assertEqual(items["rows"][0]["title"], "Alpha 14")
+            markdown = (folder / "127-0-0-1.md").read_text(encoding="utf-8")
+            self.assertIn("| title |", markdown)
+            self.assertIn("Alpha 14", markdown)
+            csv_file = next((folder / "csv").glob("*items*.csv"))
+            with csv_file.open(encoding="utf-8-sig", newline="") as handle:
+                rows = list(csv.reader(handle))
+            self.assertEqual(rows[0][0], "title")
+            self.assertEqual(len(rows), 9)
+            from openpyxl import load_workbook
+            workbook = load_workbook(folder / "127-0-0-1.xlsx")
+            self.assertIn("Summary", workbook.sheetnames)
+            self.assertIn("Links", workbook.sheetnames)
+            sheet = workbook[[n for n in workbook.sheetnames if n.startswith("Items")][0]]
+            self.assertEqual(sheet.max_row, 9)
+            self.assertEqual(sheet["A2"].value, "Alpha 14")
+            self.assertEqual(sheet.freeze_panes, "A2")
+            second_folder, _ = site_export.export_site(site, Path(tmp), ("json",))
+            self.assertNotEqual(folder, second_folder)
+
+
+class ExportSafetyTests(unittest.TestCase):
+    def test_formula_like_text_is_defused_but_numbers_are_kept(self):
+        self.assertEqual(site_export.safe_cell("=HYPERLINK(\"http://evil\")"), "'=HYPERLINK(\"http://evil\")")
+        self.assertEqual(site_export.safe_cell("@SUM(A1)"), "'@SUM(A1)")
+        self.assertEqual(site_export.safe_cell("-5"), "-5")
+        self.assertEqual(site_export.safe_cell("+92 300 1234567"), "+92 300 1234567")
+        self.assertEqual(site_export.safe_cell("-cmd|' /C calc'!A0"), "'-cmd|' /C calc'!A0")
+        self.assertEqual(site_export.safe_cell(None), "")
+
+    def test_no_formats_chosen_is_an_error(self):
+        with self.assertRaises(ValueError):
+            site_export.export_site(site_scraper.SiteData("http://x.test/"), Path("."), ())
+
+    def test_sheet_names_are_legal_and_unique(self):
+        used = set()
+        a = site_export._sheet_name("Items: [1]/very long name that goes past thirty one characters", used)
+        b = site_export._sheet_name("Items: [1]/very long name that goes past thirty one characters", used)
+        self.assertLessEqual(len(a), 31)
+        self.assertNotEqual(a.casefold(), b.casefold())
+        self.assertNotRegex(a, r"[\[\]\*\?/\\:]")
+
+
+class AppFlowTests(unittest.TestCase):
+    """The paste-a-link flow in the real window (dialogs are answered automatically)."""
+
+    @classmethod
+    def setUpClass(cls):
+        cls.server = http.server.ThreadingHTTPServer(("127.0.0.1", 0), Handler)
+        threading.Thread(target=cls.server.serve_forever, daemon=True).start()
+        cls.base = f"http://127.0.0.1:{cls.server.server_address[1]}"
+
+    @classmethod
+    def tearDownClass(cls):
+        cls.server.shutdown()
+        cls.server.server_close()
+
+    def setUp(self):
+        import os
+        import tkinter as tk
+        try:
+            probe = tk.Tk()
+            probe.destroy()
+        except tk.TclError:
+            self.skipTest("no display")
+        os.environ["XDG_DATA_HOME"] = tempfile.mkdtemp()
+        import app as appmod
+        self.tk = tk
+        self.root = tk.Tk()
+        self.root.withdraw()
+        self.addCleanup(self._close)
+        self.app = appmod.DownloaderApp(self.root)
+        self.out = Path(tempfile.mkdtemp())
+        self.app.destination.set(str(self.out))
+
+    def _close(self):
+        try:
+            for after_id in self.root.tk.call("after", "info"):
+                self.root.tk.call("after", "cancel", after_id)
+            self.root.destroy()
+        except self.tk.TclError:
+            pass
+
+    def _pump(self, seconds):
+        import time
+        end = time.time() + seconds
+        while time.time() < end:
+            self.root.update()
+            time.sleep(0.02)
+
+    def test_website_data_is_a_choice_and_the_sidebar_button_selects_it(self):
+        self.app._select_website_data_mode()
+        self.assertEqual(self.app.mode.get(), "Website data")
+
+    def test_pasted_link_ends_in_files_in_the_chosen_folder(self):
+        from unittest import mock
+        shown = []
+        settings = {"url": self.base + "/shop", "folder": self.out, "formats": ["xlsx", "md"],
+                    "follow": "none", "max_pages": 1, "respect_robots": True}
+        with mock.patch("app_site.messagebox.askyesno", side_effect=lambda *a, **k: shown.append(a) or False), \
+                mock.patch("app_site.messagebox.showerror", side_effect=lambda *a, **k: shown.append(a)):
+            self.app._run_site_scrape(settings)
+            self._pump(4)
+        folders = [p for p in self.out.iterdir() if p.is_dir()]
+        self.assertEqual(len(folders), 1, shown)
+        self.assertEqual(sorted(p.suffix for p in folders[0].iterdir()), [".md", ".xlsx"])
+        self.assertIn("Open the folder", shown[-1][1])
+
+    def test_robots_refusal_asks_before_reading_anyway(self):
+        from unittest import mock
+        asked = []
+        settings = {"url": self.base + "/private/secret", "folder": self.out, "formats": ["json"],
+                    "follow": "none", "max_pages": 1, "respect_robots": True}
+        answers = iter([True, False])
+        with mock.patch("app_site.messagebox.askyesno", side_effect=lambda *a, **k: asked.append(a[0]) or next(answers)):
+            self.app._run_site_scrape(settings)
+            self._pump(5)
+        self.assertGreaterEqual(len(asked), 2)
+        self.assertIn("asks not to be read", asked[0])
+        self.assertTrue(any(p.is_dir() for p in self.out.iterdir()))
+
+    def test_a_blocked_site_shows_a_plain_message(self):
+        from unittest import mock
+        settings = {"url": self.base + "/blocked", "folder": self.out, "formats": ["json"],
+                    "follow": "none", "max_pages": 1, "respect_robots": True}
+        with mock.patch("app_site.messagebox.showerror") as shown:
+            self.app._run_site_scrape(settings)
+            self._pump(3)
+        self.assertIn("blocking automated readers", shown.call_args[0][1])
+        self.assertEqual(list(self.out.iterdir()), [])
+
+    def test_bad_link_is_refused_before_anything_happens(self):
+        from unittest import mock
+        with mock.patch("app_site.messagebox.showerror") as shown:
+            self.app._start_site_scrape("not a link")
+        self.assertTrue(shown.called)
+
+    def test_add_download_in_website_mode_goes_to_the_scraper(self):
+        from unittest import mock
+        self.app.mode.set("Website data")
+        self.app.url_entry.insert(0, self.base + "/shop")
+        with mock.patch.object(self.app, "_start_site_scrape") as start:
+            self.app.add_download()
+        start.assert_called_once_with(self.base + "/shop")
+
+
+if __name__ == "__main__":
+    unittest.main()

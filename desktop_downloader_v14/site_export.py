@@ -1,0 +1,257 @@
+"""Write scraped website data as Excel, CSV, JSON and Markdown files."""
+from __future__ import annotations
+
+import csv
+import json
+import re
+from dataclasses import asdict
+from datetime import datetime
+from pathlib import Path
+from urllib.parse import urlsplit
+
+from site_scraper import Dataset, SiteData
+
+FORMATS = ("xlsx", "csv", "json", "md")
+FORMAT_LABELS = {
+    "xlsx": "Excel workbook (.xlsx)",
+    "csv": "CSV files (one per table)",
+    "json": "JSON (everything, structured)",
+    "md": "Markdown report (.md)",
+}
+_ILLEGAL_XLSX = re.compile(r"[\x00-\x08\x0b\x0c\x0e-\x1f]")
+_MD_ROW_LIMIT = 200
+
+
+def safe_cell(value) -> str:
+    """Stop spreadsheet programs treating scraped text as a formula."""
+    text = "" if value is None else str(value)
+    if text and (text[0] in "=@" or (text[0] in "+-" and len(text) > 1 and not (text[1].isdigit() or text[1] in ". "))):
+        return "'" + text
+    return text
+
+
+def slug(text: str, fallback: str = "site", limit: int = 40) -> str:
+    cleaned = re.sub(r"[^A-Za-z0-9]+", "-", text).strip("-").lower()[:limit].strip("-")
+    return cleaned or fallback
+
+
+def output_folder(base: Path, site: SiteData, now: datetime | None = None) -> Path:
+    now = now or datetime.now()
+    host = (urlsplit(site.start_url).hostname or "site").removeprefix("www.")
+    name = f"{slug(host, 'site')}-{now:%Y%m%d-%H%M}"
+    folder = Path(base) / name
+    counter = 2
+    while folder.exists():
+        folder = Path(base) / f"{name}-{counter}"
+        counter += 1
+    return folder
+
+
+def _sheet_name(raw: str, used: set[str]) -> str:
+    name = re.sub(r"[\[\]\*\?/\\:]", " ", raw).strip() or "Sheet"
+    name = name[:31]
+    candidate, n = name, 2
+    while candidate.casefold() in used:
+        suffix = f" {n}"
+        candidate = name[: 31 - len(suffix)] + suffix
+        n += 1
+    used.add(candidate.casefold())
+    return candidate
+
+
+def _all_tables(site: SiteData) -> list[Dataset]:
+    """Every table to export, including the always-useful links / images / text tables."""
+    tables = list(site.datasets)
+    links = [(p.final_url or p.url, link) for p in site.pages for link in p.links]
+    if links:
+        multi = len(site.pages) > 1
+        tables.append(Dataset("Links", "links", ["Text", "URL", "Type"] + (["Found on"] if multi else []), [
+            [l["text"], l["url"], l["type"]] + ([src] if multi else []) for src, l in links][:50_000]))
+    images = [(p.final_url or p.url, img) for p in site.pages for img in p.images]
+    if images:
+        multi = len(site.pages) > 1
+        tables.append(Dataset("Images", "images", ["URL", "Description (alt)", "Width", "Height"] + (["Found on"] if multi else []), [
+            [i["url"], i["alt"], i["width"], i["height"]] + ([src] if multi else []) for src, i in images][:20_000]))
+    contacts = [(k, v, p.final_url or p.url) for p in site.pages for k, vs in p.contacts.items() for v in vs]
+    if contacts:
+        tables.append(Dataset("Contacts", "contacts", ["Kind", "Value", "Found on"], [list(c) for c in contacts]))
+    return tables
+
+
+def _summary_rows(site: SiteData) -> list[list[str]]:
+    first = site.pages[0] if site.pages else None
+    rows = [
+        ["Address", site.start_url],
+        ["Read on", site.fetched_at],
+        ["Pages read", str(len(site.pages))],
+        ["Contents", site.summary()],
+    ]
+    if first:
+        rows += [["Title", first.title], ["Description", first.description], ["Language", first.language]]
+        for key in ("og:site_name", "og:type", "author", "article:published_time", "canonical"):
+            if first.meta.get(key):
+                rows.append([key, first.meta[key]])
+    rows += [["Note", n] for n in site.notes]
+    return rows
+
+
+# -------------------------------------------------------------------- writers
+def write_xlsx(site: SiteData, path: Path) -> Path:
+    from openpyxl import Workbook
+    from openpyxl.styles import Alignment, Font, PatternFill
+    from openpyxl.utils import get_column_letter
+
+    workbook = Workbook()
+    used: set[str] = set()
+    header_font = Font(bold=True, color="FFFFFF")
+    header_fill = PatternFill("solid", fgColor="2F5597")
+
+    def fill(sheet, headers: list[str], rows: list[list[str]]) -> None:
+        sheet.append([safe_cell(_ILLEGAL_XLSX.sub("", h)) for h in headers])
+        for row in rows:
+            sheet.append([_ILLEGAL_XLSX.sub("", safe_cell(c))[:32000] for c in row])
+        for cell in sheet[1]:
+            cell.font, cell.fill = header_font, header_fill
+            cell.alignment = Alignment(vertical="center", wrap_text=True)
+        sheet.freeze_panes = "A2"
+        if rows and headers:
+            sheet.auto_filter.ref = f"A1:{get_column_letter(len(headers))}{len(rows) + 1}"
+        for index in range(1, len(headers) + 1):
+            width = max([len(str(headers[index - 1]))] + [len(str(r[index - 1])) for r in rows[:300] if index - 1 < len(r)])
+            sheet.column_dimensions[get_column_letter(index)].width = max(8, min(60, width + 2))
+
+    summary = workbook.active
+    summary.title = _sheet_name("Summary", used)
+    fill(summary, ["Item", "Value"], _summary_rows(site))
+    summary.freeze_panes = "A2"
+    summary.column_dimensions["B"].width = 90
+    for table in _all_tables(site):
+        fill(workbook.create_sheet(_sheet_name(table.name, used)), table.headers, table.rows)
+    if site.pages:
+        text_sheet = workbook.create_sheet(_sheet_name("Text", used))
+        multi = len(site.pages) > 1
+        blocks = []
+        for page in site.pages:
+            for part in page.text.split("\n\n"):
+                if part.strip():
+                    blocks.append([part[:32000]] + ([page.final_url or page.url] if multi else []))
+        fill(text_sheet, ["Text"] + (["Page"] if multi else []), blocks)
+        text_sheet.column_dimensions["A"].width = 110
+        for row in text_sheet.iter_rows(min_row=2):
+            row[0].alignment = Alignment(wrap_text=True, vertical="top")
+    workbook.save(path)
+    return path
+
+
+def write_csv_files(site: SiteData, folder: Path) -> list[Path]:
+    written = []
+    names: set[str] = set()
+    for index, table in enumerate(_all_tables(site), start=1):
+        base = slug(table.name, "table")
+        name = f"{index:02d}-{base}.csv"
+        names.add(name)
+        path = folder / name
+        with path.open("w", newline="", encoding="utf-8-sig") as handle:      # BOM: Excel opens it correctly
+            writer = csv.writer(handle)
+            writer.writerow([safe_cell(h) for h in table.headers])
+            for row in table.rows:
+                writer.writerow([safe_cell(c) for c in row])
+        written.append(path)
+    return written
+
+
+def site_to_dict(site: SiteData) -> dict:
+    return {
+        "address": site.start_url,
+        "read_on": site.fetched_at,
+        "summary": site.summary(),
+        "notes": site.notes,
+        "tables": [
+            {"name": t.name, "kind": t.kind, "source": t.source, "columns": t.headers,
+             "rows": [dict(zip(t.headers, row)) for row in t.rows]}
+            for t in site.datasets
+        ],
+        "pages": [
+            {
+                "url": p.final_url or p.url, "status": p.status, "title": p.title, "description": p.description,
+                "language": p.language, "headings": [{"level": lv, "text": tx} for lv, tx in p.headings],
+                "meta": p.meta, "contacts": p.contacts, "structured_data": p.structured,
+                "text": p.text, "links": p.links, "images": p.images, "notes": p.notes,
+            }
+            for p in site.pages
+        ],
+    }
+
+
+def write_json(site: SiteData, path: Path) -> Path:
+    path.write_text(json.dumps(site_to_dict(site), ensure_ascii=False, indent=2), encoding="utf-8")
+    return path
+
+
+def _md_cell(value: str) -> str:
+    return str(value).replace("|", "\\|").replace("\n", " ").strip()
+
+
+def write_markdown(site: SiteData, path: Path) -> Path:
+    lines: list[str] = []
+    first = site.pages[0] if site.pages else None
+    lines.append(f"# {first.title if first and first.title else site.start_url}")
+    lines.append("")
+    lines.append(f"- **Address:** {site.start_url}")
+    lines.append(f"- **Read on:** {site.fetched_at}")
+    lines.append(f"- **Contents:** {site.summary()}")
+    if first and first.description:
+        lines.append(f"- **Description:** {first.description}")
+    for note in site.notes:
+        lines.append(f"- **Note:** {note}")
+    lines.append("")
+    for page in site.pages:
+        if len(site.pages) > 1:
+            lines += [f"## Page: {page.title or page.final_url}", "", page.final_url or page.url, ""]
+        if page.headings:
+            lines.append("### Outline" if len(site.pages) > 1 else "## Outline")
+            lines.append("")
+            for level, text in page.headings[:60]:
+                lines.append(f"{'  ' * (level - 1)}- {text}")
+            lines.append("")
+        if page.text:
+            lines.append("### Text" if len(site.pages) > 1 else "## Text")
+            lines += ["", page.text, ""]
+    tables = [t for t in _all_tables(site) if t.kind not in {"links", "images"}]
+    for table in tables:
+        lines += [f"## {table.name}", ""]
+        lines.append("| " + " | ".join(_md_cell(h) for h in table.headers) + " |")
+        lines.append("|" + "|".join(" --- " for _ in table.headers) + "|")
+        for row in table.rows[:_MD_ROW_LIMIT]:
+            lines.append("| " + " | ".join(_md_cell(c) for c in row) + " |")
+        if len(table.rows) > _MD_ROW_LIMIT:
+            lines.append("")
+            lines.append(f"_{len(table.rows) - _MD_ROW_LIMIT} more rows are in the Excel / CSV / JSON files._")
+        lines.append("")
+    links = [l for p in site.pages for l in p.links if l["type"] == "internal"][:100]
+    if links:
+        lines += ["## Main links", ""] + [f"- [{l['text'] or l['url']}]({l['url']})" for l in links] + [""]
+    path.write_text("\n".join(lines).rstrip() + "\n", encoding="utf-8")
+    return path
+
+
+def export_site(site: SiteData, base_folder: Path, formats: tuple[str, ...] | list[str] = ("xlsx", "json", "md")) -> tuple[Path, list[Path]]:
+    """Write the chosen formats into a new folder; returns (folder, files written)."""
+    chosen = [f for f in FORMATS if f in set(formats)]
+    if not chosen:
+        raise ValueError("Choose at least one file format.")
+    folder = output_folder(Path(base_folder), site)
+    folder.mkdir(parents=True, exist_ok=False)
+    files: list[Path] = []
+    stem = slug((urlsplit(site.start_url).hostname or "site").removeprefix("www."), "site")
+    if "xlsx" in chosen:
+        files.append(write_xlsx(site, folder / f"{stem}.xlsx"))
+    if "csv" in chosen:
+        csv_dir = folder / "csv"
+        csv_dir.mkdir()
+        files.extend(write_csv_files(site, csv_dir))
+    if "json" in chosen:
+        files.append(write_json(site, folder / f"{stem}.json"))
+    if "md" in chosen:
+        files.append(write_markdown(site, folder / f"{stem}.md"))
+    return folder, files

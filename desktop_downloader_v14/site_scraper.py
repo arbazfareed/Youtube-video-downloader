@@ -1,0 +1,899 @@
+"""Read a web page (or a few pages of one site) and turn it into tidy data.
+
+The user pastes a link; this module fetches the page and pulls out what is on it:
+tables, repeated "cards" (products, articles, listings, people ...), plain lists,
+the readable text, headings, page details (title, description, Open Graph), the
+structured data many sites embed (JSON-LD and JSON blobs), links, images and
+public contact details.  ``site_export`` then writes the result as Excel, CSV,
+JSON or Markdown.
+
+Honest limits (also shown to the user in the app):
+* It reads the HTML the server sends.  Pages that build their content with
+  JavaScript after loading show only what is embedded in that HTML.
+* It does not sign in, solve CAPTCHAs or get around blocks.
+* It follows robots.txt unless the user explicitly chooses otherwise.
+
+Everything except ``fetch`` / ``scrape`` is a pure function, so it is easy to test
+offline.
+"""
+from __future__ import annotations
+
+import csv
+import io
+import json
+import re
+import time
+from collections import Counter, deque
+from dataclasses import dataclass, field
+from datetime import datetime, timezone
+from typing import Callable
+from urllib import robotparser
+from urllib.parse import urldefrag, urljoin, urlsplit
+
+import requests
+from bs4 import BeautifulSoup, Tag
+
+USER_AGENT_TOKEN = "SmartDownloader"
+BROWSER_UA = (
+    "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 "
+    "(KHTML, like Gecko) Chrome/126.0.0.0 Safari/537.36"
+)
+MAX_PAGE_BYTES = 8 * 1024 * 1024
+MAX_TEXT_CHARS = 200_000
+MAX_LINKS = 2000
+MAX_IMAGES = 1000
+MAX_ROWS = 50_000
+MAX_SITE_PAGES = 200
+
+_NOISE_TAGS = ("script", "style", "noscript", "template", "svg", "iframe", "form", "button", "select")
+_CHROME_TAGS = {"nav", "header", "footer", "aside"}
+_CHROME_WORDS = re.compile(
+    r"(?:^|[-_ ])(nav|navbar|menu|breadcrumb|breadcrumbs|footer|pagination|pager|social|share|sidebar|cookie|"
+    r"banner|toolbar|skip|tabs)(?:$|[-_ ])", re.I)
+_SKIP_LINK_EXT = re.compile(
+    r"\.(?:jpe?g|png|gif|webp|svg|ico|css|js|pdf|zip|rar|7z|gz|mp4|mp3|webm|avi|mov|exe|dmg|apk|xml|json|rss)(?:\?|$)", re.I)
+_PRICE = re.compile(
+    r"(?:(?:[$€£¥₹]|US\$|Rs\.?|PKR|USD|EUR|GBP|INR|AED)\s?\d[\d,.\s]*\d|(?:[$€£¥₹])\s?\d)"
+    r"|(?:\d[\d,]*(?:\.\d+)?\s?(?:USD|EUR|GBP|PKR|INR|AED|Rs\.?)\b)", re.I)
+_RATING = re.compile(r"\b(\d(?:\.\d)?)\s*(?:/|out of)\s*(5|10)\b", re.I)
+_EMAIL = re.compile(r"[A-Za-z0-9._%+-]+@[A-Za-z0-9-]+(?:\.[A-Za-z0-9-]+)*\.[A-Za-z]{2,}")
+_NEXT_WORDS = {"next", "next page", "next »", "next ›", "older", "older posts", "›", "»", "→", ">", "more", "load more"}
+_FIELD_LABELS = (
+    "author", "date", "time", "brand", "category", "location", "company", "salary", "stock", "sku",
+    "tag", "type", "city", "address", "phone", "email", "rating", "reviews", "views", "duration",
+    "size", "year", "status", "publisher", "source", "model", "color", "discount",
+)
+
+
+class ScrapeError(Exception):
+    """A page could not be read.  ``reason`` is a short machine-readable cause."""
+
+    def __init__(self, message: str, reason: str = "failed") -> None:
+        super().__init__(message)
+        self.reason = reason
+
+
+class RobotsDisallowed(ScrapeError):
+    def __init__(self, url: str) -> None:
+        super().__init__(
+            "This site's robots.txt asks automated tools not to read this page.", "robots")
+        self.url = url
+
+
+@dataclass
+class Dataset:
+    name: str
+    kind: str                      # table | items | embedded | structured | pages
+    headers: list[str]
+    rows: list[list[str]]
+    source: str = ""               # page it came from
+
+
+@dataclass
+class PageData:
+    url: str
+    final_url: str = ""
+    status: int = 200
+    title: str = ""
+    description: str = ""
+    language: str = ""
+    fetched_at: str = ""
+    headings: list[tuple[int, str]] = field(default_factory=list)
+    text: str = ""
+    meta: dict[str, str] = field(default_factory=dict)
+    structured: list[dict] = field(default_factory=list)
+    datasets: list[Dataset] = field(default_factory=list)
+    links: list[dict] = field(default_factory=list)
+    images: list[dict] = field(default_factory=list)
+    contacts: dict[str, list[str]] = field(default_factory=dict)
+    notes: list[str] = field(default_factory=list)
+    next_url: str = ""
+
+
+@dataclass
+class SiteData:
+    start_url: str
+    pages: list[PageData] = field(default_factory=list)
+    datasets: list[Dataset] = field(default_factory=list)
+    notes: list[str] = field(default_factory=list)
+    fetched_at: str = ""
+
+    @property
+    def title(self) -> str:
+        return self.pages[0].title if self.pages else ""
+
+    def summary(self) -> str:
+        pages = len(self.pages)
+        rows = sum(len(d.rows) for d in self.datasets)
+        links = sum(len(p.links) for p in self.pages)
+        images = sum(len(p.images) for p in self.pages)
+        parts = [f"{pages} page{'s' if pages != 1 else ''}"]
+        parts.append(f"{len(self.datasets)} data table{'s' if len(self.datasets) != 1 else ''} ({rows} rows)")
+        parts.append(f"{links} links, {images} images")
+        return ", ".join(parts)
+
+
+# ---------------------------------------------------------------- small helpers
+def _clean(text: str) -> str:
+    return " ".join((text or "").split())
+
+
+def _absolute(base: str, href: str | None) -> str:
+    if not href:
+        return ""
+    href = href.strip()
+    if not href or href.startswith(("javascript:", "data:", "blob:", "#")):
+        return ""
+    try:
+        return urldefrag(urljoin(base, href))[0]
+    except ValueError:
+        return ""
+
+
+def _in_chrome(element: Tag) -> bool:
+    for parent in [element, *element.parents]:
+        if not isinstance(parent, Tag):
+            continue
+        if parent.name in _CHROME_TAGS:
+            return True
+        if parent.get("role") in {"navigation", "banner", "contentinfo", "complementary"}:
+            return True
+        ident = " ".join([parent.get("id") or "", " ".join(parent.get("class") or [])])
+        if ident.strip() and _CHROME_WORDS.search(ident):
+            return True
+    return False
+
+
+def _first_src(tag: Tag, base: str) -> str:
+    for attr in ("src", "data-src", "data-original", "data-lazy-src"):
+        value = _absolute(base, tag.get(attr))
+        if value:
+            return value
+    srcset = tag.get("srcset") or tag.get("data-srcset") or ""
+    best, best_width = "", -1
+    for candidate in srcset.split(","):
+        pieces = candidate.strip().split()
+        if not pieces:
+            continue
+        width = 0
+        if len(pieces) > 1 and pieces[1][:-1].isdigit():
+            width = int(pieces[1][:-1])
+        if width >= best_width:
+            best, best_width = pieces[0], width
+    return _absolute(base, best)
+
+
+def _strip_noise(root: Tag) -> None:
+    for node in root.find_all(_NOISE_TAGS):
+        node.decompose()
+
+
+# --------------------------------------------------------------------- tables
+def _table_rows(table: Tag) -> list[tuple[list[str], bool]]:
+    rows: list[tuple[list[str], bool]] = []
+    for tr in table.find_all("tr"):
+        if tr.find_parent("table") is not table:
+            continue
+        cells = tr.find_all(["th", "td"], recursive=False)
+        if not cells:
+            continue
+        row: list[str] = []
+        for cell in cells:
+            row.append(_clean(cell.get_text(" ", strip=True)))
+            try:
+                span = min(20, max(1, int(cell.get("colspan", 1))))
+            except (TypeError, ValueError):
+                span = 1
+            row.extend([""] * (span - 1))
+        if any(row):
+            rows.append((row, all(c.name == "th" for c in cells)))
+    return rows
+
+
+def extract_tables(soup: BeautifulSoup) -> list[Dataset]:
+    found: list[Dataset] = []
+    for index, table in enumerate(soup.find_all("table"), start=1):
+        if table.find("table"):
+            continue                                   # a layout table that wraps other tables
+        rows = _table_rows(table)
+        if len(rows) < 2:
+            continue
+        width = max(len(r) for r, _ in rows)
+        if width < 2:
+            continue
+        header_row = rows[0][0] if (rows[0][1] or table.find("thead")) else None
+        body_rows = [r for r, _ in (rows[1:] if header_row is not None else rows)]
+        labels = header_row or []
+        headers = [(labels[i] if i < len(labels) else "") or f"Column {i + 1}" for i in range(width)]
+        padded = [r + [""] * (width - len(r)) for r in body_rows]
+        caption = table.find("caption")
+        name = _clean(caption.get_text()) if caption else ""
+        found.append(Dataset(name or f"Table {index}", "table", _unique_headers(headers), padded[:MAX_ROWS]))
+    return found
+
+
+def _unique_headers(headers: list[str]) -> list[str]:
+    seen: Counter[str] = Counter()
+    out = []
+    for header in headers:
+        header = header or "Column"
+        seen[header] += 1
+        out.append(header if seen[header] == 1 else f"{header} ({seen[header]})")
+    return out
+
+
+# --------------------------------------------------------- repeated item groups
+def _signature(element: Tag) -> tuple:
+    return element.name, tuple(sorted(element.get("class") or []))
+
+
+def _item_record(element: Tag, base: str) -> dict[str, str]:
+    record: dict[str, str] = {}
+    text = _clean(element.get_text(" ", strip=True))
+    title_tag = element.find(["h1", "h2", "h3", "h4", "h5", "h6"]) or element.find(
+        attrs={"class": re.compile(r"title|name|headline", re.I)})
+    link_tag = (title_tag.find("a", href=True) or title_tag.find_parent("a", href=True)) if title_tag else None
+    if link_tag is None:
+        link_tag = element if element.name == "a" and element.get("href") else element.find("a", href=True)
+    title = _clean(title_tag.get_text(" ", strip=True)) if title_tag else ""
+    if not title and link_tag is not None:
+        title = _clean(link_tag.get_text(" ", strip=True)) or _clean(link_tag.get("title") or "")
+    if not title:
+        strong = element.find(["strong", "b"])
+        title = _clean(strong.get_text(" ", strip=True)) if strong else ""
+    if not title:
+        title = text[:120]
+    record["title"] = title
+    if link_tag is not None:
+        record["link"] = _absolute(base, link_tag.get("href"))
+    image = element.find("img")
+    if image is not None:
+        record["image"] = _first_src(image, base)
+    price = _PRICE.search(text)
+    if price:
+        record["price"] = _clean(price.group(0))
+    rating_tag = element.find(attrs={"class": re.compile(r"rating|stars", re.I)})
+    rating = ""
+    rating_text = _clean(rating_tag.get_text(" ", strip=True)) if rating_tag is not None else ""
+    if rating_tag is not None:
+        rating = _clean(rating_tag.get("aria-label") or rating_tag.get("title") or rating_tag.get_text(" ", strip=True))
+    if not rating:
+        match = _RATING.search(text)
+        rating = match.group(0) if match else ""
+    if rating:
+        record["rating"] = rating[:40]
+    time_tag = element.find("time")
+    if time_tag is not None:
+        record["date"] = _clean(time_tag.get("datetime") or time_tag.get_text())
+    for leaf in element.find_all(True):
+        if leaf.find(True) and leaf.name not in {"a", "span", "p", "div", "li", "td"}:
+            continue
+        if leaf.find(["div", "p", "li", "ul", "table"]):
+            continue
+        classes = " ".join(leaf.get("class") or []).casefold()
+        value = _clean(leaf.get_text(" ", strip=True))
+        if not value or value == title or len(value) > 200:
+            continue
+        for label in _FIELD_LABELS:
+            if label in classes and label not in record:
+                record[label] = value
+                break
+    used = {title, rating_text, record.get("price", ""), record.get("rating", ""), record.get("date", "")} | {
+        v for k, v in record.items() if k in _FIELD_LABELS}
+    remainder = text
+    for piece in sorted((u for u in used if u), key=len, reverse=True):
+        remainder = remainder.replace(piece, " ")
+    remainder = _clean(remainder)
+    if remainder:
+        record["description"] = remainder[:500]
+    return record
+
+
+def _looks_like_menu(items: list[Tag], records: list[dict[str, str]]) -> bool:
+    average = sum(len(r.get("title", "")) for r in records) / max(1, len(records))
+    has_images = any(r.get("image") for r in records)
+    has_extras = any(set(r) - {"title", "link"} for r in records)
+    return average < 22 and not has_images and not has_extras and len(records) < 8
+
+
+def extract_item_groups(soup: BeautifulSoup, base: str, limit: int = 3) -> list[Dataset]:
+    """Find lists of similar blocks (product cards, articles, rows of people, plain lists)."""
+    root = soup.body or soup
+    candidates: list[tuple[float, Tag, list[dict[str, str]]]] = []
+    for parent in root.find_all(True):
+        if parent.name in {"table", "tr", "thead", "tbody", "select", "head", "script", "style", "dl", "tfoot"}:
+            continue
+        if parent.find_parent("table") is not None or _in_chrome(parent):
+            continue
+        groups: dict[tuple, list[Tag]] = {}
+        for child in parent.find_all(True, recursive=False):
+            if child.name in {"li", "div", "article", "section", "a", "p", "dd", "figure", "span"}:
+                groups.setdefault(_signature(child), []).append(child)
+        for members in groups.values():
+            if len(members) < 3:
+                continue
+            records = [_item_record(m, base) for m in members]
+            substantial = [r for r in records if len(r.get("title", "")) >= 3]
+            if len(substantial) < max(3, int(len(members) * 0.7)):
+                continue
+            if _looks_like_menu(members, records):
+                continue
+            fields = Counter(k for r in records for k in r)
+            filled = sum(1 for _, c in fields.items() if c >= len(records) * 0.5)
+            score = len(records) * (1 + filled) + 3 * len(fields.keys() & {"price", "image", "link", "rating"})
+            candidates.append((score, parent, records))
+    candidates.sort(key=lambda c: c[0], reverse=True)
+    chosen: list[tuple[Tag, list[dict[str, str]]]] = []
+    for _, parent, records in candidates:
+        if any(parent is other or parent in other.descendants or other in parent.descendants for other, _ in chosen):
+            continue
+        chosen.append((parent, records))
+        if len(chosen) >= limit:
+            break
+    datasets: list[Dataset] = []
+    for number, (parent, records) in enumerate(chosen, start=1):
+        order = ["title", "link", "image", "price", "rating", "date", *_FIELD_LABELS, "description"]
+        present = [k for k in dict.fromkeys(order) if any(r.get(k) for r in records)]
+        present += sorted({k for r in records for k in r} - set(present))
+        label = " ".join(filter(None, [parent.get("id") or "", *(parent.get("class") or [])]))[:40].strip()
+        name = f"Items {number}" + (f" ({label})" if label else "")
+        datasets.append(Dataset(
+            name, "items", present, [[r.get(k, "") for k in present] for r in records][:MAX_ROWS]))
+    return datasets
+
+
+# ------------------------------------------------------------ embedded JSON data
+def _flatten(value, prefix: str = "", depth: int = 0) -> dict[str, str]:
+    out: dict[str, str] = {}
+    if isinstance(value, dict):
+        for key, inner in value.items():
+            if str(key).startswith("@") and key not in {"@type", "@id"}:
+                continue
+            name = f"{prefix}.{key}" if prefix else str(key)
+            if isinstance(inner, (dict, list)) and depth < 2:
+                out.update(_flatten(inner, name, depth + 1))
+            elif isinstance(inner, (dict, list)):
+                out[name] = json.dumps(inner, ensure_ascii=False)[:300]
+            elif inner is not None and inner != "":
+                out[name] = str(inner)
+    elif isinstance(value, list):
+        if all(not isinstance(i, (dict, list)) for i in value):
+            out[prefix or "value"] = ", ".join(str(i) for i in value[:20])
+        elif depth < 2 and value:
+            out.update(_flatten(value[0], prefix, depth + 1))
+            out[f"{prefix}.count" if prefix else "count"] = str(len(value))
+    elif value is not None:
+        out[prefix or "value"] = str(value)
+    return out
+
+
+def _rows_dataset(name: str, kind: str, records: list[dict], source: str = "") -> Dataset | None:
+    flat = [_flatten(r) for r in records if isinstance(r, dict)]
+    flat = [f for f in flat if f]
+    if len(flat) < 1:
+        return None
+    counts = Counter(k for f in flat for k in f)
+    headers = [k for k, _ in counts.most_common(16)]
+    keep = [h for h in headers if counts[h] >= max(1, len(flat) * 0.2)] or headers
+    return Dataset(name, kind, keep, [[f.get(h, "") for h in keep] for f in flat][:MAX_ROWS], source)
+
+
+def _find_record_lists(value, path: str = "", found: list | None = None, depth: int = 0) -> list[tuple[str, list]]:
+    found = [] if found is None else found
+    if depth > 7:
+        return found
+    if isinstance(value, list):
+        dicts = [v for v in value if isinstance(v, dict)]
+        if len(dicts) >= 3 and len(dicts) >= len(value) * 0.8:
+            shared = Counter(k for d in dicts for k, v in d.items() if not isinstance(v, (dict, list)))
+            if sum(1 for c in shared.values() if c >= len(dicts) * 0.6) >= 2:
+                found.append((path or "data", dicts))
+                return found
+        for index, inner in enumerate(value[:50]):
+            _find_record_lists(inner, f"{path}[{index}]", found, depth + 1)
+    elif isinstance(value, dict):
+        for key, inner in value.items():
+            _find_record_lists(inner, f"{path}.{key}" if path else str(key), found, depth + 1)
+    return found
+
+
+def extract_json_data(soup: BeautifulSoup) -> tuple[list[dict], list[Dataset]]:
+    """JSON-LD objects plus tables of records found in embedded JSON blobs."""
+    structured: list[dict] = []
+    datasets: list[Dataset] = []
+    for script in soup.find_all("script"):
+        kind = (script.get("type") or "").casefold()
+        body = script.string or script.get_text() or ""
+        if not body.strip() or len(body) > 3_000_000:
+            continue
+        if "ld+json" in kind:
+            try:
+                data = json.loads(body, strict=False)
+            except ValueError:
+                continue
+            items = data.get("@graph", [data]) if isinstance(data, dict) else data
+            structured.extend(i for i in items if isinstance(i, dict))
+        elif "json" in kind or script.get("id") == "__NEXT_DATA__":
+            try:
+                data = json.loads(body, strict=False)
+            except ValueError:
+                continue
+            for path, records in _find_record_lists(data)[:4]:
+                dataset = _rows_dataset(f"Embedded data: {path[-40:]}", "embedded", records)
+                if dataset and len(dataset.rows) >= 3:
+                    datasets.append(dataset)
+    if structured:
+        listed: list[dict] = []
+        for obj in structured:
+            elements = obj.get("itemListElement") if isinstance(obj.get("itemListElement"), list) else None
+            if elements:
+                listed.extend(e.get("item", e) if isinstance(e, dict) else {} for e in elements)
+        records = listed if len(listed) >= 2 else structured
+        dataset = _rows_dataset("Structured data (JSON-LD)", "structured", records)
+        if dataset:
+            datasets.append(dataset)
+    return structured, datasets
+
+
+# ------------------------------------------------------------------ text and meta
+def extract_text(soup: BeautifulSoup) -> str:
+    body = soup.body or soup
+    copy = BeautifulSoup(str(body), "html.parser")
+    _strip_noise(copy)
+    for tag in copy.find_all(list(_CHROME_TAGS)):
+        tag.decompose()
+    for tag in copy.find_all(attrs={"class": _CHROME_WORDS}) + copy.find_all(attrs={"id": _CHROME_WORDS}):
+        tag.decompose()
+    root = None
+    articles = copy.find_all("article")
+    if articles:
+        root = max(articles, key=lambda a: len(a.get_text()))
+        if len(root.get_text()) < 200:
+            root = None
+    root = root or copy.find("main") or copy.find(attrs={"role": "main"}) or copy
+    blocks: list[str] = []
+    for tag in root.find_all(["h1", "h2", "h3", "h4", "p", "li", "blockquote", "pre", "dd", "figcaption"]):
+        if tag.find(["p", "li", "blockquote", "pre"]) and tag.name in {"li", "blockquote"}:
+            continue
+        text = _clean(tag.get_text(" ", strip=True))
+        if not text:
+            continue
+        if tag.name in {"li", "dd"} and len(text) < 25:
+            continue
+        if tag.name == "li":
+            text = "• " + text
+        blocks.append(text)
+    deduped = [b for i, b in enumerate(blocks) if i == 0 or b != blocks[i - 1]]
+    return "\n\n".join(deduped)[:MAX_TEXT_CHARS]
+
+
+def extract_meta(soup: BeautifulSoup, base: str) -> dict[str, str]:
+    meta: dict[str, str] = {}
+    for tag in soup.find_all("meta"):
+        key = (tag.get("property") or tag.get("name") or tag.get("itemprop") or "").strip().casefold()
+        value = _clean(tag.get("content") or "")
+        if key and value and (key.startswith(("og:", "twitter:", "article:", "product:")) or key in {
+                "description", "keywords", "author", "robots", "generator", "theme-color", "datepublished"}):
+            meta.setdefault(key, value[:500])
+    canonical = soup.find("link", rel=lambda r: r and "canonical" in r)
+    if canonical is not None and canonical.get("href"):
+        meta["canonical"] = _absolute(base, canonical.get("href"))
+    return meta
+
+
+def extract_links(soup: BeautifulSoup, base: str) -> list[dict]:
+    host = urlsplit(base).netloc.casefold().removeprefix("www.")
+    seen: dict[str, dict] = {}
+    for anchor in soup.find_all("a", href=True):
+        href = anchor["href"].strip()
+        if href.startswith(("mailto:", "tel:", "sms:")):
+            continue
+        url = _absolute(base, href)
+        if not url.startswith(("http://", "https://")):
+            continue
+        text = _clean(anchor.get_text(" ", strip=True)) or _clean(anchor.get("title") or anchor.get("aria-label") or "")
+        if url in seen:
+            if not seen[url]["text"] and text:
+                seen[url]["text"] = text
+            continue
+        link_host = urlsplit(url).netloc.casefold().removeprefix("www.")
+        seen[url] = {"text": text[:200], "url": url, "type": "internal" if link_host == host else "external"}
+        if len(seen) >= MAX_LINKS:
+            break
+    return list(seen.values())
+
+
+def extract_images(soup: BeautifulSoup, base: str, meta: dict[str, str]) -> list[dict]:
+    seen: dict[str, dict] = {}
+    og = _absolute(base, meta.get("og:image"))
+    if og:
+        seen[og] = {"url": og, "alt": "(social preview image)", "width": "", "height": ""}
+    for image in soup.find_all("img"):
+        url = _first_src(image, base)
+        if not url.startswith(("http://", "https://")) or url in seen:
+            continue
+        seen[url] = {
+            "url": url, "alt": _clean(image.get("alt") or "")[:200],
+            "width": str(image.get("width") or ""), "height": str(image.get("height") or ""),
+        }
+        if len(seen) >= MAX_IMAGES:
+            break
+    return list(seen.values())
+
+
+def extract_contacts(soup: BeautifulSoup, text: str) -> dict[str, list[str]]:
+    emails: dict[str, None] = {}
+    phones: dict[str, None] = {}
+    for anchor in soup.find_all("a", href=True):
+        href = anchor["href"].strip()
+        if href.casefold().startswith("mailto:"):
+            address = href[7:].split("?")[0].strip()
+            if _EMAIL.fullmatch(address):
+                emails[address] = None
+        elif href.casefold().startswith("tel:"):
+            number = _clean(href[4:])
+            if number:
+                phones[number] = None
+    for address in _EMAIL.findall(text):
+        emails[address] = None
+    result = {}
+    if emails:
+        result["emails"] = list(emails)[:50]
+    if phones:
+        result["phones"] = list(phones)[:50]
+    return result
+
+
+def find_next_url(soup: BeautifulSoup, base: str) -> str:
+    for tag in soup.find_all(["link", "a"], rel=True):
+        rel = tag.get("rel")
+        rel = rel if isinstance(rel, list) else str(rel).split()
+        if "next" in [r.casefold() for r in rel] and tag.get("href"):
+            return _absolute(base, tag["href"])
+    for anchor in soup.find_all("a", href=True):
+        label = _clean(anchor.get_text(" ", strip=True)).casefold() or _clean(anchor.get("aria-label") or "").casefold()
+        if label in _NEXT_WORDS and anchor["href"].strip() not in {"#", ""}:
+            return _absolute(base, anchor["href"])
+    return ""
+
+
+def _looks_login_walled(soup: BeautifulSoup, text: str) -> bool:
+    return bool(soup.find("input", attrs={"type": "password"})) and len(text) < 600
+
+
+def _looks_js_only(soup: BeautifulSoup, text: str, datasets: list[Dataset]) -> bool:
+    scripts = len(soup.find_all("script"))
+    html_root = soup.find(id=re.compile(r"^(root|app|__next|__nuxt)$", re.I))
+    return len(text) < 400 and not datasets and (scripts >= 3 or html_root is not None)
+
+
+# ------------------------------------------------------------------- parse a page
+def parse_page(html: str, url: str, status: int = 200) -> PageData:
+    """Turn one page of HTML into structured data.  Pure and offline."""
+    soup = BeautifulSoup(html, "html.parser")
+    page = PageData(url=url, final_url=url, status=status,
+                    fetched_at=datetime.now(timezone.utc).isoformat(timespec="seconds"))
+    title_tag = soup.find("title")
+    page.meta = extract_meta(soup, url)
+    page.title = _clean(title_tag.get_text()) if title_tag else page.meta.get("og:title", "")
+    page.description = page.meta.get("description") or page.meta.get("og:description", "")
+    root = soup.find("html")
+    page.language = (root.get("lang") if root is not None else "") or ""
+    for tag in soup.find_all(["h1", "h2", "h3"]):
+        text = _clean(tag.get_text(" ", strip=True))
+        if text:
+            page.headings.append((int(tag.name[1]), text[:200]))
+    page.structured, embedded = extract_json_data(soup)
+    page.datasets = extract_tables(soup) + extract_item_groups(soup, url) + embedded
+    page.text = extract_text(soup)
+    page.links = extract_links(soup, url)
+    page.images = extract_images(soup, url, page.meta)
+    page.contacts = extract_contacts(soup, page.text)
+    page.next_url = find_next_url(soup, url)
+    for dataset in page.datasets:
+        dataset.source = url
+    if _looks_login_walled(soup, page.text):
+        page.notes.append("This page asks you to sign in. Only the public part could be read.")
+    elif _looks_js_only(soup, page.text, page.datasets):
+        page.notes.append(
+            "This page builds its content with JavaScript after it loads, so little data is in the HTML. "
+            "Try the site's own export, an API link, or a page that lists the items as plain HTML.")
+    if not (page.datasets or page.text or page.links):
+        page.notes.append("No readable data was found on this page.")
+    return page
+
+
+def parse_json_response(text: str, url: str) -> PageData:
+    """A link that points straight at JSON data."""
+    page = PageData(url=url, final_url=url, title=urlsplit(url).path.rsplit("/", 1)[-1] or url,
+                    fetched_at=datetime.now(timezone.utc).isoformat(timespec="seconds"))
+    try:
+        data = json.loads(text)
+    except ValueError as error:
+        raise ScrapeError(f"The link returned JSON that could not be read: {error}", "parse") from error
+    lists = _find_record_lists(data)
+    if isinstance(data, list) and data and all(isinstance(i, dict) for i in data):
+        lists = [("data", data)] + [x for x in lists if x[0] != "data"]
+    for path, records in lists[:6]:
+        dataset = _rows_dataset(f"Data: {path[-40:]}", "embedded", records, url)
+        if dataset:
+            page.datasets.append(dataset)
+    page.structured = [data] if isinstance(data, dict) else []
+    page.text = json.dumps(data, ensure_ascii=False, indent=2)[:MAX_TEXT_CHARS]
+    if not page.datasets:
+        page.notes.append("The JSON has no list of similar records to turn into a table; the raw data is saved as text.")
+    return page
+
+
+def parse_csv_response(text: str, url: str) -> PageData:
+    page = PageData(url=url, final_url=url, title=urlsplit(url).path.rsplit("/", 1)[-1] or url,
+                    fetched_at=datetime.now(timezone.utc).isoformat(timespec="seconds"))
+    sample = text[:4096]
+    try:
+        dialect = csv.Sniffer().sniff(sample, delimiters=",;\t|")
+    except csv.Error:
+        dialect = csv.excel
+    rows = [r for r in csv.reader(io.StringIO(text), dialect) if any(c.strip() for c in r)]
+    if len(rows) >= 2:
+        width = max(len(r) for r in rows)
+        headers = _unique_headers([c.strip() or f"Column {i}" for i, c in enumerate(rows[0] + [""] * (width - len(rows[0])), 1)])
+        page.datasets.append(Dataset("CSV data", "table", headers,
+                                     [r + [""] * (width - len(r)) for r in rows[1:MAX_ROWS + 1]], url))
+    return page
+
+
+# ------------------------------------------------------------------------ network
+class Fetcher:
+    """HTTP access with robots.txt awareness and a size cap."""
+
+    def __init__(self, headers: dict[str, str] | None = None, respect_robots: bool = True,
+                 timeout: float = 20.0, session: requests.Session | None = None) -> None:
+        self.session = session or requests.Session()
+        self.session.headers.update({
+            "User-Agent": BROWSER_UA, "Accept": "text/html,application/xhtml+xml,application/json;q=0.9,*/*;q=0.8",
+            "Accept-Language": "en-US,en;q=0.9"})
+        if headers:
+            self.session.headers.update(headers)
+        self.respect_robots = respect_robots
+        self.timeout = timeout
+        self._robots: dict[str, robotparser.RobotFileParser | None | bool] = {}
+
+    def allowed(self, url: str) -> bool:
+        if not self.respect_robots:
+            return True
+        parts = urlsplit(url)
+        origin = f"{parts.scheme}://{parts.netloc}"
+        if origin not in self._robots:
+            parser = robotparser.RobotFileParser()
+            try:
+                response = self.session.get(origin + "/robots.txt", timeout=8)
+                if response.status_code == 200 and "html" not in response.headers.get("Content-Type", "").lower():
+                    parser.parse(response.text.splitlines())
+                    self._robots[origin] = parser
+                elif response.status_code >= 500:
+                    self._robots[origin] = False           # RFC 9309: server error means "do not crawl"
+                else:
+                    self._robots[origin] = None            # no robots.txt: everything allowed
+            except requests.RequestException:
+                self._robots[origin] = None
+        parser = self._robots[origin]
+        if parser is False:
+            return False
+        if parser is None:
+            return True
+        return parser.can_fetch(USER_AGENT_TOKEN, url) and parser.can_fetch("*", url)
+
+    def get(self, url: str) -> tuple[str, int, str, str]:
+        """Return (final_url, status, content_type, text)."""
+        if not self.allowed(url):
+            raise RobotsDisallowed(url)
+        try:
+            response = self.session.get(url, timeout=self.timeout, stream=True, allow_redirects=True)
+        except requests.exceptions.SSLError as error:
+            raise ScrapeError(f"The site's security certificate could not be verified: {error}", "ssl") from error
+        except requests.exceptions.RequestException as error:
+            raise ScrapeError(f"Could not reach the site: {error}", "network") from error
+        try:
+            body = bytearray()
+            for chunk in response.iter_content(65536):
+                body.extend(chunk)
+                if len(body) > MAX_PAGE_BYTES:
+                    break
+        finally:
+            response.close()
+        content_type = response.headers.get("Content-Type", "").split(";")[0].strip().casefold()
+        encoding = response.encoding
+        if not encoding or (encoding.casefold() == "iso-8859-1" and "charset" not in response.headers.get("Content-Type", "").casefold()):
+            head = bytes(body[:4096]).decode("ascii", "ignore")
+            match = re.search(r"charset\s*=\s*[\"']?([\w-]+)", head, re.I)
+            encoding = match.group(1) if match else "utf-8"
+        try:
+            text = bytes(body).decode(encoding, errors="replace")
+        except LookupError:
+            text = bytes(body).decode("utf-8", errors="replace")
+        status = response.status_code
+        if status in (401, 403, 429, 503) or (status >= 400 and _looks_blocked(text)):
+            raise ScrapeError(_blocked_message(status, text), "blocked" if status != 401 else "login")
+        if status == 404 or status == 410:
+            raise ScrapeError("The page was not found (HTTP %d). Check the link." % status, "gone")
+        if status >= 400:
+            raise ScrapeError(f"The site answered with an error (HTTP {status}).", "http")
+        if _looks_blocked(text) and len(text) < 20000:
+            raise ScrapeError(_blocked_message(status, text), "blocked")
+        return response.url, status, content_type, text
+
+
+_BLOCK_MARKERS = re.compile(
+    r"just a moment|attention required|cf-browser-verification|enable javascript and cookies|captcha|"
+    r"access denied|verify you are (?:a )?human|unusual traffic|are you a robot|request blocked", re.I)
+
+
+def _looks_blocked(text: str) -> bool:
+    return bool(_BLOCK_MARKERS.search(text[:6000]))
+
+
+def _blocked_message(status: int, text: str) -> str:
+    if status == 401:
+        return "This page needs you to sign in (HTTP 401), which the scraper can't do."
+    if status == 429:
+        return "The site says too many requests were made (HTTP 429). Wait a while and try again."
+    return (
+        "The site is blocking automated readers (a CAPTCHA, bot check or access-denied page). "
+        "The scraper does not get around these. Try again later, or use the site's own export or API.")
+
+
+# --------------------------------------------------------------------- the driver
+def _page_from_response(final_url: str, status: int, content_type: str, text: str) -> PageData:
+    head = text.lstrip()[:1]
+    if "json" in content_type or (head in "[{" and not content_type.startswith("text/html")):
+        page = parse_json_response(text, final_url)
+    elif "csv" in content_type:
+        page = parse_csv_response(text, final_url)
+    elif "html" in content_type or "xml" in content_type or not content_type or "<html" in text[:2000].casefold() or "<body" in text[:4000].casefold():
+        page = parse_page(text, final_url, status)
+    else:
+        raise ScrapeError(
+            f"This link is a file ({content_type or 'unknown type'}), not a web page. Use a normal download for it.", "not_page")
+    page.final_url = final_url
+    page.status = status
+    return page
+
+
+def _same_site(a: str, b: str) -> bool:
+    return urlsplit(a).netloc.casefold().removeprefix("www.") == urlsplit(b).netloc.casefold().removeprefix("www.")
+
+
+def merge_datasets(pages: list[PageData]) -> list[Dataset]:
+    """Combine tables with the same columns from different pages, dropping repeated rows."""
+    merged: dict[tuple, Dataset] = {}
+    sources: dict[tuple, set[str]] = {}
+    seen_rows: dict[tuple, set[tuple]] = {}
+    order: list[tuple] = []
+    for page in pages:
+        for dataset in page.datasets:
+            key = (dataset.kind, tuple(dataset.headers))
+            if key not in merged:
+                merged[key] = Dataset(dataset.name, dataset.kind, list(dataset.headers), [], dataset.source)
+                sources[key], seen_rows[key] = set(), set()
+                order.append(key)
+            for row in dataset.rows:
+                marker = tuple(row)
+                if marker in seen_rows[key]:
+                    continue
+                seen_rows[key].add(marker)
+                merged[key].rows.append(row + [page.final_url or page.url])
+                sources[key].add(page.final_url or page.url)
+    result = []
+    for key in order:
+        dataset = merged[key]
+        if len(sources[key]) > 1:
+            dataset.headers = dataset.headers + ["Source page"]
+        else:
+            dataset.rows = [r[:-1] for r in dataset.rows]
+        result.append(dataset)
+    # unique, readable names
+    names: Counter[str] = Counter()
+    for dataset in result:
+        names[dataset.name] += 1
+        if names[dataset.name] > 1:
+            dataset.name = f"{dataset.name} #{names[dataset.name]}"
+    return result
+
+
+def pages_overview(pages: list[PageData]) -> Dataset:
+    return Dataset(
+        "Pages", "pages", ["URL", "Title", "Description", "Main heading", "Words", "Tables found", "Notes"],
+        [[p.final_url or p.url, p.title, p.description[:300],
+          next((h for level, h in p.headings if level == 1), ""),
+          str(len(p.text.split())), str(len(p.datasets)), " ".join(p.notes)] for p in pages])
+
+
+def scrape(
+    url: str,
+    *,
+    follow: str = "none",                 # none | next | site
+    max_pages: int = 1,
+    headers: dict[str, str] | None = None,
+    respect_robots: bool = True,
+    delay: float = 0.7,
+    progress: Callable[[str], None] | None = None,
+    cancelled: Callable[[], bool] | None = None,
+    fetcher: Fetcher | None = None,
+) -> SiteData:
+    """Read ``url`` (and, if asked, more pages of the same site) into a SiteData."""
+    parts = urlsplit(url.strip())
+    if parts.scheme not in {"http", "https"} or not parts.hostname:
+        raise ScrapeError("Enter a full web address that starts with http:// or https://", "invalid")
+    max_pages = max(1, min(int(max_pages), MAX_SITE_PAGES))
+    fetcher = fetcher or Fetcher(headers, respect_robots)
+    site = SiteData(url, fetched_at=datetime.now(timezone.utc).isoformat(timespec="seconds"))
+    queue: deque[str] = deque([url])
+    seen: set[str] = set()
+    report = progress or (lambda _msg: None)
+    while queue and len(site.pages) < max_pages:
+        if cancelled and cancelled():
+            site.notes.append("Stopped before every page was read.")
+            break
+        current = queue.popleft()
+        if current in seen:
+            continue
+        seen.add(current)
+        report(f"Reading page {len(site.pages) + 1}: {current}")
+        try:
+            final_url, status, content_type, text = fetcher.get(current)
+            page = _page_from_response(final_url, status, content_type, text)
+        except RobotsDisallowed:
+            if not site.pages:
+                raise
+            site.notes.append(f"Skipped (robots.txt): {current}")
+            continue
+        except ScrapeError as error:
+            if not site.pages:
+                raise
+            site.notes.append(f"Could not read {current}: {error}")
+            continue
+        site.pages.append(page)
+        seen.add(final_url)
+        if follow == "next" and page.next_url and page.next_url not in seen and _same_site(url, page.next_url):
+            queue.append(page.next_url)
+        elif follow == "site":
+            for link in page.links:
+                target = link["url"]
+                if (link["type"] == "internal" and _same_site(url, target) and target not in seen
+                        and not _SKIP_LINK_EXT.search(urlsplit(target).path) and target not in queue):
+                    queue.append(target)
+        if queue and len(site.pages) < max_pages:
+            time.sleep(delay)
+    if follow == "next" and queue and len(site.pages) >= max_pages:
+        site.notes.append(f"Stopped after {max_pages} pages; there are more.")
+    if follow == "site" and len(site.pages) >= max_pages and queue:
+        site.notes.append(f"Stopped after {max_pages} pages; the site has more.")
+    site.datasets = merge_datasets(site.pages)
+    if len(site.pages) > 1:
+        site.datasets.insert(0, pages_overview(site.pages))
+    for page in site.pages[:1]:
+        site.notes.extend(page.notes)
+    if len(site.pages) > 1:
+        for page in site.pages[1:]:
+            site.notes.extend(f"{page.final_url}: {n}" for n in page.notes)
+    return site

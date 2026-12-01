@@ -86,3 +86,20 @@ For installation and troubleshooting, follow [SETUP.md](./SETUP.md). For
 feature details and known limitations, use [README.md](./README.md). When
 reporting a problem, include the test ID if the issue occurred while following
 the checklist, but do not include private credentials.
+
+## Website data (scrape a page into a file)
+
+1. Click **Website data** in the left menu (or set *Media* to "Website data").
+2. Paste any web page link and click **Add download**.
+3. Choose how much to read (just this page, the pages after it via "Next", or other pages of the same website), and which files to save: Excel, CSV, JSON and/or Markdown.
+4. Click **Get data**. The files are saved in a new folder inside your download folder, named after the site and the time.
+
+What is collected: tables, lists of similar items (products, articles, listings, people), the readable text and headings, the page details (title, description, social tags), structured data the site embeds (JSON-LD and JSON blobs), links, images and public contact details (emails, phone numbers). A link that points straight at a JSON or CSV file also works.
+
+Limits, honestly:
+
+- It reads the HTML the site sends. Pages that load their content with JavaScript afterwards may give little; the app tells you when that happens.
+- It does not sign in, solve CAPTCHAs or get around blocks. If the site blocks automated readers you get a plain message instead.
+- It follows the site's `robots.txt`. If a page is disallowed, the app asks before reading it anyway.
+- Between pages it waits a moment so it does not hammer the site (up to 200 pages).
+- Only collect data you are allowed to use; check the site's terms.
