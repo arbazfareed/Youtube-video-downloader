@@ -661,9 +661,26 @@ def _audio_language_format_ids(formats: list[dict]) -> list[tuple[str, str]]:
     ]
 
 
-def _all_audio_tracks_selector(downloader, quality: str, audio_languages: str = "all"):
+_AUDIO_LAST = re.compile(r"^(?P<video>.+?)\+bestaudio(?P<filter>\[[^\]]*\])?(?P<rest>/.*)?$")
+
+
+def _audio_first(selector: str) -> str:
+    """Make yt-dlp fetch the (small) audio stream before the video stream.
+
+    In "in order" mode this lets the player attach the finished audio to the
+    video while that is still downloading.  The merged result is identical.
+    """
+    match = _AUDIO_LAST.match(selector)
+    if not match:
+        return selector
+    return f"bestaudio{match['filter'] or ''}+{match['video']}{match['rest'] or ''}"
+
+
+def _all_audio_tracks_selector(
+    downloader, quality: str, audio_languages: str = "all", audio_first: bool = False
+):
     default_selector = downloader.build_format_selector(
-        _video_format_selector(quality)
+        _audio_first(_video_format_selector(quality)) if audio_first else _video_format_selector(quality)
     )
     height = QUALITY_HEIGHTS.get(quality)
     if height is None:
@@ -699,14 +716,16 @@ def _all_audio_tracks_selector(downloader, quality: str, audio_languages: str = 
             downloader.params["merge_output_format"] = "mp4/mkv"
             if len(tracks) == 1:
                 selector = downloader.build_format_selector(
-                    f"{video_selector}+{tracks[0][1]}/{fallback_selector}"
+                    f"{tracks[0][1]}+{video_selector}/{fallback_selector}"
+                    if audio_first else f"{video_selector}+{tracks[0][1]}/{fallback_selector}"
                 )
                 return selector(context)
             return default_selector(context)
         downloader.params["merge_output_format"] = "mkv"
         audio_selectors = "+".join(format_id for _, format_id in tracks)
         selector = downloader.build_format_selector(
-            f"{video_selector}+{audio_selectors}/{fallback_selector}"
+            f"{audio_selectors}+{video_selector}/{fallback_selector}"
+            if audio_first else f"{video_selector}+{audio_selectors}/{fallback_selector}"
         )
         return selector(context)
 
@@ -2351,7 +2370,8 @@ def _download_with_ytdlp(
                 )
             else:
                 downloader.format_selector = _all_audio_tracks_selector(
-                    downloader, quality, audio_languages=audio_languages
+                    downloader, quality, audio_languages=audio_languages,
+                    audio_first=speed_mode == "in order",
                 )
                 downloader.add_post_processor(
                     _AudioLanguageMetadataPP(downloader, preferred_language=audio_languages)

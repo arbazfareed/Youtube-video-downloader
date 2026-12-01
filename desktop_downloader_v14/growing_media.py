@@ -11,6 +11,7 @@ from __future__ import annotations
 
 import http.server
 import json
+import re
 import secrets
 import struct
 import threading
@@ -43,6 +44,62 @@ def current_path(part: Path) -> Path | None:
         return part
     final = final_path_for(part)
     return final if final.is_file() else None
+
+
+AUDIO_SUFFIXES = {".m4a", ".mp3", ".opus", ".aac", ".ogg", ".weba", ".webm", ".mka"}
+VIDEO_SUFFIXES = (".mp4", ".mkv", ".webm", ".mov")
+_SPLIT_NAME = re.compile(r"^(?P<stem>.+)\.f[\w-]+\.\w+$")
+
+
+def split_stem(part: Path) -> str | None:
+    """"clip" for "clip.f137.mp4.part": a stream that will be merged with another."""
+    match = _SPLIT_NAME.match(final_path_for(part).name)
+    return match["stem"] if match else None
+
+
+def companion_audio(part: Path) -> Path | None:
+    """The finished audio stream saved next to a video-only .part, if there is one."""
+    stem = split_stem(part)
+    if stem is None:
+        return None
+    own = final_path_for(part).name
+    try:
+        found = [
+            p for p in part.parent.iterdir()
+            if p.name != own and p.name.startswith(stem + ".f") and p.is_file()
+            and not p.name.casefold().endswith(".part")
+            and p.suffix.casefold() in AUDIO_SUFFIXES and p.stat().st_size > 0
+        ]
+    except OSError:
+        return None
+    return max(found, key=lambda p: p.stat().st_size) if found else None
+
+
+def merged_file_for(part: Path) -> Path | None:
+    stem = split_stem(part)
+    if stem is None:
+        return None
+    for suffix in VIDEO_SUFFIXES:
+        candidate = part.with_name(stem + suffix)
+        try:
+            if candidate.is_file() and candidate.stat().st_size > 0:
+                return candidate
+        except OSError:
+            continue
+    return None
+
+
+def handoff_state(part: Path, active: Callable[[], bool], ended: bool = False) -> tuple[str, Path | None]:
+    """After a video+audio download: keep going, wait for the merge, or switch to the merged file."""
+    if split_stem(part) is None:
+        return "none", None
+    merged = merged_file_for(part)
+    gone = not part.is_file() and not final_path_for(part).is_file()
+    if (gone or ended) and merged is not None:
+        return "go", merged
+    if (gone or ended) and active():
+        return "wait", None
+    return "none", None
 
 
 def check_ready(path: Path) -> tuple[str, str]:
