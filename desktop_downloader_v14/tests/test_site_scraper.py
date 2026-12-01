@@ -287,6 +287,75 @@ class NetworkTests(unittest.TestCase):
             self.assertNotEqual(folder, second_folder)
 
 
+FIXTURES = BASE_DIR / "tests" / "fixtures_sites"
+
+
+class PlatformLayoutTests(unittest.TestCase):
+    """Markup patterns used by common platforms (written from their public themes)."""
+
+    def parse(self, name):
+        return site_scraper.parse_page((FIXTURES / name).read_text(encoding="utf-8"), "https://x.test/shop")
+
+    def only_items(self, page):
+        found = [d for d in page.datasets if d.kind == "items"]
+        self.assertEqual(len(found), 1, [d.name for d in page.datasets])
+        return found[0], lambda row, col: row[found[0].headers.index(col)]
+
+    def test_woocommerce_products(self):
+        page = self.parse("woocommerce.html")
+        items, get = self.only_items(page)
+        self.assertEqual(len(items.rows), 6)
+        first = items.rows[0]
+        self.assertEqual((get(first, "title"), get(first, "price")), ("Shoe model 1", "$41.00"))
+        self.assertEqual(get(first, "rating"), "Rated 4.1 out of 5")
+        self.assertNotIn("Add to cart", " ".join(first))
+        self.assertEqual(page.next_url, "https://x.test/shop/page/2/")
+
+    def test_shopify_collection_with_protocol_relative_images(self):
+        page = self.parse("shopify.html")
+        items, get = self.only_items(page)
+        self.assertEqual(len(items.rows), 8)
+        first = items.rows[0]
+        self.assertEqual(get(first, "price"), "Rs. 1600.00")
+        self.assertEqual(get(first, "link"), "https://x.test/products/tee-1")
+        self.assertTrue(get(first, "image").startswith("https://cdn.shop.test/files/tee-1.jpg"))
+        self.assertEqual(page.next_url, "https://x.test/collections/tees?page=2")
+
+    def test_wordpress_blog_posts_ignore_sidebar_and_menu(self):
+        page = self.parse("wordpress.html")
+        items, get = self.only_items(page)
+        self.assertEqual(len(items.rows), 5)
+        first = items.rows[0]
+        self.assertEqual(get(first, "title"), "Story number 1: what happened")
+        self.assertEqual(get(first, "author"), "Sam")
+        self.assertTrue(get(first, "date").startswith("2026-11-11"))
+        self.assertTrue(get(first, "description").startswith("Summary of story 1"))
+
+    def test_hacker_news_style_table_layout(self):
+        page = self.parse("hn.html")
+        self.assertEqual([d.kind for d in page.datasets], ["items"])      # not a junk "Column 1..3" table
+        items, get = self.only_items(page)
+        self.assertEqual(len(items.rows), 7)
+        first = items.rows[0]
+        self.assertIn("Show HN: Project 1", get(first, "title"))
+        self.assertEqual(get(first, "link"), "https://site1.test/post")
+        self.assertEqual(get(first, "score"), "101 points")
+
+    def test_wikipedia_table_keeps_its_headers(self):
+        page = self.parse("wikipedia.html")
+        table = [d for d in page.datasets if d.kind == "table"][0]
+        self.assertEqual(table.headers, ["Rank", "City", "Country", "Population"])
+        self.assertEqual(len(table.rows), 3)
+        self.assertIn("largest cities in the world", page.text)
+
+    def test_price_not_confused_by_numbers_in_titles(self):
+        import re
+        match = site_scraper._PRICE.search("Tee 1 Rs. 1600.00")
+        self.assertEqual(match.group(0), "Rs. 1600.00")
+        self.assertEqual(site_scraper._PRICE.search("Pack of 3 USD 12").group(0), "USD 12")
+        self.assertEqual(site_scraper._PRICE.search("12.50 EUR").group(0), "12.50 EUR")
+
+
 class TranslationTests(unittest.TestCase):
     def test_website_data_screens_are_translated_in_every_language(self):
         from localization import LANGUAGES, translate

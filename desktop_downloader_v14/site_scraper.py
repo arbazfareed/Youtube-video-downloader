@@ -18,6 +18,7 @@ offline.
 """
 from __future__ import annotations
 
+import copy
 import csv
 import io
 import json
@@ -59,14 +60,14 @@ _SKIP_LINK_EXT = re.compile(
     r"\.(?:jpe?g|png|gif|webp|svg|ico|css|js|pdf|zip|rar|7z|gz|mp4|mp3|webm|avi|mov|exe|dmg|apk|xml|json|rss)(?:\?|$)", re.I)
 _PRICE = re.compile(
     r"(?:(?:[$€£¥₹]|US\$|Rs\.?|PKR|USD|EUR|GBP|INR|AED)\s?\d[\d,.\s]*\d|(?:[$€£¥₹])\s?\d)"
-    r"|(?:\d[\d,]*(?:\.\d+)?\s?(?:USD|EUR|GBP|PKR|INR|AED|Rs\.?)\b)", re.I)
+    r"|(?:(?<![\w.])\d[\d,]*(?:\.\d+)?\s?(?:USD|EUR|GBP|PKR|INR|AED|Rs)\b(?!\.?\s?\d))", re.I)
 _RATING = re.compile(r"\b(\d(?:\.\d)?)\s*(?:/|out of)\s*(5|10)\b", re.I)
 _EMAIL = re.compile(r"[A-Za-z0-9._%+-]+@[A-Za-z0-9-]+(?:\.[A-Za-z0-9-]+)*\.[A-Za-z]{2,}")
 _NEXT_WORDS = {"next", "next page", "next »", "next ›", "older", "older posts", "›", "»", "→", ">", "more", "load more"}
 _FIELD_LABELS = (
     "author", "date", "time", "brand", "category", "location", "company", "salary", "stock", "sku",
     "tag", "type", "city", "address", "phone", "email", "rating", "reviews", "views", "duration",
-    "size", "year", "status", "publisher", "source", "model", "color", "discount",
+    "size", "year", "status", "publisher", "source", "model", "color", "discount", "score", "comments", "age", "user",
 )
 
 
@@ -194,8 +195,8 @@ def _strip_noise(root: Tag) -> None:
 
 
 # --------------------------------------------------------------------- tables
-def _table_rows(table: Tag) -> list[tuple[list[str], bool]]:
-    rows: list[tuple[list[str], bool]] = []
+def _table_rows(table: Tag) -> list[tuple[list[str], bool, int]]:
+    rows: list[tuple[list[str], bool, int]] = []
     for tr in table.find_all("tr"):
         if tr.find_parent("table") is not table:
             continue
@@ -211,7 +212,7 @@ def _table_rows(table: Tag) -> list[tuple[list[str], bool]]:
                 span = 1
             row.extend([""] * (span - 1))
         if any(row):
-            rows.append((row, all(c.name == "th" for c in cells)))
+            rows.append((row, all(c.name == "th" for c in cells), len(cells)))
     return rows
 
 
@@ -223,11 +224,13 @@ def extract_tables(soup: BeautifulSoup) -> list[Dataset]:
         rows = _table_rows(table)
         if len(rows) < 2:
             continue
-        width = max(len(r) for r, _ in rows)
+        width = max(len(r) for r, _, _ in rows)
         if width < 2:
             continue
+        if not table.find("th") and len({n for _, _, n in rows}) > 1:
+            continue                                   # no headings and ragged rows: page layout, not data
         header_row = rows[0][0] if (rows[0][1] or table.find("thead")) else None
-        body_rows = [r for r, _ in (rows[1:] if header_row is not None else rows)]
+        body_rows = [r for r, _, _ in (rows[1:] if header_row is not None else rows)]
         labels = header_row or []
         headers = [(labels[i] if i < len(labels) else "") or f"Column {i + 1}" for i in range(width)]
         padded = [r + [""] * (width - len(r)) for r in body_rows]
@@ -248,18 +251,28 @@ def _unique_headers(headers: list[str]) -> list[str]:
 
 
 # --------------------------------------------------------- repeated item groups
+_STATE_CLASSES = {"first", "last", "odd", "even", "active", "current", "selected", "featured", "sale", "new", "hover"}
+
+
 def _signature(element: Tag) -> tuple:
-    return element.name, tuple(sorted(element.get("class") or []))
+    """Tag + stable classes: ignore per-item ids like post-123 and position/state markers."""
+    classes = [c for c in (element.get("class") or []) if not any(ch.isdigit() for ch in c) and c.casefold() not in _STATE_CLASSES]
+    return element.name, tuple(sorted(classes))
 
 
 def _item_record(element: Tag, base: str) -> dict[str, str]:
     record: dict[str, str] = {}
     text = _clean(element.get_text(" ", strip=True))
-    title_tag = element.find(["h1", "h2", "h3", "h4", "h5", "h6"]) or element.find(
-        attrs={"class": re.compile(r"title|name|headline", re.I)})
+    title_tag = element.find(["h1", "h2", "h3", "h4", "h5", "h6"])
+    if title_tag is None:
+        named = [t for t in element.find_all(attrs={"class": re.compile(r"title|name|headline", re.I)})
+                 if len(_clean(t.get_text(" ", strip=True))) >= 3 and not re.fullmatch(r"[\d\W]+", _clean(t.get_text(" ", strip=True)))]
+        title_tag = min(named, key=lambda t: len(t.get_text())) if named else None
     link_tag = (title_tag.find("a", href=True) or title_tag.find_parent("a", href=True)) if title_tag else None
     if link_tag is None:
-        link_tag = element if element.name == "a" and element.get("href") else element.find("a", href=True)
+        link_tag = element if element.name == "a" and element.get("href") else next(
+            (a for a in element.find_all("a", href=True) if len(_clean(a.get_text(" ", strip=True))) >= 3),
+            element.find("a", href=True))
     title = _clean(title_tag.get_text(" ", strip=True)) if title_tag else ""
     if not title and link_tag is not None:
         title = _clean(link_tag.get_text(" ", strip=True)) or _clean(link_tag.get("title") or "")
@@ -274,9 +287,11 @@ def _item_record(element: Tag, base: str) -> dict[str, str]:
     image = element.find("img")
     if image is not None:
         record["image"] = _first_src(image, base)
-    price = _PRICE.search(text)
+    price_tag = element.find(attrs={"class": re.compile(r"price", re.I)})
+    price = _PRICE.search(_clean(price_tag.get_text(" ", strip=True))) if price_tag is not None else None
+    price = price or _PRICE.search(text)
     if price:
-        record["price"] = _clean(price.group(0))
+        record["price"] = re.sub(r"^([$€£¥₹])\s+", r"\1", _clean(price.group(0)))
     rating_tag = element.find(attrs={"class": re.compile(r"rating|stars", re.I)})
     rating = ""
     rating_text = _clean(rating_tag.get_text(" ", strip=True)) if rating_tag is not None else ""
@@ -288,8 +303,10 @@ def _item_record(element: Tag, base: str) -> dict[str, str]:
     if rating:
         record["rating"] = rating[:40]
     time_tag = element.find("time")
+    time_text = ""
     if time_tag is not None:
-        record["date"] = _clean(time_tag.get("datetime") or time_tag.get_text())
+        time_text = _clean(time_tag.get_text(" ", strip=True))
+        record["date"] = _clean(time_tag.get("datetime") or time_text)
     for leaf in element.find_all(True):
         if leaf.find(True) and leaf.name not in {"a", "span", "p", "div", "li", "td"}:
             continue
@@ -303,12 +320,14 @@ def _item_record(element: Tag, base: str) -> dict[str, str]:
             if label in classes and label not in record:
                 record[label] = value
                 break
-    used = {title, rating_text, record.get("price", ""), record.get("rating", ""), record.get("date", "")} | {
+    used = {title, rating_text, time_text, record.get("price", ""), record.get("rating", ""), record.get("date", "")} | {
         v for k, v in record.items() if k in _FIELD_LABELS}
     remainder = text
+    for control in element.find_all(attrs={"class": re.compile(r"button|btn|add_to_cart|cart", re.I)}):
+        used.add(_clean(control.get_text(" ", strip=True)))
     for piece in sorted((u for u in used if u), key=len, reverse=True):
         remainder = remainder.replace(piece, " ")
-    remainder = _clean(remainder)
+    remainder = re.sub(r"^(?:by\b\s*|[|•·-]\s*)+", "", _clean(remainder)).strip(" |")
     if remainder:
         record["description"] = remainder[:500]
     return record
@@ -325,6 +344,31 @@ def extract_item_groups(soup: BeautifulSoup, base: str, limit: int = 3) -> list[
     """Find lists of similar blocks (product cards, articles, rows of people, plain lists)."""
     root = soup.body or soup
     candidates: list[tuple[float, Tag, list[dict[str, str]]]] = []
+    for parent in root.find_all(["table", "tbody"]):
+        if parent.find("th") or parent.name == "table" and parent.find("tbody", recursive=False) or _in_chrome(parent):
+            continue
+        by_signature: dict[tuple, list[Tag]] = {}
+        for row in parent.find_all("tr", recursive=False):
+            signature = _signature(row)
+            if signature[1]:
+                by_signature.setdefault(signature, []).append(row)
+        for signature, members in by_signature.items():
+            if len(members) < 3:
+                continue
+            records = []
+            for member in members:
+                holder = BeautifulSoup("<div></div>", "html.parser").div
+                holder.append(copy.copy(member))
+                sibling = member.find_next_sibling("tr")
+                while sibling is not None and _signature(sibling) != signature:
+                    holder.append(copy.copy(sibling))
+                    sibling = sibling.find_next_sibling("tr")
+                records.append(_item_record(holder, base))
+            if len([r for r in records if len(r.get("title", "")) >= 3]) < max(3, int(len(members) * 0.7)):
+                continue
+            fields = Counter(k for r in records for k in r)
+            score = len(records) * (1 + sum(1 for c in fields.values() if c >= len(records) * 0.5))
+            candidates.append((score, parent, records))
     for parent in root.find_all(True):
         if parent.name in {"table", "tr", "thead", "tbody", "select", "head", "script", "style", "dl", "tfoot"}:
             continue
