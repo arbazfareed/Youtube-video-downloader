@@ -187,6 +187,44 @@ class NetworkTests(unittest.TestCase):
         self.assertEqual(items.headers[-1], "Source page")
         self.assertEqual(site.datasets[0].kind, "pages")
 
+    def test_interrupted_crawl_resumes_without_refetching_completed_pages(self):
+        from unittest import mock
+        with tempfile.TemporaryDirectory() as tmp:
+            checkpoint = str(Path(tmp) / "crawl.json")
+            fetched = []
+            original_get = site_scraper.Fetcher.get
+
+            def record_get(fetcher, url):
+                fetched.append(url)
+                return original_get(fetcher, url)
+
+            with mock.patch.object(site_scraper.Fetcher, "get", record_get), \
+                 mock.patch.object(site_scraper.Fetcher, "wait",
+                                   side_effect=ScrapeError("cancelled", "cancelled")):
+                partial = site_scraper.scrape(
+                    self.base + "/shop", follow="next", max_pages=5, delay=0,
+                    checkpoint_path=checkpoint)
+            self.assertEqual(len(partial.pages), 1)
+            self.assertTrue(Path(checkpoint).is_file())
+            self.assertEqual(fetched, [self.base + "/shop"])
+
+            fetched.clear()
+            with mock.patch.object(site_scraper.Fetcher, "get", record_get):
+                resumed = site_scraper.scrape(
+                    self.base + "/shop", follow="next", max_pages=5, delay=0,
+                    checkpoint_path=checkpoint)
+            self.assertEqual(len(resumed.pages), 2)
+            self.assertEqual(fetched, [self.base + "/page2"])
+            self.assertFalse(Path(checkpoint).exists())
+
+    def test_invalid_checkpoint_is_ignored_safely(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            checkpoint = Path(tmp) / "bad.json"
+            checkpoint.write_text("{not valid json", encoding="utf-8")
+            site = site_scraper.scrape(
+                self.base + "/shop", checkpoint_path=str(checkpoint))
+            self.assertEqual(len(site.pages), 1)
+
     def test_crawls_same_site_and_respects_the_page_limit(self):
         site = site_scraper.scrape(self.base + "/shop", follow="site", max_pages=3, delay=0)
         self.assertLessEqual(len(site.pages), 3)
