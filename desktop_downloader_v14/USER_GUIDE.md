@@ -109,3 +109,7 @@ For pages that only show their content after JavaScript runs (many shops and das
 ### Repeating a scrape
 
 In the Website data window, set **Repeat** to every hour, day or week. After the first run the page is read again on that schedule, each time into a new dated folder, together with a `changes.md` file listing what is new, gone or changed (for example a price) since the previous run. **Scheduled…** shows the list, lets you run one now or stop it. Repeating only works while the app is open; if it was closed at the due time, the run happens once when you open it again.
+
+### Saving the images and documents too
+
+Tick **Also save the images** and/or **Also save linked documents** in the Website data window. They are saved in `images` and `files` folders next to the data files (up to 300, each under 50 MB, four at a time). Anything that can't be fetched is skipped and counted in the notes. Only save what you are allowed to keep.

@@ -10,6 +10,7 @@ from urllib.parse import urlsplit
 import json
 import time
 
+import site_assets
 import site_export
 import site_schedule
 import site_scraper
@@ -82,6 +83,12 @@ class SiteDataMixin:
         ttk.Checkbutton(
             body, text=self._t("Respect the site's robots.txt (recommended)"), variable=robots).grid(
             row=12, column=0, sticky="w", pady=(10, 0))
+        extras = ttk.Frame(body)
+        extras.grid(row=17, column=0, sticky="w", pady=(6, 0))
+        get_images = tk.BooleanVar(value=False)
+        get_files = tk.BooleanVar(value=False)
+        ttk.Checkbutton(extras, text=self._t("Also save the images"), variable=get_images).pack(side="left")
+        ttk.Checkbutton(extras, text=self._t("Also save linked documents (PDF, Word, Excel, ZIP…)"), variable=get_files).pack(side="left", padx=12)
         repeat = tk.StringVar(value="Don't repeat")
         repeat_row = ttk.Frame(body)
         repeat_row.grid(row=13, column=0, sticky="w", pady=(6, 0))
@@ -99,7 +106,7 @@ class SiteDataMixin:
             row=16, column=0, sticky="w", pady=(6, 0))
 
         buttons = ttk.Frame(body)
-        buttons.grid(row=17, column=0, sticky="e", pady=(14, 0))
+        buttons.grid(row=18, column=0, sticky="e", pady=(14, 0))
         ttk.Button(buttons, text=self._t("Scheduled…"), command=self._site_schedule_window).pack(side="left", padx=(0, 40))
 
         def start() -> None:
@@ -114,7 +121,7 @@ class SiteDataMixin:
             settings = {
                 "url": url, "folder": folder, "formats": formats,
                 "follow": scope.get(), "max_pages": count if scope.get() != "none" else 1,
-                "respect_robots": robots.get(), "render_js": render.get(), "repeat": repeat.get(),
+                "respect_robots": robots.get(), "render_js": render.get(), "repeat": repeat.get(), "images": get_images.get(), "documents": get_files.get(),
             }
             dialog.destroy()
             self._run_site_scrape(settings)
@@ -152,6 +159,14 @@ class SiteDataMixin:
                         " ".join(site.notes) or "No readable data was found on this page.", "empty")
                 state["message"] = writing_text
                 folder, files = site_export.export_site(site, settings["folder"], settings["formats"])
+                problems: list[str] = []
+                if settings.get("images") or settings.get("documents"):
+                    saved, problems = site_assets.save_assets(
+                        site, folder, images=bool(settings.get("images")), documents=bool(settings.get("documents")),
+                        progress=lambda msg: state.__setitem__("message", msg), cancelled=cancel.is_set)
+                    files.extend(saved)
+                    if problems:
+                        site.notes.append(f"{len(problems)} image/file(s) could not be saved, e.g. {problems[0]}")
                 change_text = ""
                 if settings.get("schedule_id"):
                     snapshot = folder / "snapshot.json"
