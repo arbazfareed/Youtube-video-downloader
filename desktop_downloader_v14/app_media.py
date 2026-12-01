@@ -657,8 +657,8 @@ class MediaMixin:
             if not self._integrity_guard(selected[0]):
                 return
             path = self._selected_output_path()
-        if path is None and selected:
-            path = self._growing_file_for_job(selected[0])
+        if selected and (path is None or not path.is_file()):
+            path = self._growing_file_for_job(selected[0]) or path
         if path is not None and path.name.casefold().endswith(".part") and path.is_file():
             self._watch_growing(path)
             return
@@ -1490,7 +1490,7 @@ class MediaMixin:
     def _resume_playback_tick(self, player, current_ms, duration_ms, seekable, ended) -> None:
         """Called by the playback poll: continue from the saved spot once, then keep saving."""
         path = getattr(self, "_in_app_media_path", None)
-        if path is None:
+        if path is None or path.name.casefold().endswith(".part"):
             return
         try:
             pending = getattr(self, "_in_app_resume_pending", None)
@@ -1518,7 +1518,11 @@ class MediaMixin:
 
     def _resume_save_now(self) -> None:
         path = getattr(self, "_in_app_media_path", None)
-        if path is None or getattr(self, "_in_app_resume_pending", None) is not None:
+        if (
+            path is None
+            or path.name.casefold().endswith(".part")
+            or getattr(self, "_in_app_resume_pending", None) is not None
+        ):
             return
         try:
             self._resume_store().save(
@@ -2131,6 +2135,21 @@ class MediaMixin:
             if not self._integrity_guard(selected[0]):
                 return None
             path = self._selected_output_path()
+        if selected and (path is None or not path.is_file()):
+            path = self._growing_file_for_job(selected[0]) or path
+        if path is not None and path.name.casefold().endswith(".part") and path.is_file():
+            from growing_media import check_ready
+
+            verdict, reason = check_ready(path)
+            if verdict != "ready":
+                messagebox.showinfo(
+                    self._t("Not ready to watch yet"),
+                    self._t(reason or "Buffering the start of the video…")
+                    + ("\n\n" + self._t("Try again in a moment.") if verdict == "not_yet" else ""),
+                    parent=self.root,
+                )
+                return None
+            return path
         if path is None or not path.is_file():
             path = self._choose_local_media()
             if path is None:
@@ -2143,6 +2162,24 @@ class MediaMixin:
             )
             return None
         return path
+
+    def _in_app_media_for(self, instance, path: Path):
+        """VLC media for the Smart Player: the file, or a local stream while it downloads."""
+        self._stop_in_app_watch_server()
+        if not path.name.casefold().endswith(".part"):
+            return instance.media_new(str(path))
+        from growing_media import GrowingServer
+
+        self._in_app_watch_server = GrowingServer(path, active=path.is_file)
+        media = instance.media_new(self._in_app_watch_server.url)
+        media.add_option(":network-caching=1500")
+        return media
+
+    def _stop_in_app_watch_server(self) -> None:
+        server = getattr(self, "_in_app_watch_server", None)
+        self._in_app_watch_server = None
+        if server is not None:
+            server.stop()
 
     def _play_media_in_app(self, path: Path) -> None:
         import importlib
@@ -2176,7 +2213,9 @@ class MediaMixin:
         self._in_app_player_window = window
         self._in_app_media_title = path.name
         self._in_app_media_path = path.resolve()
-        self._in_app_resume_pending = self._resume_lookup(path)
+        self._in_app_resume_pending = (
+            None if path.name.casefold().endswith(".part") else self._resume_lookup(path)
+        )
         self._in_app_last_time_ms = 0
         self._in_app_last_duration_ms = 0
         self._in_app_resume_saved_at = 0.0
@@ -2531,7 +2570,7 @@ class MediaMixin:
             self._in_app_vlc_instance = instance
             player = instance.media_player_new()
             self._in_app_player = player
-            player.set_media(instance.media_new(str(path)))
+            player.set_media(self._in_app_media_for(instance, path))
             self._set_in_app_video_target(video_surface)
             window.lift()
             window.focus_set()
@@ -4251,6 +4290,7 @@ class MediaMixin:
         self._in_app_vlc_instance = None
         self._in_app_player_window = None
         self._in_app_media_path = None
+        self._stop_in_app_watch_server()
         self._set_in_app_launcher_buttons(False)
         controls_window = getattr(self, "_in_app_controls_overlay_window", None)
         if controls_window is not None:
