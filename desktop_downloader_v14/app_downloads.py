@@ -154,6 +154,9 @@ class DownloadsMixin:
         if mode is not None and mode.get().lower() == "image gallery":
             self._start_gallery_scan(url)
             return
+        if mode is not None and mode.get().lower() == "website data":
+            self._start_site_scrape(url)
+            return
         pasted_links = split_pasted_links(url)
         if pasted_links:
             # Several links were pasted at once: queue each as its own download.

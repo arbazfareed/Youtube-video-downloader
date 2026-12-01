@@ -290,10 +290,14 @@ class UiMixin:
             sidebar, text=self._t("Image gallery"), style="Navigation.TButton",
             command=self._select_image_gallery_mode,
         ).grid(row=11, column=0, sticky="ew", pady=2)
+        ttk.Button(
+            sidebar, text=self._t("Website data"), style="Navigation.TButton",
+            command=self._select_website_data_mode,
+        ).grid(row=12, column=0, sticky="ew", pady=2)
         ttk.Label(
             sidebar, text=self._t("Download and organize\nlocal media"), style="SidebarHint.TLabel",
             justify="left",
-        ).grid(row=12, column=0, sticky="sw", padx=8, pady=(24, 0))
+        ).grid(row=13, column=0, sticky="sw", padx=8, pady=(24, 0))
 
         frame = ttk.Frame(splitter, padding=16)
         self._main_content_frame = frame
@@ -830,7 +834,7 @@ class UiMixin:
         options.columnconfigure(2, weight=0)
         quick_options = (
             (self._t("Source"), self.source, ("Auto", "Direct file", "Supported site", "Torrent/magnet")),
-            (self._t("Media"), self.mode, ("Video", "Best audio", "MP3 audio", "Image gallery")),
+            (self._t("Media"), self.mode, ("Video", "Best audio", "MP3 audio", "Image gallery", "Website data")),
             (self._t("Resolution"), self.quality, (
                 "Best available", "Smart: Balanced 1080p", "Smart: Smaller file (720p)",
                 "Smart: MP4 compatible", "Smart: Fastest", "8K (4320p)", "5K (2880p)", "4K (2160p)",
