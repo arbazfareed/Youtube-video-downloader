@@ -1132,7 +1132,7 @@ def _load_checkpoint(path: str, url: str, config: dict) -> tuple[SiteData, deque
         site = SiteData(url, pages=pages, notes=list(payload.get("notes", [])),
                         fetched_at=str(payload.get("fetched_at") or ""))
         return site, deque(queue_items), set(seen_items)
-    except (OSError, ValueError, TypeError, KeyError):
+    except (OSError, ValueError, TypeError, KeyError, AttributeError):
         return None
 
 
