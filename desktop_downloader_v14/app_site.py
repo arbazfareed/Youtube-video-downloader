@@ -1,6 +1,7 @@
 """'Website data': paste a link, get the page's data as Excel / CSV / JSON / Markdown."""
 from __future__ import annotations
 
+import hashlib
 import threading
 import tkinter as tk
 from pathlib import Path
@@ -152,9 +153,12 @@ class SiteDataMixin:
             try:
                 site = settings.get("_site")
                 if site is None:
+                    checkpoint_name = hashlib.sha256(settings["url"].encode("utf-8")).hexdigest()[:24] + ".json"
+                    checkpoint = Path(settings["folder"]) / ".site_checkpoints" / checkpoint_name
                     site = site_scraper.scrape(
                         settings["url"], follow=settings["follow"], max_pages=settings["max_pages"],
                         headers=headers, respect_robots=settings["respect_robots"], render_js=settings.get("render_js", False),
+                        checkpoint_path=str(checkpoint),
                         progress=lambda msg: state.__setitem__("message", msg), cancelled=cancel.is_set)
                     if not (site.datasets or any(p.text for p in site.pages)):
                         raise ScrapeError(
