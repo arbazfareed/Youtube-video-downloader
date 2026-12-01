@@ -54,25 +54,87 @@ def mark_run(schedule: Schedule, result: str, last_json: str = "", now: float | 
         schedule.last_json = last_json
 
 
-def _key_column(headers: list[str]) -> int:
-    lowered = [h.casefold() for h in headers]
-    for wanted in ("link", "url", "id", "title", "name"):
-        if wanted in lowered:
-            return lowered.index(wanted)
-    return 0
+_KEY_CANDIDATES = ("link", "url", "id", "sku", "title", "name")
+_IGNORED_COLUMNS = {"Source page"}
+
+
+def _clean(value) -> str:
+    return " ".join(str(value if value is not None else "").split())
+
+
+def _pick_key(columns: list[str], rows: list[dict]) -> str | None:
+    """A column that identifies rows: almost always filled in and almost never repeated.
+
+    Returns None when no column qualifies, and the whole row is used instead.
+    """
+    if not rows:
+        return None
+    lowered = {c.casefold(): c for c in columns}
+    for wanted in _KEY_CANDIDATES:
+        column = lowered.get(wanted)
+        if column is None:
+            continue
+        values = [_clean(r.get(column)) for r in rows]
+        filled = [v for v in values if v]
+        if len(filled) >= 0.95 * len(values) and len(set(filled)) >= 0.98 * len(filled):
+            return column
+    return None
+
+
+def _identities(rows: list[dict], columns: list[str], key: str | None) -> dict[str, dict]:
+    """Row identity -> row.  Repeated identities get a #2, #3 ... suffix so no row is lost."""
+    seen: dict[str, int] = {}
+    result: dict[str, dict] = {}
+    content = [c for c in columns if c not in _IGNORED_COLUMNS]
+    for row in rows:
+        base = _clean(row.get(key)) if key else ""
+        if not base:
+            base = " | ".join(_clean(row.get(c)) for c in content)
+        seen[base] = seen.get(base, 0) + 1
+        result[base if seen[base] == 1 else f"{base} #{seen[base]}"] = row
+    return result
+
+
+def _match_old_table(table: dict, old_tables: list[dict], used: set[int]) -> dict | None:
+    columns = tuple(table["columns"])
+    options = [
+        lambda t: t["name"] == table["name"] and tuple(t["columns"]) == columns,
+        lambda t: t["kind"] == table["kind"] and tuple(t["columns"]) == columns,       # renamed table
+        lambda t: t["name"] == table["name"] and t["kind"] == table["kind"],            # changed columns
+    ]
+    for test in options:
+        for index, old in enumerate(old_tables):
+            if index not in used and test(old):
+                used.add(index)
+                return old
+    return None
 
 
 def diff_tables(previous: dict, current: dict) -> list[dict]:
-    """Compare two ``site_export.site_to_dict`` results table by table."""
-    old_tables = {(t["name"], tuple(t["columns"])): t for t in previous.get("tables", [])}
-    changes = []
+    """Compare two ``site_export.site_to_dict`` results table by table.
+
+    Also reports tables that appeared or disappeared and tables whose columns changed.
+    """
+    old_tables = [t for t in previous.get("tables", []) if t.get("kind") != "pages"]
+    used: set[int] = set()
+    changes: list[dict] = []
     for table in current.get("tables", []):
-        before = old_tables.get((table["name"], tuple(table["columns"])))
-        if before is None or table["kind"] == "pages":
+        if table.get("kind") == "pages":
             continue
-        key = table["columns"][_key_column(table["columns"])]
-        old_rows = {str(r.get(key, "")): r for r in before["rows"]}
-        new_rows = {str(r.get(key, "")): r for r in table["rows"]}
+        before = _match_old_table(table, old_tables, used)
+        if before is None:
+            changes.append({"table": table["name"], "status": "table_added", "key": "", "added": [],
+                            "removed": [], "changed": [], "rows": len(table["rows"])})
+            continue
+        old_columns, new_columns = list(before["columns"]), list(table["columns"])
+        new_only = [c for c in new_columns if c not in old_columns and c not in _IGNORED_COLUMNS]
+        old_only = [c for c in old_columns if c not in new_columns and c not in _IGNORED_COLUMNS]
+        common = [c for c in new_columns if c in old_columns]
+        key = _pick_key(common, table["rows"]) if common else None
+        if key is not None and _pick_key(common, before["rows"]) != key:
+            key = None                                   # the old data cannot be matched by this column
+        old_rows = _identities(before["rows"], common, key)
+        new_rows = _identities(table["rows"], common, key)
         added = [r for k, r in new_rows.items() if k not in old_rows]
         removed = [r for k, r in old_rows.items() if k not in new_rows]
         changed = []
@@ -80,11 +142,18 @@ def diff_tables(previous: dict, current: dict) -> list[dict]:
             old = old_rows.get(k)
             if old is None:
                 continue
-            fields = [c for c in table["columns"] if c != "Source page" and str(old.get(c, "")) != str(row.get(c, ""))]
+            fields = [c for c in common if c not in _IGNORED_COLUMNS and _clean(old.get(c)) != _clean(row.get(c))]
             if fields:
                 changed.append({"key": k, "fields": {c: (old.get(c, ""), row.get(c, "")) for c in fields}})
-        if added or removed or changed:
-            changes.append({"table": table["name"], "key": key, "added": added, "removed": removed, "changed": changed})
+        schema = {"added_columns": new_only, "removed_columns": old_only}
+        if added or removed or changed or new_only or old_only:
+            changes.append({"table": table["name"], "status": "schema_changed" if (new_only or old_only) else "changed",
+                            "key": key or "(whole row)", "added": added, "removed": removed, "changed": changed,
+                            "schema": schema})
+    for index, old in enumerate(old_tables):
+        if index not in used:
+            changes.append({"table": old["name"], "status": "table_removed", "key": "", "added": [],
+                            "removed": [], "changed": [], "rows": len(old["rows"])})
     return changes
 
 
@@ -93,13 +162,27 @@ def write_change_report(changes: list[dict], path: Path, previous_label: str) ->
     if not changes:
         lines.append("Nothing changed in the tables.")
     for change in changes:
+        status = change.get("status", "changed")
         lines += [f"## {change['table']}", ""]
-        lines.append(f"- New: {len(change['added'])}, removed: {len(change['removed'])}, changed: {len(change['changed'])}")
+        if status == "table_removed":
+            lines += [f"- **Table gone**: it had {change.get('rows', 0)} rows last time and was not found this time.", ""]
+            continue
+        if status == "table_added":
+            lines += [f"- **New table** with {change.get('rows', 0)} rows.", ""]
+            continue
+        schema = change.get("schema") or {}
+        if schema.get("added_columns"):
+            lines.append(f"- **New columns**: {', '.join(schema['added_columns'])}")
+        if schema.get("removed_columns"):
+            lines.append(f"- **Columns gone**: {', '.join(schema['removed_columns'])}")
+        lines.append(f"- New: {len(change['added'])}, removed: {len(change['removed'])}, changed: {len(change['changed'])}"
+                     f" (rows matched by {change['key']})")
         lines.append("")
+        label = change["key"] if change["key"] != "(whole row)" else None
         for row in change["added"][:50]:
-            lines.append(f"- **New** {row.get(change['key'], '')}")
+            lines.append(f"- **New** {_row_label(row, label)}")
         for row in change["removed"][:50]:
-            lines.append(f"- **Gone** {row.get(change['key'], '')}")
+            lines.append(f"- **Gone** {_row_label(row, label)}")
         for item in change["changed"][:100]:
             detail = "; ".join(f"{c}: {a} → {b}" for c, (a, b) in item["fields"].items())
             lines.append(f"- **Changed** {item['key']} — {detail}")
@@ -108,10 +191,26 @@ def write_change_report(changes: list[dict], path: Path, previous_label: str) ->
     return path
 
 
+def _row_label(row: dict, key: str | None) -> str:
+    if key and _clean(row.get(key)):
+        return _clean(row.get(key))
+    return " | ".join(v for v in (_clean(x) for x in row.values()) if v)[:160]
+
+
 def summarize(changes: list[dict]) -> str:
     if not changes:
         return "No changes"
     added = sum(len(c["added"]) for c in changes)
     removed = sum(len(c["removed"]) for c in changes)
     changed = sum(len(c["changed"]) for c in changes)
-    return f"{added} new, {removed} gone, {changed} changed"
+    parts = [f"{added} new, {removed} gone, {changed} changed"]
+    gone = sum(1 for c in changes if c.get("status") == "table_removed")
+    fresh = sum(1 for c in changes if c.get("status") == "table_added")
+    schema = sum(1 for c in changes if c.get("status") == "schema_changed")
+    if gone:
+        parts.append(f"{gone} table(s) gone")
+    if fresh:
+        parts.append(f"{fresh} new table(s)")
+    if schema:
+        parts.append(f"{schema} table(s) with changed columns")
+    return ", ".join(parts)
