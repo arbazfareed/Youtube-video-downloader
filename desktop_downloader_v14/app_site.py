@@ -121,7 +121,7 @@ class SiteDataMixin:
             settings = {
                 "url": url, "folder": folder, "formats": formats,
                 "follow": scope.get(), "max_pages": count if scope.get() != "none" else 1,
-                "respect_robots": robots.get(), "render_js": render.get(), "repeat": repeat.get(), "images": get_images.get(), "documents": get_files.get(),
+                "respect_robots": robots.get(), "render_js": render.get(), "repeat": repeat.get(), "images": get_images.get(), "documents": get_files.get(), "preview": True,
             }
             dialog.destroy()
             self._run_site_scrape(settings)
@@ -150,13 +150,17 @@ class SiteDataMixin:
 
         def work():
             try:
-                site = site_scraper.scrape(
-                    settings["url"], follow=settings["follow"], max_pages=settings["max_pages"],
-                    headers=headers, respect_robots=settings["respect_robots"], render_js=settings.get("render_js", False),
-                    progress=lambda msg: state.__setitem__("message", msg), cancelled=cancel.is_set)
-                if not (site.datasets or any(p.text for p in site.pages)):
-                    raise ScrapeError(
-                        " ".join(site.notes) or "No readable data was found on this page.", "empty")
+                site = settings.get("_site")
+                if site is None:
+                    site = site_scraper.scrape(
+                        settings["url"], follow=settings["follow"], max_pages=settings["max_pages"],
+                        headers=headers, respect_robots=settings["respect_robots"], render_js=settings.get("render_js", False),
+                        progress=lambda msg: state.__setitem__("message", msg), cancelled=cancel.is_set)
+                    if not (site.datasets or any(p.text for p in site.pages)):
+                        raise ScrapeError(
+                            " ".join(site.notes) or "No readable data was found on this page.", "empty")
+                    if settings.get("preview"):
+                        return "preview", site
                 state["message"] = writing_text
                 folder, files = site_export.export_site(site, settings["folder"], settings["formats"])
                 problems: list[str] = []
@@ -195,9 +199,96 @@ class SiteDataMixin:
                 self.root.after(150, check)
                 return
             self._site_scrape_cancel = None
-            self._site_scrape_finished(settings, future.result())
+            outcome = future.result()
+            if isinstance(outcome, tuple) and len(outcome) == 2 and outcome[0] == "preview":
+                self._site_preview_then_save(settings, outcome[1])
+                return
+            self._site_scrape_finished(settings, outcome)
 
         self.root.after(150, check)
+
+    def _site_preview_then_save(self, settings: dict, site) -> None:
+        def done(chosen) -> None:
+            if chosen is None:
+                self.progress_summary.set(self._t("Cancelled. Nothing was saved."))
+                return
+            site.datasets = chosen
+            self._run_site_scrape({**settings, "_site": site, "preview": False})
+
+        self.progress_summary.set(site.summary())
+        self._site_preview_dialog(site, done)
+
+    def _site_preview_dialog(self, site, on_done) -> None:
+        """Show what was found; the user ticks the tables to save."""
+        dialog = tk.Toplevel(self.root)
+        dialog.title(self._t("What was found"))
+        dialog.transient(self.root)
+        dialog.geometry("820x520")
+        dialog.columnconfigure(0, weight=1)
+        dialog.rowconfigure(2, weight=1)
+        dialog.rowconfigure(4, weight=1)
+        ttk.Label(dialog, text=f"{site.title or site.start_url}\n{site.summary()}", wraplength=780).grid(
+            row=0, column=0, sticky="w", padx=12, pady=(10, 4))
+        ttk.Label(dialog, text=self._t("Select the tables to save (the text, links and images are saved too):")).grid(
+            row=1, column=0, sticky="w", padx=12)
+        tables = ttk.Treeview(dialog, columns=("rows", "cols", "kind"), selectmode="extended", height=6)
+        tables.heading("#0", text=self._t("Table"))
+        tables.heading("rows", text=self._t("Rows"))
+        tables.heading("cols", text=self._t("Columns"))
+        tables.heading("kind", text=self._t("Kind"))
+        tables.column("#0", width=380)
+        for name, width in (("rows", 70), ("cols", 80), ("kind", 120)):
+            tables.column(name, width=width, anchor="w")
+        tables.grid(row=2, column=0, sticky="nsew", padx=12, pady=4)
+        for index, dataset in enumerate(site.datasets):
+            tables.insert("", "end", iid=str(index), text=dataset.name,
+                          values=(len(dataset.rows), len(dataset.headers), dataset.kind))
+        tables.selection_set(tables.get_children())
+        ttk.Label(dialog, text=self._t("First rows of the table you click:")).grid(row=3, column=0, sticky="w", padx=12)
+        sample = ttk.Treeview(dialog, show="headings", height=6)
+        sample.grid(row=4, column=0, sticky="nsew", padx=12, pady=4)
+
+        def show_sample(_event=None) -> None:
+            focus = tables.focus()
+            if not focus:
+                return
+            dataset = site.datasets[int(focus)]
+            sample.delete(*sample.get_children())
+            columns = [f"c{i}" for i in range(len(dataset.headers))]
+            sample.configure(columns=columns)
+            for column, header in zip(columns, dataset.headers):
+                sample.heading(column, text=header[:30])
+                sample.column(column, width=120, anchor="w")
+            for row in dataset.rows[:8]:
+                sample.insert("", "end", values=[str(c)[:60] for c in row])
+
+        tables.bind("<<TreeviewSelect>>", show_sample)
+        if site.datasets:
+            tables.focus("0")
+            show_sample()
+        if site.notes:
+            ttk.Label(dialog, text="\n".join(site.notes[:3]), wraplength=780, foreground="#a15c00").grid(
+                row=5, column=0, sticky="w", padx=12)
+        buttons = ttk.Frame(dialog)
+        buttons.grid(row=6, column=0, sticky="e", padx=12, pady=10)
+        finished = {"done": False}
+
+        def save() -> None:
+            chosen = [site.datasets[int(i)] for i in tables.selection()]
+            finished["done"] = True
+            dialog.destroy()
+            on_done(chosen)
+
+        def cancel() -> None:
+            if not finished["done"]:
+                finished["done"] = True
+                dialog.destroy()
+                on_done(None)
+
+        dialog.protocol("WM_DELETE_WINDOW", cancel)
+        ttk.Button(buttons, text=self._t("Cancel"), command=cancel).pack(side="right", padx=(8, 0))
+        ttk.Button(buttons, text=self._t("Save selected"), style="Accent.TButton", command=save).pack(side="right")
+        dialog.grab_set()
 
     def _site_scrape_finished(self, settings: dict, outcome) -> None:
         schedule_id = settings.get("schedule_id")

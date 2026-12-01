@@ -453,6 +453,45 @@ class AppFlowTests(unittest.TestCase):
         self.assertEqual(sorted(p.suffix for p in folders[0].iterdir()), [".md", ".xlsx"])
         self.assertIn("Open the folder", shown[-1][1])
 
+    def test_preview_lets_the_user_choose_which_tables_are_saved(self):
+        from unittest import mock
+        seen = {}
+
+        def fake_dialog(site, on_done):
+            seen["names"] = [d.name for d in site.datasets]
+            on_done([d for d in site.datasets if d.kind == "table"])
+
+        settings = {"url": self.base + "/shop", "folder": self.out, "formats": ["json"], "follow": "none",
+                    "max_pages": 1, "respect_robots": True, "preview": True}
+        with mock.patch("app_site.messagebox.askyesno", return_value=False), \
+                mock.patch.object(self.app, "_site_preview_dialog", side_effect=fake_dialog):
+            self.app._run_site_scrape(settings)
+            self._pump(5)
+        self.assertGreaterEqual(len(seen["names"]), 3)
+        saved = json.loads(next(self.out.glob("*/*.json")).read_text(encoding="utf-8"))
+        self.assertEqual([t["kind"] for t in saved["tables"]], ["table"])
+
+    def test_cancelling_the_preview_saves_nothing(self):
+        from unittest import mock
+        settings = {"url": self.base + "/shop", "folder": self.out, "formats": ["json"], "follow": "none",
+                    "max_pages": 1, "respect_robots": True, "preview": True}
+        with mock.patch.object(self.app, "_site_preview_dialog", side_effect=lambda site, on_done: on_done(None)):
+            self.app._run_site_scrape(settings)
+            self._pump(3)
+        self.assertEqual(list(self.out.iterdir()), [])
+
+    def test_preview_window_builds_and_returns_the_selection(self):
+        site = site_scraper.scrape(self.base + "/shop")
+        got = []
+        self.app._site_preview_dialog(site, got.append)
+        dialog = [w for w in self.root.winfo_children() if w.winfo_class() == "Toplevel"][-1]
+        self._pump(0.3)
+        save = [w for f in dialog.winfo_children() if f.winfo_class() == "TFrame" for w in f.winfo_children()
+                if "Save" in str(w.cget("text"))][0]
+        save.invoke()
+        self.assertEqual(len(got), 1)
+        self.assertEqual(len(got[0]), len(site.datasets))
+
     def test_robots_refusal_asks_before_reading_anyway(self):
         from unittest import mock
         asked = []
