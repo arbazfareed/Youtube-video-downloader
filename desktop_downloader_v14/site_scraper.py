@@ -968,6 +968,8 @@ class Fetcher:
                         "crawl_budget")
                 body.extend(chunk)
                 self.bytes_read += len(chunk)
+        except requests.RequestException as error:
+            raise ScrapeError(f"The response was interrupted while downloading: {error}", "network") from error
         finally:
             response.close()
         content_type = response.headers.get("Content-Type", "").split(";")[0].strip().casefold()
@@ -1143,7 +1145,13 @@ def scrape(
                         and not _SKIP_LINK_EXT.search(urlsplit(target).path) and target not in queue):
                     queue.append(target)
         if queue and len(site.pages) < max_pages:
-            fetcher.wait(delay)
+            try:
+                fetcher.wait(delay)
+            except ScrapeError as error:
+                if error.reason != "cancelled":
+                    raise
+                site.notes.append("Scraping was cancelled between pages. Results already collected were kept.")
+                break
     if follow == "next" and queue and len(site.pages) >= max_pages:
         site.notes.append(f"Stopped after {max_pages} pages; there are more.")
     if follow == "site" and len(site.pages) >= max_pages and queue:
