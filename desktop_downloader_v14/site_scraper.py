@@ -21,7 +21,12 @@ from __future__ import annotations
 import csv
 import io
 import json
+import os
 import re
+import shutil
+import subprocess
+import sys
+import tempfile
 import time
 from collections import Counter, deque
 from dataclasses import dataclass, field
@@ -617,7 +622,7 @@ def parse_page(html: str, url: str, status: int = 200) -> PageData:
     elif _looks_js_only(soup, page.text, page.datasets):
         page.notes.append(
             "This page builds its content with JavaScript after it loads, so little data is in the HTML. "
-            "Try the site's own export, an API link, or a page that lists the items as plain HTML.")
+            "Tick \"Page needs JavaScript\" to read it through your Edge/Chrome, or use the site's own export or API.")
     if not (page.datasets or page.text or page.links):
         page.notes.append("No readable data was found on this page.")
     return page
@@ -663,11 +668,60 @@ def parse_csv_response(text: str, url: str) -> PageData:
 
 
 # ------------------------------------------------------------------------ network
+def find_browser() -> str | None:
+    """Edge / Chrome / Chromium already installed on this computer (nothing is bundled)."""
+    names = ["google-chrome", "google-chrome-stable", "chromium", "chromium-browser", "microsoft-edge", "chrome", "msedge"]
+    for name in names:
+        found = shutil.which(name)
+        if found:
+            return found
+    candidates: list[str] = []
+    if sys.platform == "win32":
+        for root in filter(None, (os.environ.get("PROGRAMFILES"), os.environ.get("PROGRAMFILES(X86)"), os.environ.get("LOCALAPPDATA"))):
+            candidates += [
+                rf"{root}\Microsoft\Edge\Application\msedge.exe",
+                rf"{root}\Google\Chrome\Application\chrome.exe",
+            ]
+    elif sys.platform == "darwin":
+        candidates += [
+            "/Applications/Google Chrome.app/Contents/MacOS/Google Chrome",
+            "/Applications/Microsoft Edge.app/Contents/MacOS/Microsoft Edge",
+            "/Applications/Chromium.app/Contents/MacOS/Chromium",
+        ]
+    return next((c for c in candidates if os.path.isfile(c)), None)
+
+
+def render_with_browser(url: str, timeout: float = 45.0, wait_ms: int = 8000, browser: str | None = None) -> str:
+    """The page's HTML after its JavaScript has run, using the installed browser headlessly."""
+    browser = browser or find_browser()
+    if not browser:
+        raise ScrapeError(
+            "JavaScript mode needs Microsoft Edge or Google Chrome installed on this computer, and none was found.",
+            "no_browser")
+    with tempfile.TemporaryDirectory(prefix="sd-render-") as profile:
+        command = [
+            browser, "--headless=new", "--disable-gpu", "--no-sandbox", "--hide-scrollbars", "--mute-audio",
+            "--no-first-run", "--disable-extensions", f"--user-data-dir={profile}",
+            f"--virtual-time-budget={wait_ms}", f"--user-agent={BROWSER_UA}", "--dump-dom", url,
+        ]
+        try:
+            done = subprocess.run(command, capture_output=True, timeout=timeout, check=False)
+        except subprocess.TimeoutExpired as error:
+            raise ScrapeError("The browser took too long to load the page.", "network") from error
+        except OSError as error:
+            raise ScrapeError(f"The browser could not be started: {error}", "no_browser") from error
+    html = done.stdout.decode("utf-8", errors="replace")
+    if "<html" not in html.casefold():
+        raise ScrapeError("The browser could not load the page (no content came back).", "network")
+    return html
+
+
 class Fetcher:
     """HTTP access with robots.txt awareness and a size cap."""
 
     def __init__(self, headers: dict[str, str] | None = None, respect_robots: bool = True,
-                 timeout: float = 20.0, session: requests.Session | None = None) -> None:
+                 timeout: float = 20.0, session: requests.Session | None = None, render: bool = False) -> None:
+        self.render = render
         self.session = session or requests.Session()
         self.session.headers.update({
             "User-Agent": BROWSER_UA, "Accept": "text/html,application/xhtml+xml,application/json;q=0.9,*/*;q=0.8",
@@ -707,6 +761,11 @@ class Fetcher:
         """Return (final_url, status, content_type, text)."""
         if not self.allowed(url):
             raise RobotsDisallowed(url)
+        if self.render:
+            html = render_with_browser(url)
+            if _looks_blocked(html) and len(html) < 20000:
+                raise ScrapeError(_blocked_message(200, html), "blocked")
+            return url, 200, "text/html", html
         try:
             response = self.session.get(url, timeout=self.timeout, stream=True, allow_redirects=True)
         except requests.exceptions.SSLError as error:
@@ -839,13 +898,14 @@ def scrape(
     progress: Callable[[str], None] | None = None,
     cancelled: Callable[[], bool] | None = None,
     fetcher: Fetcher | None = None,
+    render_js: bool = False,
 ) -> SiteData:
     """Read ``url`` (and, if asked, more pages of the same site) into a SiteData."""
     parts = urlsplit(url.strip())
     if parts.scheme not in {"http", "https"} or not parts.hostname:
         raise ScrapeError("Enter a full web address that starts with http:// or https://", "invalid")
     max_pages = max(1, min(int(max_pages), MAX_SITE_PAGES))
-    fetcher = fetcher or Fetcher(headers, respect_robots)
+    fetcher = fetcher or Fetcher(headers, respect_robots, render=render_js)
     site = SiteData(url, fetched_at=datetime.now(timezone.utc).isoformat(timespec="seconds"))
     queue: deque[str] = deque([url])
     seen: set[str] = set()

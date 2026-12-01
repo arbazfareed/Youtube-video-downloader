@@ -59,7 +59,12 @@ PEOPLE = """<html><head><title>Team</title></head><body><main><ul class="team">
 <li class="member"><h4>Grace Hopper</h4><span class="role">Admiral</span></li>
 <li class="member"><h4>Alan Turing</h4><span class="role">Cryptanalyst</span></li></ul></main></body></html>"""
 
+JS_LIST = """<html><head><title>JS Shop</title></head><body><div id=root>loading</div><script>
+setTimeout(()=>{let h='<ul class=list>';for(let i=1;i<=5;i++)h+='<li class=item><h3><a href=/p/'+i+'>Widget '+i+'</a></h3><span class=price>$'+(i*10)+'.00</span></li>';
+document.getElementById('root').innerHTML=h+'</ul>'},300)</script></body></html>"""
+
 ROUTES = {
+    "/jslist": ("text/html", JS_LIST),
     "/shop": ("text/html; charset=utf-8", SHOP), "/page2": ("text/html; charset=utf-8", PAGE2),
     "/article": ("text/html", ARTICLE), "/js": ("text/html", JS_ONLY), "/next": ("text/html", NEXT_DATA),
     "/blocked": ("text/html", BLOCKED), "/team": ("text/html", PEOPLE),
@@ -215,6 +220,24 @@ class NetworkTests(unittest.TestCase):
         site = site_scraper.scrape(self.base + "/data.csv")
         self.assertEqual(site.datasets[0].headers, ["name", "score"])
         self.assertEqual(site.datasets[0].rows, [["ann", "3"], ["bob", "5"]])
+
+    def test_javascript_pages_can_be_read_through_the_installed_browser(self):
+        plain = site_scraper.scrape(self.base + "/jslist")
+        self.assertEqual(plain.datasets, [])
+        self.assertTrue(any("Page needs JavaScript" in n for n in plain.notes))
+        if not site_scraper.find_browser():
+            self.skipTest("no Edge/Chrome here")
+        site = site_scraper.scrape(self.base + "/jslist", render_js=True)
+        rows = site.datasets[0].rows
+        self.assertEqual([r[0] for r in rows], [f"Widget {i}" for i in range(1, 6)])
+        self.assertEqual(rows[1][2], "$20.00")
+
+    def test_missing_browser_is_explained(self):
+        with self.assertRaises(ScrapeError) as ctx:
+            from unittest import mock
+            with mock.patch("site_scraper.find_browser", return_value=None):
+                site_scraper.render_with_browser("http://x.test/")
+        self.assertEqual(ctx.exception.reason, "no_browser")
 
     def test_export_writes_every_format(self):
         site = site_scraper.scrape(self.base + "/shop", follow="next", max_pages=2, delay=0)

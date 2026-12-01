@@ -78,13 +78,17 @@ class SiteDataMixin:
         ttk.Checkbutton(
             body, text=self._t("Respect the site's robots.txt (recommended)"), variable=robots).grid(
             row=12, column=0, sticky="w", pady=(10, 0))
+        render = tk.BooleanVar(value=False)
+        ttk.Checkbutton(
+            body, text=self._t("Page needs JavaScript (opens it in your Edge/Chrome, slower)"), variable=render).grid(
+            row=13, column=0, sticky="w")
         ttk.Label(body, text=self._t(LIMITS_TEXT), wraplength=520, style="Hint.TLabel").grid(
-            row=13, column=0, sticky="w", pady=(10, 0))
+            row=14, column=0, sticky="w", pady=(10, 0))
         ttk.Label(body, text=f"{self._t('Files go to')}: {folder}", wraplength=520).grid(
-            row=14, column=0, sticky="w", pady=(6, 0))
+            row=15, column=0, sticky="w", pady=(6, 0))
 
         buttons = ttk.Frame(body)
-        buttons.grid(row=15, column=0, sticky="e", pady=(14, 0))
+        buttons.grid(row=16, column=0, sticky="e", pady=(14, 0))
 
         def start() -> None:
             formats = [f for f, var in chosen.items() if var.get()]
@@ -98,7 +102,7 @@ class SiteDataMixin:
             settings = {
                 "url": url, "folder": folder, "formats": formats,
                 "follow": scope.get(), "max_pages": count if scope.get() != "none" else 1,
-                "respect_robots": robots.get(),
+                "respect_robots": robots.get(), "render_js": render.get(),
             }
             dialog.destroy()
             self._run_site_scrape(settings)
@@ -129,7 +133,7 @@ class SiteDataMixin:
             try:
                 site = site_scraper.scrape(
                     settings["url"], follow=settings["follow"], max_pages=settings["max_pages"],
-                    headers=headers, respect_robots=settings["respect_robots"],
+                    headers=headers, respect_robots=settings["respect_robots"], render_js=settings.get("render_js", False),
                     progress=lambda msg: state.__setitem__("message", msg), cancelled=cancel.is_set)
                 if not (site.datasets or any(p.text for p in site.pages)):
                     raise ScrapeError(

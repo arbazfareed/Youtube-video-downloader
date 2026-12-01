@@ -103,3 +103,5 @@ Limits, honestly:
 - It follows the site's `robots.txt`. If a page is disallowed, the app asks before reading it anyway.
 - Between pages it waits a moment so it does not hammer the site (up to 200 pages).
 - Only collect data you are allowed to use; check the site's terms.
+
+For pages that only show their content after JavaScript runs (many shops and dashboards), tick **Page needs JavaScript** in the Website data window. The page is then opened invisibly in the Microsoft Edge or Google Chrome already installed on your computer, and the finished page is read. Nothing extra is installed and the app does not grow; it is slower (several seconds per page). It still does not sign in or pass bot checks.
