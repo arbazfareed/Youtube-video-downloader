@@ -792,6 +792,34 @@ for _source_text, _urdu_text in URDU_CORE_TRANSLATIONS.items():
     TRANSLATIONS.setdefault(_source_text, {})["ur"] = _urdu_text
 
 
+TRANSLATIONS.update({
+    'Website data': {'es': 'Datos del sitio web', 'ur': 'ویب سائٹ کا ڈیٹا', 'ar': 'بيانات الموقع', 'hi': 'वेबसाइट डेटा', 'bn': 'ওয়েবসাইট ডেটা'},
+    'Get website data': {'es': 'Obtener datos del sitio web', 'ur': 'ویب سائٹ کا ڈیٹا حاصل کریں', 'ar': 'الحصول على بيانات الموقع', 'hi': 'वेबसाइट डेटा प्राप्त करें', 'bn': 'ওয়েবসাইট ডেটা নিন'},
+    'Get data': {'es': 'Obtener datos', 'ur': 'ڈیٹا حاصل کریں', 'ar': 'احصل على البيانات', 'hi': 'डेटा लें', 'bn': 'ডেটা নিন'},
+    'How much to read': {'es': 'Cuánto leer', 'ur': 'کتنا پڑھنا ہے', 'ar': 'كم يجب أن يقرأ', 'hi': 'कितना पढ़ना है', 'bn': 'কতটা পড়বে'},
+    'Just this page': {'es': 'Solo esta página', 'ur': 'صرف یہ صفحہ', 'ar': 'هذه الصفحة فقط', 'hi': 'केवल यह पेज', 'bn': 'শুধু এই পেজ'},
+    'Save as': {'es': 'Guardar como', 'ur': 'اس طرح محفوظ کریں', 'ar': 'حفظ باسم', 'hi': 'इस रूप में सहेजें', 'bn': 'এভাবে সংরক্ষণ করুন'},
+    'Repeat': {'es': 'Repetir', 'ur': 'دہرائیں', 'ar': 'تكرار', 'hi': 'दोहराएँ', 'bn': 'পুনরাবৃত্তি'},
+    "Don't repeat": {'es': 'No repetir', 'ur': 'نہ دہرائیں', 'ar': 'بدون تكرار', 'hi': 'न दोहराएँ', 'bn': 'পুনরাবৃত্তি নয়'},
+    'Every hour': {'es': 'Cada hora', 'ur': 'ہر گھنٹے', 'ar': 'كل ساعة', 'hi': 'हर घंटे', 'bn': 'প্রতি ঘণ্টায়'},
+    'Every day': {'es': 'Cada día', 'ur': 'ہر روز', 'ar': 'كل يوم', 'hi': 'हर दिन', 'bn': 'প্রতিদিন'},
+    'Every week': {'es': 'Cada semana', 'ur': 'ہر ہفتے', 'ar': 'كل أسبوع', 'hi': 'हर हफ़्ते', 'bn': 'প্রতি সপ্তাহে'},
+    'Scheduled…': {'es': 'Programados…', 'ur': 'شیڈول…', 'ar': 'المجدولة…', 'hi': 'शेड्यूल…', 'bn': 'নির্ধারিত…'},
+    'Scheduled website data': {'es': 'Datos programados', 'ur': 'شیڈول شدہ ویب ڈیٹا', 'ar': 'بيانات الموقع المجدولة', 'hi': 'शेड्यूल किया वेबसाइट डेटा', 'bn': 'নির্ধারিত ওয়েবসাইট ডেটা'},
+    'Run now': {'es': 'Ejecutar ahora', 'ur': 'ابھی چلائیں', 'ar': 'شغّل الآن', 'hi': 'अभी चलाएँ', 'bn': 'এখনই চালান'},
+    'Stop repeating': {'es': 'Dejar de repetir', 'ur': 'دہرانا بند کریں', 'ar': 'إيقاف التكرار', 'hi': 'दोहराना रोकें', 'bn': 'পুনরাবৃত্তি বন্ধ করুন'},
+    'Address': {'es': 'Dirección', 'ur': 'پتہ', 'ar': 'العنوان', 'hi': 'पता', 'bn': 'ঠিকানা'},
+    'Next run': {'es': 'Próxima ejecución', 'ur': 'اگلی بار', 'ar': 'التشغيل التالي', 'hi': 'अगली बार', 'bn': 'পরবর্তী চালানো'},
+    'Last result': {'es': 'Último resultado', 'ur': 'آخری نتیجہ', 'ar': 'آخر نتيجة', 'hi': 'पिछला परिणाम', 'bn': 'শেষ ফলাফল'},
+    'Website data saved': {'es': 'Datos guardados', 'ur': 'ویب سائٹ کا ڈیٹا محفوظ ہو گیا', 'ar': 'تم حفظ بيانات الموقع', 'hi': 'वेबसाइट डेटा सहेजा गया', 'bn': 'ওয়েবসাইট ডেটা সংরক্ষিত'},
+    'Open the folder now?': {'es': '¿Abrir la carpeta ahora?', 'ur': 'کیا فولڈر ابھی کھولیں؟', 'ar': 'فتح المجلد الآن؟', 'hi': 'क्या फ़ोल्डर अभी खोलें?', 'bn': 'এখন ফোল্ডার খুলবেন?'},
+    'Could not get website data': {'es': 'No se pudieron obtener los datos', 'ur': 'ویب سائٹ کا ڈیٹا حاصل نہیں ہو سکا', 'ar': 'تعذر الحصول على بيانات الموقع', 'hi': 'वेबसाइट डेटा नहीं मिल सका', 'bn': 'ওয়েবসাইট ডেটা পাওয়া যায়নি'},
+    'Also save the images': {'es': 'Guardar también las imágenes', 'ur': 'تصاویر بھی محفوظ کریں', 'ar': 'احفظ الصور أيضًا', 'hi': 'छवियाँ भी सहेजें', 'bn': 'ছবিগুলোও সংরক্ষণ করুন'},
+    'Reading the page…': {'es': 'Leyendo la página…', 'ur': 'صفحہ پڑھا جا رہا ہے…', 'ar': 'جارٍ قراءة الصفحة…', 'hi': 'पेज पढ़ा जा रहा है…', 'bn': 'পেজ পড়া হচ্ছে…'},
+    'Writing the files…': {'es': 'Escribiendo los archivos…', 'ur': 'فائلیں لکھی جا رہی ہیں…', 'ar': 'جارٍ كتابة الملفات…', 'hi': 'फ़ाइलें लिखी जा रही हैं…', 'bn': 'ফাইল লেখা হচ্ছে…'},
+})
+
+
 def translate(text: str, language: str = "en") -> str:
     language_code = LANGUAGES.get(language, language)
     return TRANSLATIONS.get(text, {}).get(language_code, text)
