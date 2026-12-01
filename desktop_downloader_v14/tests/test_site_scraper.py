@@ -698,5 +698,60 @@ class URLSafetyTests(unittest.TestCase):
         redirect.close.assert_called_once()
 
 
+class CancellationRetryTests(unittest.TestCase):
+    def _response(self, status=200, chunks=(b"<html><title>ok</title></html>",), headers=None):
+        from unittest.mock import Mock
+        response = Mock()
+        response.status_code = status
+        response.headers = headers or {"Content-Type": "text/html"}
+        response.encoding = "utf-8"
+        response.url = "https://example.test/"
+        response.iter_content.return_value = iter(chunks)
+        return response
+
+    def test_retries_transient_server_response_then_succeeds(self):
+        from unittest import mock
+        fetcher = site_scraper.Fetcher(respect_robots=False)
+        unavailable = self._response(503, headers={"Content-Type": "text/html", "Retry-After": "0"})
+        success = self._response()
+        with mock.patch.object(site_scraper, "_validate_public_url", side_effect=lambda url: url), \
+             mock.patch.object(fetcher.session, "get", side_effect=[unavailable, success]) as get, \
+             mock.patch.object(fetcher, "wait") as wait:
+            result = fetcher.get("https://example.test/")
+        self.assertEqual(result[1], 200)
+        self.assertEqual(get.call_count, 2)
+        unavailable.close.assert_called_once()
+        wait.assert_called_once_with(0.0)
+
+    def test_cancellation_during_response_stream_closes_response(self):
+        from unittest import mock
+        cancel = threading.Event()
+        def chunks():
+            yield b"<html>"
+            cancel.set()
+            yield b"should-not-be-read"
+        fetcher = site_scraper.Fetcher(respect_robots=False, cancelled=cancel.is_set)
+        response = self._response(chunks=())
+        response.iter_content.return_value = chunks()
+        with mock.patch.object(site_scraper, "_validate_public_url", side_effect=lambda url: url), \
+             mock.patch.object(fetcher.session, "get", return_value=response):
+            with self.assertRaises(ScrapeError) as caught:
+                fetcher.get("https://example.test/")
+        self.assertEqual(caught.exception.reason, "cancelled")
+        response.close.assert_called_once()
+
+    def test_cancellation_interrupts_retry_wait(self):
+        cancel = threading.Event()
+        fetcher = site_scraper.Fetcher(respect_robots=False, cancelled=cancel.is_set)
+        cancel.set()
+        with self.assertRaises(ScrapeError) as caught:
+            fetcher.wait(5)
+        self.assertEqual(caught.exception.reason, "cancelled")
+
+    def test_retry_after_header_is_bounded(self):
+        response = self._response(429, headers={"Retry-After": "999"})
+        self.assertEqual(site_scraper.Fetcher._retry_after(response, 1.0), 30.0)
+
+
 if __name__ == "__main__":
     unittest.main()

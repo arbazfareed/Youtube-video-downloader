@@ -20,6 +20,7 @@ from __future__ import annotations
 
 import copy
 import csv
+import email.utils
 import io
 import ipaddress
 import json
@@ -54,6 +55,8 @@ MAX_LINKS = 2000
 MAX_IMAGES = 1000
 MAX_ROWS = 50_000
 MAX_SITE_PAGES = 200
+MAX_FETCH_ATTEMPTS = 3
+RETRYABLE_HTTP_STATUSES = {408, 425, 429, 500, 502, 503, 504}
 
 _NOISE_TAGS = ("script", "style", "noscript", "template", "svg", "iframe", "form", "button", "select")
 _CHROME_TAGS = {"nav", "header", "footer", "aside"}
@@ -825,7 +828,8 @@ class Fetcher:
     """HTTP access with robots.txt awareness and a size cap."""
 
     def __init__(self, headers: dict[str, str] | None = None, respect_robots: bool = True,
-                 timeout: float = 20.0, session: requests.Session | None = None, render: bool = False) -> None:
+                 timeout: float = 20.0, session: requests.Session | None = None, render: bool = False,
+                 cancelled: Callable[[], bool] | None = None) -> None:
         self.render = render
         self.session = session or requests.Session()
         self.session.headers.update({
@@ -834,11 +838,70 @@ class Fetcher:
         if headers:
             self.session.headers.update(headers)
         self.respect_robots = respect_robots
-        self.timeout = timeout
+        self.timeout = max(0.1, float(timeout))
+        self.cancelled = cancelled or (lambda: False)
         self._robots: dict[str, robotparser.RobotFileParser | None | bool] = {}
         self.bytes_read = 0
 
+    def _check_cancelled(self) -> None:
+        if self.cancelled():
+            raise ScrapeError("The website scraping operation was cancelled.", "cancelled")
+
+    def wait(self, seconds: float) -> None:
+        """Wait in short slices so cancellation is responsive during crawl delays/retries."""
+        deadline = time.monotonic() + max(0.0, seconds)
+        while True:
+            self._check_cancelled()
+            remaining = deadline - time.monotonic()
+            if remaining <= 0:
+                return
+            time.sleep(min(0.1, remaining))
+
+    @staticmethod
+    def _retry_after(response: requests.Response, fallback: float) -> float:
+        value = response.headers.get("Retry-After", "").strip()
+        if value:
+            try:
+                return min(30.0, max(0.0, float(value)))
+            except ValueError:
+                try:
+                    retry_at = email.utils.parsedate_to_datetime(value)
+                    if retry_at.tzinfo is None:
+                        retry_at = retry_at.replace(tzinfo=timezone.utc)
+                    return min(30.0, max(0.0, (retry_at - datetime.now(timezone.utc)).total_seconds()))
+                except (TypeError, ValueError, OverflowError):
+                    pass
+        return fallback
+
+    def _get_with_retries(self, url: str, *, timeout: float | None = None, stream: bool = False):
+        """Retry only transient transport/server failures; never retry policy or content errors."""
+        last_error = None
+        for attempt in range(MAX_FETCH_ATTEMPTS):
+            self._check_cancelled()
+            try:
+                response = safe_get(
+                    self.session, url,
+                    timeout=(min(10.0, self.timeout), min(5.0, self.timeout)) if timeout is None else timeout,
+                    stream=stream)
+            except requests.exceptions.SSLError:
+                raise
+            except requests.exceptions.RequestException as error:
+                last_error = error
+                if attempt + 1 >= MAX_FETCH_ATTEMPTS:
+                    raise
+                self.wait(min(4.0, 0.5 * (2 ** attempt)))
+                continue
+            if response.status_code not in RETRYABLE_HTTP_STATUSES or attempt + 1 >= MAX_FETCH_ATTEMPTS:
+                return response
+            delay = self._retry_after(response, min(4.0, 0.5 * (2 ** attempt)))
+            response.close()
+            self.wait(delay)
+        if last_error:
+            raise last_error
+        raise ScrapeError("The request could not be completed.", "network")
+
     def allowed(self, url: str) -> bool:
+        self._check_cancelled()
         if not self.respect_robots:
             return True
         parts = urlsplit(url)
@@ -846,7 +909,7 @@ class Fetcher:
         if origin not in self._robots:
             parser = robotparser.RobotFileParser()
             try:
-                response = safe_get(self.session, origin + "/robots.txt", timeout=8)
+                response = self._get_with_retries(origin + "/robots.txt", timeout=8)
                 if response.status_code == 200 and "html" not in response.headers.get("Content-Type", "").lower():
                     parser.parse(response.text.splitlines())
                     self._robots[origin] = parser
@@ -865,6 +928,7 @@ class Fetcher:
 
     def get(self, url: str) -> tuple[str, int, str, str]:
         """Return (final_url, status, content_type, text)."""
+        self._check_cancelled()
         _validate_public_url(url)
         if not self.allowed(url):
             raise RobotsDisallowed(url)
@@ -877,7 +941,7 @@ class Fetcher:
                 "JavaScript rendering is temporarily disabled in safe-network mode because the browser cannot yet enforce destination checks for every subresource. Use normal HTML mode for now.",
                 "browser_network_isolation")
         try:
-            response = safe_get(self.session, url, timeout=self.timeout, stream=True)
+            response = self._get_with_retries(url, stream=True)
         except requests.exceptions.SSLError as error:
             raise ScrapeError(f"The site's security certificate could not be verified: {error}", "ssl") from error
         except requests.exceptions.RequestException as error:
@@ -890,6 +954,7 @@ class Fetcher:
                     "size_limit")
             body = bytearray()
             for chunk in response.iter_content(65536):
+                self._check_cancelled()
                 if not chunk:
                     continue
                 if len(body) + len(chunk) > MAX_PAGE_BYTES:
@@ -903,6 +968,8 @@ class Fetcher:
                         "crawl_budget")
                 body.extend(chunk)
                 self.bytes_read += len(chunk)
+        except requests.RequestException as error:
+            raise ScrapeError(f"The response was interrupted while downloading: {error}", "network") from error
         finally:
             response.close()
         content_type = response.headers.get("Content-Type", "").split(";")[0].strip().casefold()
@@ -1031,7 +1098,9 @@ def scrape(
         raise ScrapeError("Enter a full web address that starts with http:// or https://", "invalid")
     _validate_public_url(url.strip())
     max_pages = max(1, min(int(max_pages), MAX_SITE_PAGES))
-    fetcher = fetcher or Fetcher(headers, respect_robots, render=render_js)
+    fetcher = fetcher or Fetcher(headers, respect_robots, render=render_js, cancelled=cancelled)
+    if cancelled is not None:
+        fetcher.cancelled = cancelled
     site = SiteData(url, fetched_at=datetime.now(timezone.utc).isoformat(timespec="seconds"))
     queue: deque[str] = deque([url])
     seen: set[str] = set()
@@ -1058,6 +1127,9 @@ def scrape(
             site.notes.append(f"Skipped (robots.txt): {current}")
             continue
         except ScrapeError as error:
+            if error.reason == "cancelled":
+                site.notes.append("Scraping was cancelled. Results already collected were kept; no incomplete page was added.")
+                break
             if not site.pages:
                 raise
             site.notes.append(f"Could not read {current}: {error}")
@@ -1073,7 +1145,13 @@ def scrape(
                         and not _SKIP_LINK_EXT.search(urlsplit(target).path) and target not in queue):
                     queue.append(target)
         if queue and len(site.pages) < max_pages:
-            time.sleep(delay)
+            try:
+                fetcher.wait(delay)
+            except ScrapeError as error:
+                if error.reason != "cancelled":
+                    raise
+                site.notes.append("Scraping was cancelled between pages. Results already collected were kept.")
+                break
     if follow == "next" and queue and len(site.pages) >= max_pages:
         site.notes.append(f"Stopped after {max_pages} pages; there are more.")
     if follow == "site" and len(site.pages) >= max_pages and queue:
