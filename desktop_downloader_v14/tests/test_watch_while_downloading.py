@@ -235,5 +235,79 @@ class AppWatchTests(unittest.TestCase):
         self.app._resume_save_now()      # must return quietly for a file that is still downloading
 
 
+class VideoPlusAudioTests(unittest.TestCase):
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(self.tmp.cleanup)
+        self.folder = Path(self.tmp.name)
+        self.part = self.folder / "clip.f137.mp4.part"
+        self.part.write_bytes(FTYP + MOOV + MDAT)
+
+    def test_audio_is_fetched_before_video_in_order_mode(self):
+        flip = download_engine._audio_first
+        self.assertEqual(flip("bestvideo+bestaudio/best"), "bestaudio+bestvideo/best")
+        self.assertEqual(
+            flip("bestvideo[ext=mp4][height<=1080]+bestaudio[ext=m4a]/best[ext=mp4]"),
+            "bestaudio[ext=m4a]+bestvideo[ext=mp4][height<=1080]/best[ext=mp4]",
+        )
+        self.assertEqual(
+            flip("(bestvideo[height<=720]/bestvideo[width<=720])+bestaudio/(best[height<=720]/best)"),
+            "bestaudio+(bestvideo[height<=720]/bestvideo[width<=720])/(best[height<=720]/best)",
+        )
+        self.assertEqual(flip("best[height<=720]"), "best[height<=720]")   # single file: untouched
+
+    def test_finds_the_finished_audio_next_to_a_video_only_part(self):
+        self.assertIsNone(growing_media.companion_audio(self.part))
+        (self.folder / "clip.f140.m4a.part").write_bytes(b"x" * 10)     # still downloading: not usable
+        self.assertIsNone(growing_media.companion_audio(self.part))
+        audio = self.folder / "clip.f140.m4a"
+        audio.write_bytes(b"x" * 100)
+        (self.folder / "other.f140.m4a").write_bytes(b"x" * 500)        # a different video's audio
+        self.assertEqual(growing_media.companion_audio(self.part), audio)
+        plain = self.folder / "plain.mp4.part"
+        self.assertIsNone(growing_media.companion_audio(plain))
+
+    def test_audio_is_attached_to_the_player(self):
+        (self.folder / "clip.f140.m4a").write_bytes(b"x" * 100)
+        import app_media
+        options = app_media.MediaMixin._watch_media_options(self.part)
+        self.assertIn(":network-caching=1500", options)
+        self.assertTrue(any(o.startswith(":input-slave=file://") for o in options))
+        self.assertEqual(app_media.MediaMixin._watch_media_options(self.folder / "done.mp4"), [])
+
+    def test_handoff_waits_for_the_merge_then_switches(self):
+        active = [True]
+        state = lambda ended=False: growing_media.handoff_state(self.part, lambda: active[0], ended)
+        self.assertEqual(state(), ("none", None))                      # still downloading
+        self.part.rename(self.folder / "clip.f137.mp4")                # download done, merging
+        self.assertEqual(state(), ("none", None))
+        self.assertEqual(state(True), ("wait", None))                  # player hit the end: wait
+        (self.folder / "clip.f137.mp4").unlink()                       # yt-dlp removes the pieces
+        self.assertEqual(state(), ("wait", None))
+        merged = self.folder / "clip.mp4"
+        merged.write_bytes(MDAT)
+        self.assertEqual(state(), ("go", merged))
+        active[0] = False
+        self.assertEqual(state(), ("go", merged))
+        self.assertEqual(growing_media.handoff_state(self.folder / "x.mp4.part", lambda: True), ("none", None))
+
+    def test_player_switches_to_the_merged_file_at_the_same_position(self):
+        import app_media
+        merged = self.folder / "clip.mp4"
+        merged.write_bytes(MDAT)
+        self.part.unlink()
+        app = mock.MagicMock()
+        app._seek_after_handoff = lambda *a: None
+        app._finish_handoff = mock.Mock()
+        player, instance = mock.MagicMock(), mock.MagicMock()
+        player.get_time.return_value = 12345
+        server = mock.Mock(part=self.part, active=lambda: True)
+        used = app_media.MediaMixin._handoff_watch(app, player, instance, server, False)
+        self.assertTrue(used)
+        instance.media_new.assert_called_with(str(merged))
+        player.play.assert_called()
+        app._finish_handoff.assert_called_with(merged, server)
+
+
 if __name__ == "__main__":
     unittest.main()

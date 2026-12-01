@@ -1030,8 +1030,8 @@ class MediaMixin:
             player = instance.media_player_new()
             self._preview_vlc_player = player
             media = instance.media_new(self._preview_media_target(path))
-            if path.name.casefold().endswith(".part"):
-                media.add_option(":network-caching=1500")
+            for option in self._watch_media_options(path):
+                media.add_option(option)
             player.set_media(media)
             surface = self.preview_video_surface
             surface.update()
@@ -1141,6 +1141,65 @@ class MediaMixin:
         self._watch_server = GrowingServer(path, active=path.is_file)
         return self._watch_server.url
 
+    @staticmethod
+    def _watch_media_options(path: Path) -> list[str]:
+        """Player options for a growing file; attaches the finished audio of a split video."""
+        if not path.name.casefold().endswith(".part"):
+            return []
+        from growing_media import companion_audio
+
+        options = [":network-caching=1500"]
+        audio = companion_audio(path)
+        if audio is not None:
+            options.append(":input-slave=" + audio.as_uri())
+        return options
+
+    def _handoff_watch(self, player, instance, server, ended: bool) -> bool:
+        """Video+audio downloads end by merging into a new file.  Carry on there.
+
+        Returns True when this poll tick was used up (waiting for, or switching to,
+        the merged file) so the caller must not treat the stream as finished.
+        """
+        if server is None or player is None or instance is None:
+            return False
+        from growing_media import handoff_state
+
+        verdict, merged = handoff_state(server.part, server.active, ended)
+        if verdict == "none":
+            return False
+        if verdict == "wait":
+            return True
+        try:
+            resume_ms = max(0, player.get_time())
+            player.set_media(instance.media_new(str(merged)))
+            player.play()
+        except Exception:
+            return False
+        self._finish_handoff(merged, server)
+        self._seek_after_handoff(player, resume_ms, 12)
+        return True
+
+    def _seek_after_handoff(self, player, resume_ms: int, tries: int) -> None:
+        def attempt(left: int) -> None:
+            try:
+                if player.is_seekable() and player.get_length() > 0:
+                    player.set_time(resume_ms)
+                    return
+            except Exception:
+                pass
+            if left > 0:
+                self.root.after(400, lambda: attempt(left - 1))
+
+        self.root.after(600, lambda: attempt(tries))
+
+    def _finish_handoff(self, merged: Path, server) -> None:
+        if server is getattr(self, "_watch_server", None):
+            self._stop_watch_server()
+            self._preview_media_path = merged
+            self._local_media_path = merged
+        elif server is getattr(self, "_in_app_watch_server", None):
+            self._stop_in_app_watch_server()
+
     def _stop_watch_server(self) -> None:
         server = getattr(self, "_watch_server", None)
         self._watch_server = None
@@ -1164,6 +1223,12 @@ class MediaMixin:
         try:
             vlc = getattr(self, "_preview_vlc", None)
             state = player.get_state()
+            ended = vlc is not None and state in {
+                getattr(vlc.State, "Ended", None), getattr(vlc.State, "Error", None)}
+            if self._handoff_watch(player, getattr(self, "_preview_vlc_instance", None),
+                                   getattr(self, "_watch_server", None), ended):
+                self._schedule_video_preview_poll()
+                return
             # A completed preview must not keep polling VLC forever.
             # Reuse the normal teardown/reset path so controls and native
             # resources return to the same state as an explicit Stop.
@@ -2172,7 +2237,8 @@ class MediaMixin:
 
         self._in_app_watch_server = GrowingServer(path, active=path.is_file)
         media = instance.media_new(self._in_app_watch_server.url)
-        media.add_option(":network-caching=1500")
+        for option in self._watch_media_options(path):
+            media.add_option(option)
         return media
 
     def _stop_in_app_watch_server(self) -> None:
@@ -2666,6 +2732,11 @@ class MediaMixin:
             self._in_app_playback_after = self.root.after(
                 500, self._poll_in_app_playback
             )
+            return
+        ended = state in {getattr(vlc.State, "Ended", None), getattr(vlc.State, "Error", None)}
+        if self._handoff_watch(player, getattr(self, "_in_app_vlc_instance", None),
+                               getattr(self, "_in_app_watch_server", None), ended):
+            self._in_app_playback_after = self.root.after(300, self._poll_in_app_playback)
             return
         ab_loop = getattr(self, "_in_app_ab_loop", None)
         if ab_loop and ab_loop.get("A") is not None and ab_loop.get("B") is not None:
