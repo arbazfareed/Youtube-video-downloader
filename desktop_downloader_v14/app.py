@@ -63,12 +63,13 @@ from app_events import EventsMixin
 from app_media import MediaMixin
 from app_preferences import PreferencesMixin
 from app_queue import QueueMixin
+from app_fit import FitPlannerMixin
 from app_site import SiteDataMixin
 from app_theme import ThemeMixin
 from app_ui import UiMixin
 from download_scheduler import DEFAULT_PARALLEL_DOWNLOADS, DownloadScheduler
 
-class DownloaderApp(UiMixin, ThemeMixin, PreferencesMixin, QueueMixin, DownloadsMixin, MediaMixin, EventsMixin, SiteDataMixin):
+class DownloaderApp(UiMixin, ThemeMixin, PreferencesMixin, QueueMixin, DownloadsMixin, MediaMixin, EventsMixin, SiteDataMixin, FitPlannerMixin):
     def __init__(self, root: tk.Tk) -> None:
         self.root = root
         self.root.title("Smart Downloader 14")

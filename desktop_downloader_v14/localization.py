@@ -829,6 +829,17 @@ TRANSLATIONS.update({
 })
 
 
+TRANSLATIONS.update({
+    'Will it fit?': {'es': '¿Cabe?', 'ur': 'کیا جگہ ہوگی؟', 'ar': 'هل ستتسع؟', 'hi': 'क्या जगह होगी?', 'bn': 'জায়গা হবে কি?'},
+    'Use this quality': {'es': 'Usar esta calidad', 'ur': 'یہ کوالٹی استعمال کریں', 'ar': 'استخدم هذه الجودة', 'hi': 'यह क्वालिटी इस्तेमाल करें', 'bn': 'এই মান ব্যবহার করুন'},
+    'Free space': {'es': 'Espacio libre', 'ur': 'خالی جگہ', 'ar': 'المساحة الفارغة', 'hi': 'खाली जगह', 'bn': 'খালি জায়গা'},
+    'Your recent speed': {'es': 'Tu velocidad reciente', 'ur': 'آپ کی حالیہ رفتار', 'ar': 'سرعتك الأخيرة', 'hi': 'आपकी हाल की रफ़्तार', 'bn': 'আপনার সাম্প্রতিক গতি'},
+    'Free afterwards': {'es': 'Libre después', 'ur': 'بعد میں خالی', 'ar': 'المتبقي بعد التنزيل', 'hi': 'बाद में खाली', 'bn': 'পরে খালি'},
+    'Fits?': {'es': '¿Cabe?', 'ur': 'جگہ ہے؟', 'ar': 'يتسع؟', 'hi': 'जगह है?', 'bn': 'জায়গা হবে?'},
+    'Checking sizes…': {'es': 'Comprobando tamaños…', 'ur': 'سائز چیک ہو رہے ہیں…', 'ar': 'جارٍ فحص الأحجام…', 'hi': 'साइज़ जाँचे जा रहे हैं…', 'bn': 'আকার যাচাই হচ্ছে…'},
+})
+
+
 def translate(text: str, language: str = "en") -> str:
     language_code = LANGUAGES.get(language, language)
     return TRANSLATIONS.get(text, {}).get(language_code, text)

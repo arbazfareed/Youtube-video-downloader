@@ -373,6 +373,9 @@ class UiMixin:
             add_buttons, text=self._t("Inspect link"), command=self.inspect_link,
         ).pack(side="left", padx=(0, 6))
         ttk.Button(
+            add_buttons, text=self._t("Will it fit?"), command=self.will_it_fit,
+        ).pack(side="left", padx=(0, 6))
+        ttk.Button(
             add_buttons, text=self._t("Add download"), command=self.add_download,
             style="Accent.TButton",
         ).pack(side="left")
