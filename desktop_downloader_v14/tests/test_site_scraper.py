@@ -161,6 +161,9 @@ class ParsePageTests(unittest.TestCase):
 class NetworkTests(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
+        from unittest import mock
+        cls._url_validation_patch = mock.patch.object(site_scraper, "_validate_public_url", side_effect=lambda url: url)
+        cls._url_validation_patch.start()
         cls.server = http.server.ThreadingHTTPServer(("127.0.0.1", 0), Handler)
         threading.Thread(target=cls.server.serve_forever, daemon=True).start()
         cls.base = f"http://127.0.0.1:{cls.server.server_address[1]}"
@@ -169,6 +172,7 @@ class NetworkTests(unittest.TestCase):
     def tearDownClass(cls):
         cls.server.shutdown()
         cls.server.server_close()
+        cls._url_validation_patch.stop()
 
     def test_single_page(self):
         site = site_scraper.scrape(self.base + "/shop")
@@ -393,6 +397,9 @@ class AppFlowTests(unittest.TestCase):
 
     @classmethod
     def setUpClass(cls):
+        from unittest import mock
+        cls._url_validation_patch = mock.patch.object(site_scraper, "_validate_public_url", side_effect=lambda url: url)
+        cls._url_validation_patch.start()
         cls.server = http.server.ThreadingHTTPServer(("127.0.0.1", 0), Handler)
         threading.Thread(target=cls.server.serve_forever, daemon=True).start()
         cls.base = f"http://127.0.0.1:{cls.server.server_address[1]}"
@@ -401,6 +408,7 @@ class AppFlowTests(unittest.TestCase):
     def tearDownClass(cls):
         cls.server.shutdown()
         cls.server.server_close()
+        cls._url_validation_patch.stop()
 
     def setUp(self):
         import os
@@ -636,6 +644,59 @@ class FetchBudgetTests(unittest.TestCase):
         self.assertEqual(caught.exception.reason, "crawl_budget")
         self.assertEqual(fetcher.bytes_read, 4)
         second.close.assert_called_once()
+
+
+
+class URLSafetyTests(unittest.TestCase):
+    def _public_dns(self, host, port, type=None):
+        return [(None, None, None, None, ("93.184.216.34", port))]
+
+    def _private_dns(self, host, port, type=None):
+        return [(None, None, None, None, ("10.0.0.8", port))]
+
+    def test_rejects_localhost_private_ip_and_url_credentials(self):
+        for url in ("http://127.0.0.1/", "http://[::1]/", "http://localhost/",
+                    "http://user:pass@example.com/"):
+            with self.subTest(url=url), self.assertRaises(ScrapeError) as caught:
+                site_scraper._validate_public_url(url)
+            self.assertEqual(caught.exception.reason, "unsafe_url")
+
+    def test_rejects_hostname_resolving_to_private_address(self):
+        from unittest import mock
+        with mock.patch.object(site_scraper.socket, "getaddrinfo", side_effect=self._private_dns):
+            with self.assertRaises(ScrapeError) as caught:
+                site_scraper._validate_public_url("https://private.example/")
+        self.assertEqual(caught.exception.reason, "unsafe_url")
+
+    def test_rejects_mixed_public_and_private_dns_answers(self):
+        from unittest import mock
+        def mixed(host, port, type=None):
+            return self._public_dns(host, port, type) + self._private_dns(host, port, type)
+        with mock.patch.object(site_scraper.socket, "getaddrinfo", side_effect=mixed):
+            with self.assertRaises(ScrapeError):
+                site_scraper._validate_public_url("https://mixed.example/")
+
+    def test_accepts_public_dns_answer(self):
+        from unittest import mock
+        with mock.patch.object(site_scraper.socket, "getaddrinfo", side_effect=self._public_dns):
+            self.assertEqual(site_scraper._validate_public_url("https://public.example/"),
+                             "https://public.example/")
+
+    def test_redirect_destination_is_validated_before_following(self):
+        from unittest import mock
+        import requests
+        session = requests.Session()
+        redirect = mock.Mock()
+        redirect.status_code = 302
+        redirect.headers = {"Location": "http://127.0.0.1/admin"}
+        with mock.patch.object(site_scraper, "_validate_public_url", side_effect=lambda url: (
+                (_ for _ in ()).throw(ScrapeError("blocked", "unsafe_url")) if "127.0.0.1" in url else url)), \\
+             mock.patch.object(session, "get", return_value=redirect) as get:
+            with self.assertRaises(ScrapeError) as caught:
+                site_scraper.safe_get(session, "https://public.example/")
+        self.assertEqual(caught.exception.reason, "unsafe_url")
+        get.assert_called_once()
+        redirect.close.assert_called_once()
 
 
 if __name__ == "__main__":
