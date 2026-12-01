@@ -820,6 +820,15 @@ TRANSLATIONS.update({
 })
 
 
+TRANSLATIONS.update({
+    'What was found': {'es': 'Lo que se encontró', 'ur': 'جو کچھ ملا', 'ar': 'ما تم العثور عليه', 'hi': 'जो मिला', 'bn': 'যা পাওয়া গেছে'},
+    'Save selected': {'es': 'Guardar selección', 'ur': 'منتخب محفوظ کریں', 'ar': 'حفظ المحدد', 'hi': 'चुने हुए सहेजें', 'bn': 'নির্বাচিত সংরক্ষণ করুন'},
+    'Rows': {'es': 'Filas', 'ur': 'قطاریں', 'ar': 'الصفوف', 'hi': 'पंक्तियाँ', 'bn': 'সারি'},
+    'Columns': {'es': 'Columnas', 'ur': 'کالم', 'ar': 'الأعمدة', 'hi': 'कॉलम', 'bn': 'কলাম'},
+    'Table': {'es': 'Tabla', 'ur': 'جدول', 'ar': 'جدول', 'hi': 'तालिका', 'bn': 'টেবিল'},
+})
+
+
 def translate(text: str, language: str = "en") -> str:
     language_code = LANGUAGES.get(language, language)
     return TRANSLATIONS.get(text, {}).get(language_code, text)
