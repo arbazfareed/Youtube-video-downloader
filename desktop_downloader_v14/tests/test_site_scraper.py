@@ -611,7 +611,8 @@ class FetchBudgetTests(unittest.TestCase):
         from unittest import mock
         fetcher = site_scraper.Fetcher(respect_robots=False)
         response = self._response([b"1234", b"5678"])
-        with mock.patch.object(fetcher.session, "get", return_value=response), \
+        with mock.patch.object(site_scraper, "_validate_public_url", side_effect=lambda url: url), \
+             mock.patch.object(fetcher.session, "get", return_value=response), \
              mock.patch.object(site_scraper, "MAX_PAGE_BYTES", 6):
             with self.assertRaises(ScrapeError) as caught:
                 fetcher.get("https://example.test/")
@@ -622,7 +623,8 @@ class FetchBudgetTests(unittest.TestCase):
         from unittest import mock
         fetcher = site_scraper.Fetcher(respect_robots=False)
         response = self._response([], {"Content-Type": "text/html", "Content-Length": "99"})
-        with mock.patch.object(fetcher.session, "get", return_value=response), \
+        with mock.patch.object(site_scraper, "_validate_public_url", side_effect=lambda url: url), \
+             mock.patch.object(fetcher.session, "get", return_value=response), \
              mock.patch.object(site_scraper, "MAX_PAGE_BYTES", 10):
             with self.assertRaises(ScrapeError) as caught:
                 fetcher.get("https://example.test/")
@@ -635,7 +637,8 @@ class FetchBudgetTests(unittest.TestCase):
         fetcher = site_scraper.Fetcher(respect_robots=False)
         first = self._response([b"1234"])
         second = self._response([b"5678"])
-        with mock.patch.object(fetcher.session, "get", side_effect=[first, second]), \
+        with mock.patch.object(site_scraper, "_validate_public_url", side_effect=lambda url: url), \
+             mock.patch.object(fetcher.session, "get", side_effect=[first, second]), \
              mock.patch.object(site_scraper, "MAX_PAGE_BYTES", 10), \
              mock.patch.object(site_scraper, "MAX_CRAWL_BYTES", 6):
             fetcher.get("https://example.test/one")
