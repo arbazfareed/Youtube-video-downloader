@@ -117,3 +117,7 @@ Tick **Also save the images** and/or **Also save linked documents** in the Websi
 ### Preview before saving
 
 After the page is read, a **What was found** window lists every table with its rows and columns. Click a table to see its first rows, untick the ones you don't want, then **Save selected**. Cancel saves nothing. Repeating jobs skip the preview.
+
+## Will it fit?
+
+Paste a link and click **Will it fit?** before downloading. The app asks the site what it offers (nothing is downloaded) and shows, for every quality, the size, the time it would take at your recent download speed, and how much disk space would be left. It recommends the best quality that still fits (it keeps about 0.5 GB free), and **Use this quality** fills in the Resolution box for you. Sizes marked ≈ are estimates; for playlists the first video is measured and multiplied by the number of videos. The speed is learned from your recent downloads, so it shows "unknown" until you have downloaded something.
