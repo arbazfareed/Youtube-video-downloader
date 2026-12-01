@@ -1231,11 +1231,14 @@ def scrape(
     if follow == "site" and len(site.pages) >= max_pages and queue:
         site.notes.append(f"Stopped after {max_pages} pages; the site has more.")
     site.datasets = merge_datasets(site.pages)
-    if checkpoint_path and not queue:
-        try:
-            os.unlink(checkpoint_path)
-        except FileNotFoundError:
-            pass
+    if checkpoint_path:
+        if queue:
+            _write_checkpoint(checkpoint_path, site, queue, seen, checkpoint_config)
+        else:
+            try:
+                os.unlink(checkpoint_path)
+            except FileNotFoundError:
+                pass
     if len(site.pages) > 1:
         site.datasets.insert(0, pages_overview(site.pages))
     for page in site.pages[:1]:
