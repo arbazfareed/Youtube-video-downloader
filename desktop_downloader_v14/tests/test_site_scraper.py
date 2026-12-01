@@ -287,6 +287,16 @@ class NetworkTests(unittest.TestCase):
             self.assertNotEqual(folder, second_folder)
 
 
+class TranslationTests(unittest.TestCase):
+    def test_website_data_screens_are_translated_in_every_language(self):
+        from localization import LANGUAGES, translate
+        for text in ("Website data", "Get data", "How much to read", "Repeat", "Run now", "Scheduled…",
+                     "Stop repeating", "Website data saved", "Open the folder now?", "Also save the images"):
+            for language in LANGUAGES:
+                if language != "English":
+                    self.assertNotEqual(translate(text, language), text, (text, language))
+
+
 class ExportSafetyTests(unittest.TestCase):
     def test_formula_like_text_is_defused_but_numbers_are_kept(self):
         self.assertEqual(site_export.safe_cell("=HYPERLINK(\"http://evil\")"), "'=HYPERLINK(\"http://evil\")")
