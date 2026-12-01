@@ -187,6 +187,79 @@ class NetworkTests(unittest.TestCase):
         self.assertEqual(items.headers[-1], "Source page")
         self.assertEqual(site.datasets[0].kind, "pages")
 
+    def test_interrupted_crawl_resumes_without_refetching_completed_pages(self):
+        from unittest import mock
+        with tempfile.TemporaryDirectory() as tmp:
+            checkpoint = str(Path(tmp) / "crawl.json")
+            fetched = []
+            original_get = site_scraper.Fetcher.get
+
+            def record_get(fetcher, url):
+                fetched.append(url)
+                return original_get(fetcher, url)
+
+            with mock.patch.object(site_scraper.Fetcher, "get", record_get), \
+                 mock.patch.object(site_scraper.Fetcher, "wait",
+                                   side_effect=ScrapeError("cancelled", "cancelled")):
+                partial = site_scraper.scrape(
+                    self.base + "/shop", follow="next", max_pages=5, delay=0,
+                    checkpoint_path=checkpoint)
+            self.assertEqual(len(partial.pages), 1)
+            self.assertTrue(Path(checkpoint).is_file())
+            self.assertEqual(fetched, [self.base + "/shop"])
+
+            fetched.clear()
+            with mock.patch.object(site_scraper.Fetcher, "get", record_get):
+                resumed = site_scraper.scrape(
+                    self.base + "/shop", follow="next", max_pages=5, delay=0,
+                    checkpoint_path=checkpoint)
+            self.assertEqual(len(resumed.pages), 2)
+            self.assertEqual(fetched, [self.base + "/page2"])
+            self.assertFalse(Path(checkpoint).exists())
+
+    def test_refused_or_failed_first_page_leaves_no_checkpoint_and_can_be_retried(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            checkpoint = Path(tmp) / "ck" / "crawl.json"
+            with self.assertRaises(RobotsDisallowed):
+                site_scraper.scrape(self.base + "/private/secret", checkpoint_path=str(checkpoint))
+            self.assertFalse(checkpoint.exists())
+            self.assertFalse(checkpoint.parent.exists())          # nothing created in the user's folder
+            site = site_scraper.scrape(self.base + "/private/secret", respect_robots=False,
+                                       checkpoint_path=str(checkpoint))
+            self.assertIn("secret", site.pages[0].text)
+
+    def test_page_interrupted_mid_fetch_is_fetched_again_on_resume(self):
+        from unittest import mock
+        with tempfile.TemporaryDirectory() as tmp:
+            checkpoint = str(Path(tmp) / "crawl.json")
+            original_get = site_scraper.Fetcher.get
+            calls = []
+
+            def get(fetcher, url):
+                calls.append(url)
+                if url.endswith("/page2"):
+                    raise ScrapeError("cancelled", "cancelled")
+                return original_get(fetcher, url)
+
+            with mock.patch.object(site_scraper.Fetcher, "get", get):
+                part = site_scraper.scrape(self.base + "/shop", follow="next", max_pages=5, delay=0,
+                                           checkpoint_path=checkpoint)
+            self.assertEqual(len(part.pages), 1)
+            calls.clear()
+            with mock.patch.object(site_scraper.Fetcher, "get", lambda f, u: calls.append(u) or original_get(f, u)):
+                done = site_scraper.scrape(self.base + "/shop", follow="next", max_pages=5, delay=0,
+                                           checkpoint_path=checkpoint)
+            self.assertEqual(calls, [self.base + "/page2"])        # the interrupted page was not skipped
+            self.assertEqual(len(done.pages), 2)
+
+    def test_invalid_checkpoint_is_ignored_safely(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            checkpoint = Path(tmp) / "bad.json"
+            checkpoint.write_text("{not valid json", encoding="utf-8")
+            site = site_scraper.scrape(
+                self.base + "/shop", checkpoint_path=str(checkpoint))
+            self.assertEqual(len(site.pages), 1)
+
     def test_crawls_same_site_and_respects_the_page_limit(self):
         site = site_scraper.scrape(self.base + "/shop", follow="site", max_pages=3, delay=0)
         self.assertLessEqual(len(site.pages), 3)
@@ -421,6 +494,12 @@ class AppFlowTests(unittest.TestCase):
         self.root.withdraw()
         self.addCleanup(self._close)
         self.app = appmod.DownloaderApp(self.root)
+        from unittest import mock
+        self.popups = []
+        for name, answer in (("showerror", "ok"), ("showinfo", "ok"), ("showwarning", "ok"), ("askyesno", False)):
+            patcher = mock.patch(f"tkinter.messagebox.{name}", side_effect=lambda *a, _n=name, _r=answer, **k: self.popups.append((_n, a)) or _r)
+            patcher.start()
+            self.addCleanup(patcher.stop)
         self.out = Path(tempfile.mkdtemp())
         self.app.destination.set(str(self.out))
 

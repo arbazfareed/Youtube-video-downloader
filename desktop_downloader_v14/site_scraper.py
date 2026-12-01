@@ -33,7 +33,7 @@ import sys
 import tempfile
 import time
 from collections import Counter, deque
-from dataclasses import dataclass, field
+from dataclasses import asdict, dataclass, field
 from datetime import datetime, timezone
 from typing import Callable
 from urllib import robotparser
@@ -1079,6 +1079,85 @@ def pages_overview(pages: list[PageData]) -> Dataset:
           str(len(p.text.split())), str(len(p.datasets)), " ".join(p.notes)] for p in pages])
 
 
+def _checkpoint_payload(site: SiteData, queue: deque[str], seen: set[str], config: dict) -> dict:
+    return {
+        "version": 1, "config": config, "start_url": site.start_url,
+        "fetched_at": site.fetched_at, "notes": site.notes,
+        "pages": [asdict(page) for page in site.pages],
+        "queue": list(queue), "seen": sorted(seen),
+    }
+
+
+def _write_checkpoint(path: str, site: SiteData, queue: deque[str], seen: set[str], config: dict) -> None:
+    """Atomically persist completed pages and the remaining frontier."""
+    directory = os.path.dirname(os.path.abspath(path))
+    os.makedirs(directory, exist_ok=True)
+    payload = _checkpoint_payload(site, queue, seen, config)
+    fd, temporary = tempfile.mkstemp(prefix=".scrape-checkpoint-", suffix=".tmp", dir=directory)
+    try:
+        with os.fdopen(fd, "w", encoding="utf-8") as handle:
+            json.dump(payload, handle, ensure_ascii=False, separators=(",", ":"))
+            handle.flush()
+            os.fsync(handle.fileno())
+        os.replace(temporary, path)
+    finally:
+        try:
+            if os.path.exists(temporary):
+                os.unlink(temporary)
+        except OSError:
+            pass
+
+
+def _remove_checkpoint(path: str) -> None:
+    """Delete a finished checkpoint and its folder if that leaves it empty."""
+    try:
+        os.unlink(path)
+    except OSError:
+        pass
+    try:
+        os.rmdir(os.path.dirname(os.path.abspath(path)))      # only succeeds when empty
+    except OSError:
+        pass
+
+
+def _save_checkpoint(path: str | None, site: SiteData, queue: deque[str], seen: set[str], config: dict) -> None:
+    """Only a crawl that already has pages is worth resuming; otherwise leave nothing behind."""
+    if not path:
+        return
+    if site.pages:
+        _write_checkpoint(path, site, queue, seen, config)
+    else:
+        _remove_checkpoint(path)
+
+
+def _load_checkpoint(path: str, url: str, config: dict) -> tuple[SiteData, deque[str], set[str]] | None:
+    try:
+        if os.path.getsize(path) > MAX_CRAWL_BYTES * 2:
+            return None
+        with open(path, "r", encoding="utf-8") as handle:
+            payload = json.load(handle)
+        if (payload.get("version") != 1 or payload.get("start_url") != url
+                or payload.get("config") != config):
+            return None
+        pages = []
+        for raw_page in payload.get("pages", []):
+            page = dict(raw_page)
+            page["headings"] = [tuple(item) for item in page.get("headings", [])]
+            page["datasets"] = [Dataset(**item) for item in page.get("datasets", [])]
+            pages.append(PageData(**page))
+        queue_items = payload.get("queue", [])
+        seen_items = payload.get("seen", [])
+        if (not isinstance(queue_items, list) or not all(isinstance(item, str) for item in queue_items)
+                or not isinstance(seen_items, list) or not all(isinstance(item, str) for item in seen_items)
+                or len(pages) > MAX_SITE_PAGES):
+            return None
+        site = SiteData(url, pages=pages, notes=list(payload.get("notes", [])),
+                        fetched_at=str(payload.get("fetched_at") or ""))
+        return site, deque(queue_items), set(seen_items)
+    except (OSError, ValueError, TypeError, KeyError, AttributeError):
+        return None
+
+
 def scrape(
     url: str,
     *,
@@ -1091,6 +1170,7 @@ def scrape(
     cancelled: Callable[[], bool] | None = None,
     fetcher: Fetcher | None = None,
     render_js: bool = False,
+    checkpoint_path: str | None = None,
 ) -> SiteData:
     """Read ``url`` (and, if asked, more pages of the same site) into a SiteData."""
     parts = urlsplit(url.strip())
@@ -1101,9 +1181,14 @@ def scrape(
     fetcher = fetcher or Fetcher(headers, respect_robots, render=render_js, cancelled=cancelled)
     if cancelled is not None:
         fetcher.cancelled = cancelled
-    site = SiteData(url, fetched_at=datetime.now(timezone.utc).isoformat(timespec="seconds"))
-    queue: deque[str] = deque([url])
-    seen: set[str] = set()
+    checkpoint_config = {"follow": follow, "max_pages": max_pages, "render_js": bool(render_js)}
+    restored = _load_checkpoint(checkpoint_path, url, checkpoint_config) if checkpoint_path else None
+    if restored is None:
+        site = SiteData(url, fetched_at=datetime.now(timezone.utc).isoformat(timespec="seconds"))
+        queue: deque[str] = deque([url])
+        seen: set[str] = set()
+    else:
+        site, queue, seen = restored
     started_at = time.monotonic()
     report = progress or (lambda _msg: None)
     while queue and len(site.pages) < max_pages:
@@ -1128,7 +1213,10 @@ def scrape(
             continue
         except ScrapeError as error:
             if error.reason == "cancelled":
+                queue.appendleft(current)
+                seen.discard(current)              # not read yet: a resumed crawl must fetch it
                 site.notes.append("Scraping was cancelled. Results already collected were kept; no incomplete page was added.")
+                _save_checkpoint(checkpoint_path, site, queue, seen, checkpoint_config)
                 break
             if not site.pages:
                 raise
@@ -1144,6 +1232,8 @@ def scrape(
                 if (link["type"] == "internal" and _same_site(url, target) and target not in seen
                         and not _SKIP_LINK_EXT.search(urlsplit(target).path) and target not in queue):
                     queue.append(target)
+        if checkpoint_path:
+            _write_checkpoint(checkpoint_path, site, queue, seen, checkpoint_config)
         if queue and len(site.pages) < max_pages:
             try:
                 fetcher.wait(delay)
@@ -1157,6 +1247,11 @@ def scrape(
     if follow == "site" and len(site.pages) >= max_pages and queue:
         site.notes.append(f"Stopped after {max_pages} pages; the site has more.")
     site.datasets = merge_datasets(site.pages)
+    if checkpoint_path:
+        if queue:
+            _save_checkpoint(checkpoint_path, site, queue, seen, checkpoint_config)
+        else:
+            _remove_checkpoint(checkpoint_path)
     if len(site.pages) > 1:
         site.datasets.insert(0, pages_overview(site.pages))
     for page in site.pages[:1]:
