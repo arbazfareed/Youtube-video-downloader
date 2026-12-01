@@ -9,7 +9,7 @@ from urllib.parse import unquote, urlsplit
 
 import requests
 
-from site_scraper import BROWSER_UA, SiteData, safe_get
+from site_scraper import BROWSER_UA, SiteData, ScrapeError, safe_get
 
 DOC_EXT = {".pdf", ".doc", ".docx", ".xls", ".xlsx", ".csv", ".ppt", ".pptx", ".zip", ".txt", ".epub"}
 IMAGE_TYPES = {"image/jpeg": ".jpg", "image/png": ".png", "image/gif": ".gif", "image/webp": ".webp",
@@ -82,8 +82,8 @@ def save_assets(
                     target.unlink(missing_ok=True)
                     return f"{url}: empty"
                 return target
-        except requests.RequestException as error:
-            return f"{url}: {type(error).__name__}"
+        except (requests.RequestException, ScrapeError) as error:
+            return f"{url}: {error}"
 
     done = 0
     with ThreadPoolExecutor(max_workers=4) as pool:
