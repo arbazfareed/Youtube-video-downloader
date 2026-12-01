@@ -644,6 +644,88 @@ class ScheduleTests(unittest.TestCase):
         self.assertIn("$1 → $9", text)
 
 
+class ChangeDetectionTests(unittest.TestCase):
+    def table(self, rows, columns=("title", "link", "price"), name="Items 1", kind="items"):
+        return {"name": name, "kind": kind, "columns": list(columns), "rows": rows}
+
+    def diff(self, old, new):
+        import site_schedule as sc
+        return sc.diff_tables({"tables": old}, {"tables": new})
+
+    def test_duplicate_keys_do_not_lose_rows(self):
+        row = lambda price: {"title": "Same", "link": "/a", "price": price}
+        old = [self.table([row("$1"), row("$1"), {"title": "B", "link": "/b", "price": "$2"}])]
+        new = [self.table([row("$1"), {"title": "B", "link": "/b", "price": "$2"}])]
+        changes = self.diff(old, new)
+        self.assertEqual(len(changes[0]["removed"]), 1)               # one of the two identical rows went
+        self.assertEqual(changes[0]["added"], [])
+
+    def test_blank_keys_fall_back_to_the_whole_row(self):
+        old = [self.table([{"title": "A", "link": "", "price": "$1"}, {"title": "B", "link": "", "price": "$2"},
+                           {"title": "C", "link": "", "price": "$3"}])]
+        new = [self.table([{"title": "A", "link": "", "price": "$1"}, {"title": "C", "link": "", "price": "$3"},
+                           {"title": "D", "link": "", "price": "$4"}])]
+        change = self.diff(old, new)[0]
+        self.assertEqual([r["title"] for r in change["added"]], ["D"])
+        self.assertEqual([r["title"] for r in change["removed"]], ["B"])
+        self.assertEqual(change["key"], "title")                     # blank links are skipped, titles identify rows
+
+    def test_whole_row_is_used_when_no_column_identifies_rows(self):
+        cols = ("city", "country")
+        rows = lambda *pairs: [{"city": c, "country": k} for c, k in pairs]
+        old = [self.table(rows(("Paris", "FR"), ("Paris", "US"), ("Rome", "IT")), columns=cols)]
+        new = [self.table(rows(("Paris", "FR"), ("Rome", "IT"), ("Rome", "US")), columns=cols)]
+        change = self.diff(old, new)[0]
+        self.assertEqual(change["key"], "(whole row)")
+        self.assertEqual([r["country"] for r in change["added"]], ["US"])
+        self.assertEqual([(r["city"], r["country"]) for r in change["removed"]], [("Paris", "US")])
+
+    def test_a_repeated_link_column_is_not_used_as_the_key(self):
+        rows = lambda prices: [{"title": f"T{i}", "link": "/same-page", "price": p} for i, p in enumerate(prices)]
+        change = self.diff([self.table(rows(["$1", "$2", "$3"]))], [self.table(rows(["$1", "$9", "$3"]))])[0]
+        self.assertEqual(change["key"], "title")
+        self.assertEqual(change["changed"][0]["fields"], {"price": ("$2", "$9")})
+
+    def test_removed_and_new_tables_are_reported(self):
+        gone = self.table([{"title": "A", "link": "/a", "price": "$1"}], name="Specs", kind="table")
+        fresh = self.table([{"title": "Z", "link": "/z", "price": "$1"}], name="Reviews", kind="table",
+                           columns=("title", "link", "price"))
+        fresh["columns"] = ["Reviewer", "Stars"]
+        fresh["rows"] = [{"Reviewer": "x", "Stars": "5"}]
+        changes = self.diff([gone], [fresh])
+        statuses = {c["table"]: c["status"] for c in changes}
+        self.assertEqual(statuses, {"Reviews": "table_added", "Specs": "table_removed"})
+        import site_schedule as sc
+        self.assertIn("1 table(s) gone", sc.summarize(changes))
+
+    def test_changed_columns_are_reported_and_common_columns_still_compared(self):
+        old = [self.table([{"title": "A", "link": "/a", "price": "$1"}, {"title": "B", "link": "/b", "price": "$2"}])]
+        new = [self.table([{"title": "A", "link": "/a", "stock": "5"}, {"title": "B", "link": "/b", "stock": "0"},
+                           {"title": "C", "link": "/c", "stock": "1"}], columns=("title", "link", "stock"))]
+        change = self.diff(old, new)[0]
+        self.assertEqual(change["status"], "schema_changed")
+        self.assertEqual(change["schema"], {"added_columns": ["stock"], "removed_columns": ["price"]})
+        self.assertEqual([r["title"] for r in change["added"]], ["C"])
+
+    def test_renamed_table_with_same_columns_is_still_matched(self):
+        old = [self.table([{"title": "A", "link": "/a", "price": "$1"}], name="Items 1 (grid)")]
+        new = [self.table([{"title": "A", "link": "/a", "price": "$2"}], name="Items 1 (products)")]
+        changes = self.diff(old, new)
+        self.assertEqual(len(changes), 1)
+        self.assertEqual(changes[0]["status"], "changed")
+        self.assertEqual(changes[0]["changed"][0]["fields"], {"price": ("$1", "$2")})
+
+    def test_identical_runs_have_no_changes_and_report_is_readable(self):
+        import site_schedule as sc
+        t = [self.table([{"title": "A", "link": "/a", "price": "$1"}])]
+        self.assertEqual(self.diff(t, t), [])
+        changes = self.diff(t, [self.table([{"title": "A", "link": "/a", "price": "$5"}], columns=("title", "link", "price"))])
+        with tempfile.TemporaryDirectory() as tmp:
+            text = sc.write_change_report(changes, Path(tmp) / "c.md", "old").read_text(encoding="utf-8")
+        self.assertIn("$1 → $5", text)
+        self.assertIn("rows matched by link", text)
+
+
 class ScheduledRunFlowTests(AppFlowTests):
     def test_repeat_registers_then_next_run_reports_changes(self):
         from unittest import mock
