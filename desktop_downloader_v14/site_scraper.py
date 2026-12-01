@@ -21,10 +21,12 @@ from __future__ import annotations
 import copy
 import csv
 import io
+import ipaddress
 import json
 import os
 import re
 import shutil
+import socket
 import subprocess
 import sys
 import tempfile
@@ -737,6 +739,63 @@ def find_browser() -> str | None:
     return next((c for c in candidates if os.path.isfile(c)), None)
 
 
+def _validate_public_url(url: str) -> str:
+    """Reject malformed URLs and destinations that are not globally routable.
+
+    DNS answers are checked on every request/redirect hop. The check deliberately
+    rejects a hostname if any returned address is non-public.
+    """
+    try:
+        parts = urlsplit(url)
+        if parts.scheme.casefold() not in {"http", "https"}:
+            raise ValueError("only HTTP and HTTPS are supported")
+        if not parts.hostname or parts.username is not None or parts.password is not None:
+            raise ValueError("a hostname is required and URL credentials are not allowed")
+        if parts.port is not None and not 1 <= parts.port <= 65535:
+            raise ValueError("invalid port")
+        host = parts.hostname.rstrip(".").encode("idna").decode("ascii").casefold()
+        if not host or host == "localhost" or host.endswith(".localhost"):
+            raise ValueError("localhost destinations are not allowed")
+        try:
+            addresses = [ipaddress.ip_address(host)]
+        except ValueError:
+            records = socket.getaddrinfo(host, parts.port or (443 if parts.scheme == "https" else 80),
+                                         type=socket.SOCK_STREAM)
+            addresses = [ipaddress.ip_address(record[4][0].split("%", 1)[0]) for record in records]
+        if not addresses or any(not address.is_global for address in addresses):
+            raise ValueError("the host resolves to a private, local, or reserved network address")
+        return url
+    except ScrapeError:
+        raise
+    except (ValueError, UnicodeError, OSError, socket.gaierror) as error:
+        raise ScrapeError(f"Unsafe or invalid website address: {error}", "unsafe_url") from error
+
+
+def safe_get(session: requests.Session, url: str, *, max_redirects: int = 5, **kwargs):
+    """GET a public URL, validating every redirect before making the next request."""
+    current = _validate_public_url(url)
+    original = urlsplit(current)
+    for hop in range(max_redirects + 1):
+        response = session.get(current, allow_redirects=False, **kwargs)
+        if response.status_code not in {301, 302, 303, 307, 308}:
+            return response
+        location = response.headers.get("Location")
+        response.close()
+        if not location:
+            raise ScrapeError("The site returned a redirect without a destination.", "redirect")
+        if hop >= max_redirects:
+            raise ScrapeError("The site redirected too many times.", "redirect")
+        target = urljoin(current, location)
+        _validate_public_url(target)
+        target_parts = urlsplit(target)
+        if (target_parts.scheme, target_parts.netloc) != (original.scheme, original.netloc):
+            # Never forward caller-supplied credentials across origins.
+            kwargs["headers"] = {**kwargs.get("headers", {}), "Authorization": None,
+                                  "Cookie": None, "Proxy-Authorization": None}
+        current = target
+    raise ScrapeError("The site redirected too many times.", "redirect")
+
+
 def render_with_browser(url: str, timeout: float = 45.0, wait_ms: int = 8000, browser: str | None = None) -> str:
     """The page's HTML after its JavaScript has run, using the installed browser headlessly."""
     browser = browser or find_browser()
@@ -787,7 +846,7 @@ class Fetcher:
         if origin not in self._robots:
             parser = robotparser.RobotFileParser()
             try:
-                response = self.session.get(origin + "/robots.txt", timeout=8)
+                response = safe_get(self.session, origin + "/robots.txt", timeout=8)
                 if response.status_code == 200 and "html" not in response.headers.get("Content-Type", "").lower():
                     parser.parse(response.text.splitlines())
                     self._robots[origin] = parser
@@ -806,15 +865,19 @@ class Fetcher:
 
     def get(self, url: str) -> tuple[str, int, str, str]:
         """Return (final_url, status, content_type, text)."""
+        _validate_public_url(url)
         if not self.allowed(url):
             raise RobotsDisallowed(url)
         if self.render:
-            html = render_with_browser(url)
-            if _looks_blocked(html) and len(html) < 20000:
-                raise ScrapeError(_blocked_message(200, html), "blocked")
-            return url, 200, "text/html", html
+            if not find_browser():
+                raise ScrapeError(
+                    "JavaScript mode needs Microsoft Edge or Google Chrome installed on this computer, and none was found.",
+                    "no_browser")
+            raise ScrapeError(
+                "JavaScript rendering is temporarily disabled in safe-network mode because the browser cannot yet enforce destination checks for every subresource. Use normal HTML mode for now.",
+                "browser_network_isolation")
         try:
-            response = self.session.get(url, timeout=self.timeout, stream=True, allow_redirects=True)
+            response = safe_get(self.session, url, timeout=self.timeout, stream=True)
         except requests.exceptions.SSLError as error:
             raise ScrapeError(f"The site's security certificate could not be verified: {error}", "ssl") from error
         except requests.exceptions.RequestException as error:
@@ -966,6 +1029,7 @@ def scrape(
     parts = urlsplit(url.strip())
     if parts.scheme not in {"http", "https"} or not parts.hostname:
         raise ScrapeError("Enter a full web address that starts with http:// or https://", "invalid")
+    _validate_public_url(url.strip())
     max_pages = max(1, min(int(max_pages), MAX_SITE_PAGES))
     fetcher = fetcher or Fetcher(headers, respect_robots, render=render_js)
     site = SiteData(url, fetched_at=datetime.now(timezone.utc).isoformat(timespec="seconds"))
