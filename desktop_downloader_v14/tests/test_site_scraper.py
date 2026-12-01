@@ -395,5 +395,63 @@ class AppFlowTests(unittest.TestCase):
         start.assert_called_once_with(self.base + "/shop")
 
 
+class ScheduleTests(unittest.TestCase):
+    def test_due_and_missed_runs_happen_once(self):
+        import site_schedule as sc
+        item = sc.Schedule("http://x.test/", "/tmp", ["json"], 60, next_run=1000)
+        self.assertEqual(sc.due([item], now=999), [])
+        self.assertEqual(sc.due([item], now=10_000_000), [item])
+        sc.mark_run(item, "ok", "a.json", now=10_000_000)
+        self.assertEqual(item.next_run, 10_000_000 + 3600)
+        self.assertEqual(sc.due([item], now=10_000_001), [])
+        again = sc.load(sc.dump([item]))
+        self.assertEqual(again[0].url, "http://x.test/")
+        self.assertEqual(sc.load("not json"), [])
+
+    def test_diff_finds_new_gone_and_changed_rows(self):
+        import site_schedule as sc
+        def table(rows):
+            return {"tables": [{"name": "Items 1", "kind": "items", "columns": ["title", "link", "price"], "rows": rows}]}
+        old = table([{"title": "A", "link": "/a", "price": "$1"}, {"title": "B", "link": "/b", "price": "$2"}])
+        new = table([{"title": "A", "link": "/a", "price": "$9"}, {"title": "C", "link": "/c", "price": "$3"}])
+        changes = sc.diff_tables(old, new)
+        self.assertEqual(len(changes[0]["added"]), 1)
+        self.assertEqual(len(changes[0]["removed"]), 1)
+        self.assertEqual(changes[0]["changed"][0]["fields"], {"price": ("$1", "$9")})
+        self.assertEqual(sc.summarize(changes), "1 new, 1 gone, 1 changed")
+        self.assertEqual(sc.diff_tables(old, old), [])
+        with tempfile.TemporaryDirectory() as tmp:
+            report = sc.write_change_report(changes, Path(tmp) / "changes.md", "previous")
+            text = report.read_text(encoding="utf-8")
+        self.assertIn("$1 → $9", text)
+
+
+class ScheduledRunFlowTests(AppFlowTests):
+    def test_repeat_registers_then_next_run_reports_changes(self):
+        from unittest import mock
+        import site_schedule as sc
+        original = ROUTES["/shop"]
+        self.addCleanup(lambda: ROUTES.__setitem__("/shop", original))
+        settings = {"url": self.base + "/shop", "folder": self.out, "formats": ["json"], "follow": "none",
+                    "max_pages": 1, "respect_robots": True, "repeat": "Every day"}
+        with mock.patch("app_site.messagebox.askyesno", return_value=False):
+            self.app._run_site_scrape(settings)
+            self._pump(4)
+        schedules = self.app._site_schedules()
+        self.assertEqual(len(schedules), 1)
+        self.assertEqual(schedules[0].every_minutes, 1440)
+        ROUTES["/shop"] = (original[0], original[1].replace("$799.00", "$699.00").replace("Delta 17", "Omega 19").replace("/p/4", "/p/9"))
+        schedules[0].next_run = 0
+        self.app._site_schedules_save(schedules)
+        self.app._site_schedule_tick()
+        self._pump(4)
+        done = self.app._site_schedules()[0]
+        self.assertIn("1 new, 1 gone, 1 changed", done.last_result)
+        report = list(self.out.glob("*/changes.md"))
+        self.assertEqual(len(report), 1)
+        self.assertIn("$799.00 → $699.00", report[0].read_text(encoding="utf-8"))
+        self.assertGreater(done.next_run, __import__("time").time())
+
+
 if __name__ == "__main__":
     unittest.main()
