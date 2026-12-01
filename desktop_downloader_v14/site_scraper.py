@@ -790,7 +790,8 @@ def safe_get(session: requests.Session, url: str, *, max_redirects: int = 5, **k
         target_parts = urlsplit(target)
         if (target_parts.scheme, target_parts.netloc) != (original.scheme, original.netloc):
             # Never forward caller-supplied credentials across origins.
-            kwargs.pop("headers", None)
+            kwargs["headers"] = {**kwargs.get("headers", {}), "Authorization": None,
+                                  "Cookie": None, "Proxy-Authorization": None}
         current = target
     raise ScrapeError("The site redirected too many times.", "redirect")
 
@@ -1026,6 +1027,8 @@ def scrape(
 ) -> SiteData:
     """Read ``url`` (and, if asked, more pages of the same site) into a SiteData."""
     parts = urlsplit(url.strip())
+    if parts.scheme not in {"http", "https"} or not parts.hostname:
+        raise ScrapeError("Enter a full web address that starts with http:// or https://", "invalid")
     _validate_public_url(url.strip())
     max_pages = max(1, min(int(max_pages), MAX_SITE_PAGES))
     fetcher = fetcher or Fetcher(headers, respect_robots, render=render_js)
