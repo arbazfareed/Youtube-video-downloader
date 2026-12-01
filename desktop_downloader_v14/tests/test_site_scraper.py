@@ -31,7 +31,7 @@ SHOP = """<!doctype html><html lang="en"><head><title>Demo Shop – Laptops</tit
 </div>
 <table><caption>Specs</caption><thead><tr><th>Model</th><th>RAM</th><th>Disk</th></tr></thead>
 <tbody><tr><td>Alpha 14</td><td>16 GB</td><td>512 GB</td></tr><tr><td>Beta 15</td><td>16 GB</td><td>1 TB</td></tr></tbody></table>
-<a rel="next" href="/page2">Next</a>
+<a rel="next" href="/page2">Next</a><a href="/docs/price-list.pdf">Price list</a>
 <p>Questions? <a href="mailto:sales@demo.example">sales@demo.example</a> <a href="tel:+1555010">call</a></p>
 </main><footer><ul><li><a href="/terms">Terms</a></li><li><a href="/privacy">Privacy</a></li><li><a href="/jobs">Jobs</a></li></ul></footer></body></html>"""
 
@@ -65,6 +65,8 @@ document.getElementById('root').innerHTML=h+'</ul>'},300)</script></body></html>
 
 ROUTES = {
     "/jslist": ("text/html", JS_LIST),
+    "/img/1.jpg": ("image/jpeg", "JPEGDATA1"), "/img/2.jpg": ("image/jpeg", "JPEGDATA2"),
+    "/img/og.png": ("image/png", "PNGDATA"), "/docs/price-list.pdf": ("application/pdf", "%PDF-1.4 list"),
     "/shop": ("text/html; charset=utf-8", SHOP), "/page2": ("text/html; charset=utf-8", PAGE2),
     "/article": ("text/html", ARTICLE), "/js": ("text/html", JS_ONLY), "/next": ("text/html", NEXT_DATA),
     "/blocked": ("text/html", BLOCKED), "/team": ("text/html", PEOPLE),
@@ -238,6 +240,21 @@ class NetworkTests(unittest.TestCase):
             with mock.patch("site_scraper.find_browser", return_value=None):
                 site_scraper.render_with_browser("http://x.test/")
         self.assertEqual(ctx.exception.reason, "no_browser")
+
+    def test_images_and_documents_can_be_saved_too(self):
+        import site_assets
+        site = site_scraper.scrape(self.base + "/shop")
+        with tempfile.TemporaryDirectory() as tmp:
+            saved, problems = site_assets.save_assets(site, Path(tmp), images=True, documents=True)
+            names = sorted(p.name.split("-", 1)[1] for p in saved)
+            self.assertIn("price-list.pdf", names)
+            self.assertIn("1.jpg", names)
+            self.assertTrue((Path(tmp) / "images").is_dir() and (Path(tmp) / "files").is_dir())
+            self.assertEqual((Path(tmp) / "files" / next(n for n in (p.name for p in saved) if n.endswith(".pdf"))).read_bytes()[:4], b"%PDF")
+            # /img/3.jpg and /img/4.jpg do not exist on the test site: reported, not fatal
+            self.assertTrue(any("HTTP 404" in p for p in problems))
+            only_docs, _ = site_assets.save_assets(site, Path(tmp) / "b", images=False, documents=True)
+            self.assertEqual([p.suffix for p in only_docs], [".pdf"])
 
     def test_export_writes_every_format(self):
         site = site_scraper.scrape(self.base + "/shop", follow="next", max_pages=2, delay=0)
