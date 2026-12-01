@@ -868,11 +868,13 @@ class Fetcher:
         if not self.allowed(url):
             raise RobotsDisallowed(url)
         if self.render:
-            raise ScrapeError("JavaScript rendering is temporarily disabled in safe-network mode because the browser cannot yet enforce the same destination checks for every subresource. Use normal HTML mode for this address.", "browser_network_isolation")
-            html = render_with_browser(url)
-            if _looks_blocked(html) and len(html) < 20000:
-                raise ScrapeError(_blocked_message(200, html), "blocked")
-            return url, 200, "text/html", html
+            if not find_browser():
+                raise ScrapeError(
+                    "JavaScript mode needs Microsoft Edge or Google Chrome installed on this computer, and none was found.",
+                    "no_browser")
+            raise ScrapeError(
+                "JavaScript rendering is temporarily disabled in safe-network mode because the browser cannot yet enforce destination checks for every subresource. Use normal HTML mode for now.",
+                "browser_network_isolation")
         try:
             response = safe_get(self.session, url, timeout=self.timeout, stream=True)
         except requests.exceptions.SSLError as error:
