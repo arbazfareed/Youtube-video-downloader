@@ -1108,6 +1108,28 @@ def _write_checkpoint(path: str, site: SiteData, queue: deque[str], seen: set[st
             pass
 
 
+def _remove_checkpoint(path: str) -> None:
+    """Delete a finished checkpoint and its folder if that leaves it empty."""
+    try:
+        os.unlink(path)
+    except OSError:
+        pass
+    try:
+        os.rmdir(os.path.dirname(os.path.abspath(path)))      # only succeeds when empty
+    except OSError:
+        pass
+
+
+def _save_checkpoint(path: str | None, site: SiteData, queue: deque[str], seen: set[str], config: dict) -> None:
+    """Only a crawl that already has pages is worth resuming; otherwise leave nothing behind."""
+    if not path:
+        return
+    if site.pages:
+        _write_checkpoint(path, site, queue, seen, config)
+    else:
+        _remove_checkpoint(path)
+
+
 def _load_checkpoint(path: str, url: str, config: dict) -> tuple[SiteData, deque[str], set[str]] | None:
     try:
         if os.path.getsize(path) > MAX_CRAWL_BYTES * 2:
@@ -1186,23 +1208,17 @@ def scrape(
             page = _page_from_response(final_url, status, content_type, text)
         except RobotsDisallowed:
             if not site.pages:
-                queue.appendleft(current)
-                if checkpoint_path:
-                    _write_checkpoint(checkpoint_path, site, queue, seen, checkpoint_config)
                 raise
             site.notes.append(f"Skipped (robots.txt): {current}")
             continue
         except ScrapeError as error:
             if error.reason == "cancelled":
                 queue.appendleft(current)
+                seen.discard(current)              # not read yet: a resumed crawl must fetch it
                 site.notes.append("Scraping was cancelled. Results already collected were kept; no incomplete page was added.")
-                if checkpoint_path:
-                    _write_checkpoint(checkpoint_path, site, queue, seen, checkpoint_config)
+                _save_checkpoint(checkpoint_path, site, queue, seen, checkpoint_config)
                 break
             if not site.pages:
-                queue.appendleft(current)
-                if checkpoint_path:
-                    _write_checkpoint(checkpoint_path, site, queue, seen, checkpoint_config)
                 raise
             site.notes.append(f"Could not read {current}: {error}")
             continue
@@ -1233,12 +1249,9 @@ def scrape(
     site.datasets = merge_datasets(site.pages)
     if checkpoint_path:
         if queue:
-            _write_checkpoint(checkpoint_path, site, queue, seen, checkpoint_config)
+            _save_checkpoint(checkpoint_path, site, queue, seen, checkpoint_config)
         else:
-            try:
-                os.unlink(checkpoint_path)
-            except FileNotFoundError:
-                pass
+            _remove_checkpoint(checkpoint_path)
     if len(site.pages) > 1:
         site.datasets.insert(0, pages_overview(site.pages))
     for page in site.pages[:1]:
