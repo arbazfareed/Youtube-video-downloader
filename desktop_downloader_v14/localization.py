@@ -840,6 +840,25 @@ TRANSLATIONS.update({
 })
 
 
+TRANSLATIONS.update({
+    'Get data from many websites': {'es': 'Obtener datos de muchos sitios web', 'ur': 'کئی ویب سائٹس سے ڈیٹا حاصل کریں', 'ar': 'الحصول على بيانات من مواقع كثيرة', 'hi': 'कई वेबसाइटों से डेटा लें', 'bn': 'অনেক ওয়েবসাইট থেকে ডেটা নিন'},
+    'Many websites…': {'es': 'Muchos sitios…', 'ur': 'کئی ویب سائٹس…', 'ar': 'مواقع كثيرة…', 'hi': 'कई वेबसाइटें…', 'bn': 'অনেক ওয়েবসাইট…'},
+    'Load from a file…': {'es': 'Cargar desde un archivo…', 'ur': 'فائل سے لوڈ کریں…', 'ar': 'تحميل من ملف…', 'hi': 'फ़ाइल से लोड करें…', 'bn': 'ফাইল থেকে লোড করুন…'},
+    'Getting website data': {'es': 'Obteniendo datos de los sitios', 'ur': 'ویب سائٹ ڈیٹا حاصل ہو رہا ہے', 'ar': 'جارٍ جلب بيانات المواقع', 'hi': 'वेबसाइट डेटा लिया जा रहा है', 'bn': 'ওয়েবসাইট ডেটা নেওয়া হচ্ছে'},
+    'Website': {'es': 'Sitio web', 'ur': 'ویب سائٹ', 'ar': 'الموقع', 'hi': 'वेबसाइट', 'bn': 'ওয়েবসাইট'},
+    'Details': {'es': 'Detalles', 'ur': 'تفصیلات', 'ar': 'التفاصيل', 'hi': 'विवरण', 'bn': 'বিবরণ'},
+    'Pages': {'es': 'Páginas', 'ur': 'صفحات', 'ar': 'الصفحات', 'hi': 'पृष्ठ', 'bn': 'পৃষ্ঠা'},
+    'Open folder': {'es': 'Abrir carpeta', 'ur': 'فولڈر کھولیں', 'ar': 'فتح المجلد', 'hi': 'फ़ोल्डर खोलें', 'bn': 'ফোল্ডার খুলুন'},
+    'Waiting': {'es': 'En espera', 'ur': 'انتظار میں', 'ar': 'في الانتظار', 'hi': 'प्रतीक्षा में', 'bn': 'অপেক্ষায়'},
+    'Saved': {'es': 'Guardado', 'ur': 'محفوظ', 'ar': 'تم الحفظ', 'hi': 'सहेजा गया', 'bn': 'সংরক্ষিত'},
+    'Failed': {'es': 'Falló', 'ur': 'ناکام', 'ar': 'فشل', 'hi': 'विफल', 'bn': 'ব্যর্থ'},
+    'Skipped': {'es': 'Omitido', 'ur': 'چھوڑا گیا', 'ar': 'تم التخطي', 'hi': 'छोड़ा गया', 'bn': 'বাদ দেওয়া হয়েছে'},
+    'Stopped': {'es': 'Detenido', 'ur': 'روکا گیا', 'ar': 'تم الإيقاف', 'hi': 'रोका गया', 'bn': 'থামানো হয়েছে'},
+    'Reading…': {'es': 'Leyendo…', 'ur': 'پڑھ رہا ہے…', 'ar': 'جارٍ القراءة…', 'hi': 'पढ़ रहा है…', 'bn': 'পড়া হচ্ছে…'},
+    'Stop': {'es': 'Detener', 'ur': 'روکیں', 'ar': 'إيقاف', 'hi': 'रोकें', 'bn': 'থামান'},
+})
+
+
 def translate(text: str, language: str = "en") -> str:
     language_code = LANGUAGES.get(language, language)
     return TRANSLATIONS.get(text, {}).get(language_code, text)

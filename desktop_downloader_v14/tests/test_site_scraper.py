@@ -570,7 +570,8 @@ class TranslationTests(unittest.TestCase):
     def test_website_data_screens_are_translated_in_every_language(self):
         from localization import LANGUAGES, translate
         for text in ("Website data", "Get data", "How much to read", "Repeat", "Run now", "Scheduled…",
-                     "Stop repeating", "Website data saved", "Open the folder now?", "Also save the images"):
+                     "Stop repeating", "Website data saved", "Open the folder now?", "Also save the images",
+                     "Many websites…", "Load from a file…", "Getting website data", "Open folder", "Saved", "Failed"):
             for language in LANGUAGES:
                 if language != "English":
                     self.assertNotEqual(translate(text, language), text, (text, language))
@@ -734,6 +735,50 @@ class AppFlowTests(unittest.TestCase):
             self._pump(3)
         self.assertIn("blocking automated readers", shown.call_args[0][1])
         self.assertEqual(list(self.out.iterdir()), [])
+
+    def test_several_pasted_links_or_an_empty_box_open_the_many_websites_window(self):
+        from unittest import mock
+        with mock.patch.object(self.app, "_site_batch_dialog") as many, mock.patch.object(self.app, "_site_options_dialog") as one:
+            self.app._start_site_scrape("a.test/x, b.test/y")
+            self.app._start_site_scrape("")
+            self.app._start_site_scrape("c.test/z")
+        self.assertEqual(many.call_args_list[0][0][0], "https://a.test/x\nhttps://b.test/y")
+        self.assertEqual(many.call_count, 2)
+        self.assertEqual(one.call_count, 1)
+
+    def test_many_websites_window_builds_and_starts_the_batch(self):
+        from unittest import mock
+        started = []
+        self.app._site_batch_dialog("https://a.test/1\nhttps://b.test/2", self.out)
+        dialog = [w for w in self.root.winfo_children() if w.winfo_class() == "Toplevel"][-1]
+        self._pump(0.3)
+
+        def walk(widget):
+            yield widget
+            for child in widget.winfo_children():
+                yield from walk(child)
+
+        go = [w for w in walk(dialog) if w.winfo_class() == "TButton" and str(w.cget("text")) == "Get data"][0]
+        with mock.patch.object(self.app, "_run_site_batch", side_effect=started.append):
+            go.invoke()
+        self.assertEqual(started[0]["urls"], ["https://a.test/1", "https://b.test/2"])
+        self.assertEqual(started[0]["formats"], ["xlsx", "json"])
+
+    def test_batch_run_shows_each_site_and_writes_a_summary(self):
+        from unittest import mock
+        settings = {"urls": [self.base + "/shop", self.base + "/blocked"], "folder": self.out, "formats": ["json"],
+                    "follow": "none", "max_pages": 1, "workers": 2, "respect_robots": True,
+                    "images": False, "documents": False}
+        with mock.patch("site_batch.time.sleep", lambda *_: None):
+            self.app._run_site_batch(settings)
+            self._pump(5)
+        folders = [p for p in self.out.iterdir() if p.name.startswith("website-batch-")]
+        self.assertEqual(len(folders), 1)
+        self.assertTrue((folders[0] / "batch-summary.xlsx").is_file())
+        self.assertTrue((folders[0] / "batch-summary.md").is_file())
+        tree = self.app._site_batch_tree
+        statuses = [tree.item(i, "values")[1] for i in tree.get_children()]
+        self.assertEqual(statuses, ["Saved", "Failed"])
 
     def test_bad_link_is_refused_before_anything_happens(self):
         from unittest import mock
