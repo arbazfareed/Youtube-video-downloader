@@ -1,0 +1,87 @@
+"""Saving images/documents: duplicates, size budget, manifest, safe addresses."""
+import http.server
+import sys
+import tempfile
+import threading
+import unittest
+from pathlib import Path
+from unittest import mock
+
+BASE_DIR = Path(__file__).resolve().parent.parent
+if str(BASE_DIR) not in sys.path:
+    sys.path.insert(0, str(BASE_DIR))
+
+import site_assets
+import site_scraper
+
+FILES = {"/a.png": b"\x89PNG-A" * 50, "/a-copy.png": b"\x89PNG-A" * 50, "/b.png": b"\x89PNG-B" * 50,
+         "/big.pdf": b"%PDF" + b"0" * 5000}
+
+
+class H(http.server.BaseHTTPRequestHandler):
+    def log_message(self, *a):
+        pass
+
+    def do_GET(self):
+        body = FILES.get(self.path)
+        if body is None:
+            self.send_response(404)
+            self.send_header("Content-Length", "0")
+            self.end_headers()
+            return
+        self.send_response(200)
+        self.send_header("Content-Type", "image/png" if self.path.endswith(".png") else "application/pdf")
+        self.send_header("Content-Length", str(len(body)))
+        self.end_headers()
+        self.wfile.write(body)
+
+
+class AssetTests(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls):
+        cls.server = http.server.ThreadingHTTPServer(("127.0.0.1", 0), H)
+        threading.Thread(target=cls.server.serve_forever, daemon=True).start()
+        cls.base = f"http://127.0.0.1:{cls.server.server_address[1]}"
+        cls.patch = mock.patch.object(site_scraper, "_validate_public_url", side_effect=lambda u: u)
+        cls.patch.start()
+
+    @classmethod
+    def tearDownClass(cls):
+        cls.patch.stop()
+        cls.server.shutdown()
+        cls.server.server_close()
+
+    def site(self, paths):
+        page = site_scraper.PageData(url=self.base + "/", images=[
+            {"url": self.base + p, "alt": "", "width": "", "height": ""} for p in paths if p.endswith(".png")],
+            links=[{"url": self.base + p, "text": "", "type": "internal"} for p in paths if p.endswith(".pdf")])
+        return site_scraper.SiteData(self.base + "/", pages=[page])
+
+    def test_same_file_under_two_addresses_is_kept_once_and_listed(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            saved, problems = site_assets.save_assets(self.site(["/a.png", "/a-copy.png", "/b.png"]), Path(tmp), images=True)
+            self.assertEqual(len(saved), 2)
+            self.assertTrue(any("same file" in p for p in problems))
+            self.assertEqual(len(list((Path(tmp) / "images").iterdir())), 2)
+            lines = (Path(tmp) / "assets.csv").read_text(encoding="utf-8-sig").splitlines()
+            self.assertEqual(len(lines), 3)
+            self.assertIn("SHA-256", lines[0])
+
+    def test_total_size_budget_stops_further_downloads(self):
+        with tempfile.TemporaryDirectory() as tmp, mock.patch.object(site_assets, "MAX_TOTAL_BYTES", 5200):
+            saved, problems = site_assets.save_assets(
+                self.site(["/big.pdf", "/a.png", "/b.png"]), Path(tmp), images=True, documents=True)
+            total = sum(p.stat().st_size for p in saved)
+            self.assertLessEqual(total, 5200)
+            self.assertTrue(any("too large" in p or "limit" in p for p in problems))
+
+    def test_unsafe_addresses_are_refused_not_fetched(self):
+        with tempfile.TemporaryDirectory() as tmp, mock.patch.object(site_scraper, "_validate_public_url", wraps=None) as v:
+            v.side_effect = lambda u: (_ for _ in ()).throw(site_scraper.ScrapeError("Unsafe or invalid website address: private", "unsafe_url"))
+            saved, problems = site_assets.save_assets(self.site(["/a.png"]), Path(tmp), images=True)
+        self.assertEqual(saved, [])
+        self.assertIn("Unsafe", problems[0])
+
+
+if __name__ == "__main__":
+    unittest.main()
