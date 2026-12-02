@@ -873,6 +873,11 @@ TRANSLATIONS.update({
 })
 
 
+TRANSLATIONS.update({
+    'Clean the data (tidy spaces, real numbers and dates, merge repeated rows)': {'es': 'Limpiar los datos (espacios, números y fechas reales, unir filas repetidas)', 'ur': 'ڈیٹا صاف کریں (خالی جگہیں، اصل نمبر اور تاریخیں، دہرائی گئی قطاریں ملائیں)', 'ar': 'تنظيف البيانات (مسافات، أرقام وتواريخ حقيقية، دمج الصفوف المكررة)', 'hi': 'डेटा साफ़ करें (खाली जगह, असली संख्याएँ और तारीखें, दोहराई पंक्तियाँ मिलाएँ)', 'bn': 'ডেটা পরিষ্কার করুন (ফাঁকা জায়গা, আসল সংখ্যা ও তারিখ, পুনরাবৃত্ত সারি মেলান)'},
+})
+
+
 def translate(text: str, language: str = "en") -> str:
     language_code = LANGUAGES.get(language, language)
     return TRANSLATIONS.get(text, {}).get(language_code, text)

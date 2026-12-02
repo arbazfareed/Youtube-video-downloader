@@ -109,6 +109,7 @@ class Dataset:
     source: str = ""               # page it came from
     confidence: float = -1.0       # 0..1 how trustworthy the table looks; -1 = not rated
     reason: str = ""               # plain-language why
+    types: list[str] = field(default_factory=list)   # per column after cleaning: text | number:N | date | datetime
 
 
 @dataclass
@@ -1266,6 +1267,7 @@ def scrape(
     use_sitemap: bool = True,
     rules: list | None = None,
     rules_only: bool = False,
+    clean: bool = False,
 ) -> SiteData:
     """Read ``url`` (and, if asked, more pages of the same site) into a SiteData."""
     parts = urlsplit(url.strip())
@@ -1390,6 +1392,9 @@ def scrape(
             _save_checkpoint(checkpoint_path, site, queue, seen, checkpoint_config)
         else:
             _remove_checkpoint(checkpoint_path)
+    if clean:
+        import site_clean
+        site_clean.clean_site(site)
     if len(site.pages) > 1:
         site.datasets.insert(0, pages_overview(site.pages))
     for page in site.pages[:1]:

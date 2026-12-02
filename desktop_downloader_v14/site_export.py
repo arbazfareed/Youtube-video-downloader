@@ -109,10 +109,23 @@ def write_xlsx(site: SiteData, path: Path) -> Path:
     header_font = Font(bold=True, color="FFFFFF")
     header_fill = PatternFill("solid", fgColor="2F5597")
 
-    def fill(sheet, headers: list[str], rows: list[list[str]]) -> None:
+    def fill(sheet, headers: list[str], rows: list[list[str]], types: list[str] | None = None) -> None:
+        import site_clean
+        types = types or []
         sheet.append([safe_cell(_ILLEGAL_XLSX.sub("", h)) for h in headers])
         for row in rows:
-            sheet.append([_ILLEGAL_XLSX.sub("", safe_cell(c))[:32000] for c in row])
+            out = []
+            for i, c in enumerate(row):
+                kind = types[i] if i < len(types) else "text"
+                typed = site_clean.typed_value(c, kind) if kind != "text" and c else None
+                out.append(typed if typed is not None and not isinstance(typed, str) else _ILLEGAL_XLSX.sub("", safe_cell(c))[:32000])
+            sheet.append(out)
+        for i, kind in enumerate(types):                     # real numbers / dates look right in Excel
+            fmt = ("0." + "0" * int(kind.split(":")[1]) if int(kind.split(":")[1]) else "0") if kind.startswith("number") else (
+                "yyyy-mm-dd hh:mm" if kind == "datetime" else "yyyy-mm-dd" if kind == "date" else "")
+            if fmt:
+                for cells in sheet.iter_rows(min_row=2, min_col=i + 1, max_col=i + 1):
+                    cells[0].number_format = fmt
         for cell in sheet[1]:
             cell.font, cell.fill = header_font, header_fill
             cell.alignment = Alignment(vertical="center", wrap_text=True)
@@ -129,7 +142,7 @@ def write_xlsx(site: SiteData, path: Path) -> Path:
     summary.freeze_panes = "A2"
     summary.column_dimensions["B"].width = 90
     for table in _all_tables(site):
-        fill(workbook.create_sheet(_sheet_name(table.name, used)), table.headers, table.rows)
+        fill(workbook.create_sheet(_sheet_name(table.name, used)), table.headers, table.rows, table.types)
     if site.pages:
         text_sheet = workbook.create_sheet(_sheet_name("Text", used))
         multi = len(site.pages) > 1
@@ -163,6 +176,14 @@ def write_csv_files(site: SiteData, folder: Path) -> list[Path]:
     return written
 
 
+def _typed_row(table: Dataset, row: list[str]) -> list:
+    if not table.types:
+        return row
+    import site_clean
+    return [site_clean.typed_value(c, table.types[i] if i < len(table.types) else "text") if c else c
+            for i, c in enumerate(row)]
+
+
 def site_to_dict(site: SiteData) -> dict:
     return {
         "address": site.start_url,
@@ -172,7 +193,7 @@ def site_to_dict(site: SiteData) -> dict:
         "tables": [
             {"name": t.name, "kind": t.kind, "source": t.source, "columns": t.headers,
              "confidence": t.confidence if t.confidence >= 0 else None, "confidence_reason": t.reason,
-             "rows": [dict(zip(t.headers, row)) for row in t.rows]}
+             "rows": [dict(zip(t.headers, _typed_row(t, row))) for row in t.rows]}
             for t in site.datasets
         ],
         "pages": [
