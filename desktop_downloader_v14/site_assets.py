@@ -1,7 +1,10 @@
 """Save the images and linked documents found on scraped pages."""
 from __future__ import annotations
 
+import csv
+import hashlib
 import re
+import threading
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 from typing import Callable
@@ -16,6 +19,7 @@ IMAGE_TYPES = {"image/jpeg": ".jpg", "image/png": ".png", "image/gif": ".gif", "
                "image/svg+xml": ".svg", "image/avif": ".avif", "image/bmp": ".bmp"}
 MAX_FILE_BYTES = 50 * 1024 * 1024
 MAX_FILES = 300
+MAX_TOTAL_BYTES = 1024 * 1024 * 1024        # whole batch of assets from one site
 
 
 def collect_urls(site: SiteData, images: bool, documents: bool) -> list[tuple[str, str]]:
@@ -54,11 +58,16 @@ def save_assets(
     session = session or requests.Session()
     session.headers.setdefault("User-Agent", BROWSER_UA)
     referer = site.start_url
+    budget = {"used": 0}
+    lock = threading.Lock()
+    info: dict[Path, tuple[str, str, int, str]] = {}      # file -> (url, kind, bytes, sha256)
 
     def fetch(item: tuple[int, tuple[str, str]]):
         index, (kind, url) = item
         if cancelled and cancelled():
             return None
+        if budget["used"] >= MAX_TOTAL_BYTES:
+            return f"{url}: skipped, the {MAX_TOTAL_BYTES // 2**20} MB total limit was reached"
         try:
             with safe_get(session, url, stream=True, timeout=25, headers={"Referer": referer}) as response:
                 if response.status_code >= 400:
@@ -70,17 +79,27 @@ def save_assets(
                 target_dir.mkdir(parents=True, exist_ok=True)
                 target = target_dir / _filename(url, index, content_type)
                 size = 0
+                digest = hashlib.sha256()
                 with target.open("wb") as handle:
                     for chunk in response.iter_content(65536):
                         size += len(chunk)
-                        if size > MAX_FILE_BYTES:
+                        digest.update(chunk)
+                        if size > MAX_FILE_BYTES or budget["used"] + size > MAX_TOTAL_BYTES:
                             handle.close()
                             target.unlink(missing_ok=True)
-                            return f"{url}: larger than 50 MB, skipped"
+                            return f"{url}: too large, skipped (50 MB per file, 1 GB in total)"
                         handle.write(chunk)
                 if size == 0:
                     target.unlink(missing_ok=True)
                     return f"{url}: empty"
+                with lock:                                 # parallel downloads must not overshoot together
+                    over = budget["used"] + size > MAX_TOTAL_BYTES
+                    if not over:
+                        budget["used"] += size
+                if over:
+                    target.unlink(missing_ok=True)
+                    return f"{url}: too large, skipped (50 MB per file, 1 GB in total)"
+                info[target] = (url, kind, size, digest.hexdigest())
                 return target
         except (requests.RequestException, ScrapeError) as error:
             return f"{url}: {error}"
@@ -95,4 +114,28 @@ def save_assets(
                 saved.append(result)
             elif isinstance(result, str):
                 problems.append(result)
-    return saved, problems
+    # The same file under different addresses (CDN sizes, tracking links) is kept once.
+    first_by_hash: dict[str, Path] = {}
+    unique: list[Path] = []
+    for path in sorted(saved):
+        digest = info[path][3]
+        if digest in first_by_hash:
+            path.unlink(missing_ok=True)
+            problems.append(f"{info[path][0]}: same file as {first_by_hash[digest].name}, kept once")
+            del info[path]
+        else:
+            first_by_hash[digest] = path
+            unique.append(path)
+    if unique:
+        with (folder / "assets.csv").open("w", newline="", encoding="utf-8-sig") as handle:
+            writer = csv.writer(handle)
+            writer.writerow(["File", "Address", "Kind", "Bytes", "SHA-256"])
+            for path in unique:
+                url, kind, size, digest = info[path]
+                writer.writerow([str(path.relative_to(folder)), site_export_safe(url), kind, size, digest])
+    return unique, problems
+
+
+def site_export_safe(value: str) -> str:
+    from site_export import safe_cell
+    return safe_cell(value)
