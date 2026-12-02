@@ -883,6 +883,11 @@ TRANSLATIONS.update({
 })
 
 
+TRANSLATIONS.update({
+    "Use the site's public data feed when it has one (Shopify, WooCommerce, WordPress)": {'es': 'Usar el feed de datos público del sitio si lo tiene (Shopify, WooCommerce, WordPress)', 'ur': 'سائٹ کی عوامی ڈیٹا فیڈ استعمال کریں اگر ہو (Shopify, WooCommerce, WordPress)', 'ar': 'استخدم خلاصة بيانات الموقع العامة إن وُجدت (Shopify وWooCommerce وWordPress)', 'hi': 'साइट की सार्वजनिक डेटा फ़ीड इस्तेमाल करें, अगर हो (Shopify, WooCommerce, WordPress)', 'bn': 'সাইটের পাবলিক ডেটা ফিড ব্যবহার করুন, থাকলে (Shopify, WooCommerce, WordPress)'},
+})
+
+
 def translate(text: str, language: str = "en") -> str:
     language_code = LANGUAGES.get(language, language)
     return TRANSLATIONS.get(text, {}).get(language_code, text)

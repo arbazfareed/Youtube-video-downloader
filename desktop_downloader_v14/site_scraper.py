@@ -1268,6 +1268,7 @@ def scrape(
     rules: list | None = None,
     rules_only: bool = False,
     clean: bool = False,
+    use_feeds: bool = False,
 ) -> SiteData:
     """Read ``url`` (and, if asked, more pages of the same site) into a SiteData."""
     parts = urlsplit(url.strip())
@@ -1303,6 +1304,7 @@ def scrape(
         keys.add(key)
         queue.append(site_discovery.normalize_url(target))
 
+    platform = ""
     started_at = time.monotonic()
     time_budget = min(MAX_CRAWL_SECONDS_LARGE, max(MAX_CRAWL_SECONDS, max_pages * CRAWL_SECONDS_PER_PAGE))
     last_checkpoint = {"pages": len(site.pages), "at": time.monotonic()}
@@ -1349,6 +1351,9 @@ def scrape(
             continue                                  # same page under another address
         read_keys.update({final_key, canonical_key})
         site.pages.append(page)
+        if use_feeds and not platform and len(site.pages) == 1:
+            import site_platforms
+            platform = site_platforms.detect(text)
         if follow == "next" and page.next_url and page.next_url not in seen and _same_site(url, page.next_url):
             queue.append(page.next_url)
         elif follow == "site":
@@ -1387,6 +1392,11 @@ def scrape(
     if follow == "site" and len(site.pages) >= max_pages and queue:
         site.notes.append(f"Stopped after {max_pages} pages; the site has more.")
     site.datasets = merge_datasets(site.pages)
+    if use_feeds and platform and follow != "none" and not (cancelled and cancelled()):
+        import site_platforms
+        feed_tables, feed_notes = site_platforms.read_feed(fetcher, platform, url, delay, report)
+        site.datasets = feed_tables + site.datasets
+        site.notes.extend(feed_notes)
     if checkpoint_path:
         if queue:
             _save_checkpoint(checkpoint_path, site, queue, seen, checkpoint_config)
