@@ -168,3 +168,8 @@ With **Clean the data** ticked (the default), each table is tidied before saving
 - repeated rows are merged: exact repeats, and rows with the same link (or title) that do not contradict each other (a row missing the price borrows it from the other). Rows with different values are kept apart.
 
 IDs, codes, phone numbers and values like "16 GB" are never turned into numbers. What was changed is listed in the notes. Untick the option to keep the page's original text exactly. Older repeating schedules keep their original (raw) format so their comparisons stay valid.
+
+### What changed since last time, and the SQLite database
+
+- **Every run now compares itself with the previous run** of the same link and the same settings (the app keeps the last 10 in a small hidden file, `.website-history.sqlite`, in your destination folder). The saved-dialog says e.g. "3 new, 1 gone, 2 changed", and a `changes.md` file lists exactly which rows. In many-website batches, the summary gets a "Changes since last run" column. Runs with different settings (for example cleaned and not cleaned) are never compared with each other. If the history file cannot be used, the scrape still works and just skips the comparison. Tip: save the same set of tables each time, otherwise unticked tables show up as "gone".
+- **SQLite database (.sqlite)** is a new Save-as choice: one real SQL table per table found (numbers stored as numbers, empty cells as NULL), plus `_tables`, `_columns` (the original column names) and `_site`. Open it with DB Browser for SQLite, Python, Power BI, Excel's data connectors, etc.

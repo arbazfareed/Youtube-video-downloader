@@ -7,6 +7,7 @@ from pathlib import Path
 from tkinter import filedialog, messagebox, ttk
 
 import site_batch
+import site_history
 import site_export
 import site_scraper
 
@@ -185,6 +186,7 @@ class SiteBatchMixin:
                     settings["urls"], folder / "sites", follow=settings["follow"], max_pages=settings["max_pages"],
                     formats=settings["formats"], respect_robots=settings["respect_robots"], headers=headers,
                     images=settings["images"], documents=settings["documents"], workers=settings["workers"], clean=bool(settings.get("clean")),
+                    history_db=Path(settings["folder"]) / site_history.DB_NAME,
                     cancelled=cancel.is_set, on_update=on_update)
                 folder.mkdir(parents=True, exist_ok=True)
                 site_batch.write_summary(final, folder)

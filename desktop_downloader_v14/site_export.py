@@ -11,12 +11,13 @@ from urllib.parse import urlsplit
 
 from site_scraper import Dataset, SiteData
 
-FORMATS = ("xlsx", "csv", "json", "md")
+FORMATS = ("xlsx", "csv", "json", "md", "sqlite")
 FORMAT_LABELS = {
     "xlsx": "Excel workbook (.xlsx)",
     "csv": "CSV files (one per table)",
     "json": "JSON (everything, structured)",
     "md": "Markdown report (.md)",
+    "sqlite": "SQLite database (.sqlite)",
 }
 _ILLEGAL_XLSX = re.compile(r"[\x00-\x08\x0b\x0c\x0e-\x1f]")
 _MD_ROW_LIMIT = 200
@@ -281,4 +282,7 @@ def export_site(site: SiteData, base_folder: Path, formats: tuple[str, ...] | li
         files.append(write_json(site, folder / f"{stem}.json"))
     if "md" in chosen:
         files.append(write_markdown(site, folder / f"{stem}.md"))
+    if "sqlite" in chosen:
+        import site_sqlite
+        files.append(site_sqlite.write_sqlite(site, folder / f"{stem}.sqlite"))
     return folder, files

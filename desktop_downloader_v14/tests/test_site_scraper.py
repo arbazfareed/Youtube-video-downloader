@@ -571,7 +571,7 @@ class TranslationTests(unittest.TestCase):
         from localization import LANGUAGES, translate
         for text in ("Website data", "Get data", "How much to read", "Repeat", "Run now", "Scheduled…",
                      "Stop repeating", "Website data saved", "Open the folder now?", "Also save the images",
-                     "Many websites…", "Clean the data (tidy spaces, real numbers and dates, merge repeated rows)", "Custom rules…", "Test on this page", "Use these rules", "Confidence", "Insert example", "Load from a file…", "Getting website data", "Open folder", "Saved", "Failed"):
+                     "Many websites…", "SQLite database (.sqlite)", "Clean the data (tidy spaces, real numbers and dates, merge repeated rows)", "Custom rules…", "Test on this page", "Use these rules", "Confidence", "Insert example", "Load from a file…", "Getting website data", "Open folder", "Saved", "Failed"):
             for language in LANGUAGES:
                 if language != "English":
                     self.assertNotEqual(translate(text, language), text, (text, language))
@@ -853,6 +853,34 @@ class AppFlowTests(unittest.TestCase):
         with mock.patch.object(self.app, "_run_site_scrape", side_effect=captured.append):
             go.invoke()
         self.assertTrue(captured[0]["clean"])
+
+    def test_second_run_says_what_changed_and_writes_changes_md(self):
+        from unittest import mock
+
+        def fake(rows):
+            def scrape(url, **kw):
+                body = "".join(f"<tr><td>{n}</td><td>{p}</td></tr>" for n, p in rows)
+                page = site_scraper.parse_page(f"<table><tr><th>Item</th><th>Price</th></tr>{body}</table>", url)
+                return site_scraper.SiteData(url, pages=[page], datasets=list(page.datasets))
+            return scrape
+
+        asked = []
+        settings = {"url": "http://shop.test/list", "folder": self.out, "formats": ["json", "sqlite"], "follow": "none",
+                    "max_pages": 1, "respect_robots": True}
+        with mock.patch("app_site.messagebox.askyesno", side_effect=lambda *a, **k: asked.append(a[1]) or False):
+            with mock.patch.object(site_scraper, "scrape", fake([("Pen", "10"), ("Ink", "30"), ("Cap", "5")])):
+                self.app._run_site_scrape(dict(settings))
+                self._pump(3)
+            with mock.patch.object(site_scraper, "scrape", fake([("Pen", "12"), ("Ink", "30"), ("Cup", "7")])):
+                self.app._run_site_scrape(dict(settings))
+                self._pump(3)
+        self.assertIn("First run", asked[0])
+        self.assertIn("1 new, 1 gone, 1 changed", asked[1])
+        folders = sorted(p for p in self.out.iterdir() if p.is_dir() and not p.name.startswith("."))
+        self.assertEqual(len(folders), 2)
+        self.assertFalse((folders[0] / "changes.md").exists())
+        self.assertIn("Cup", (folders[1] / "changes.md").read_text(encoding="utf-8"))
+        self.assertTrue(any(f.suffix == ".sqlite" for f in folders[1].iterdir()))
 
     def test_bad_link_is_refused_before_anything_happens(self):
         from unittest import mock
