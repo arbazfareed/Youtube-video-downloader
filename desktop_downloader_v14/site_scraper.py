@@ -49,14 +49,19 @@ BROWSER_UA = (
     "(KHTML, like Gecko) Chrome/126.0.0.0 Safari/537.36"
 )
 MAX_PAGE_BYTES = 8 * 1024 * 1024
-MAX_CRAWL_BYTES = 64 * 1024 * 1024
+MAX_CRAWL_BYTES = 200 * 1024 * 1024
 MAX_CRAWL_SECONDS = 300.0
 MAX_QUEUED_URLS = 5000
 MAX_TEXT_CHARS = 200_000
 MAX_LINKS = 2000
 MAX_IMAGES = 1000
 MAX_ROWS = 50_000
-MAX_SITE_PAGES = 200
+MAX_SITE_PAGES = 1000
+CRAWL_SECONDS_PER_PAGE = 2.5                 # time budget grows with the page limit
+MAX_CRAWL_SECONDS_LARGE = 1800.0
+CHECKPOINT_EVERY_PAGES = 10
+CHECKPOINT_EVERY_SECONDS = 15.0
+MAX_ROBOTS_CRAWL_DELAY = 30.0
 MAX_FETCH_ATTEMPTS = 3
 RETRYABLE_HTTP_STATUSES = {408, 425, 429, 500, 502, 503, 504}
 
@@ -844,6 +849,8 @@ class Fetcher:
         self.cancelled = cancelled or (lambda: False)
         self._robots: dict[str, robotparser.RobotFileParser | None | bool] = {}
         self.bytes_read = 0
+        self.throttled = 0              # times the site asked us to slow down (429 / 503)
+        self.last_seconds = 0.0         # how long the last page took to arrive
 
     def _check_cancelled(self) -> None:
         if self.cancelled():
@@ -895,6 +902,8 @@ class Fetcher:
                 continue
             if response.status_code not in RETRYABLE_HTTP_STATUSES or attempt + 1 >= MAX_FETCH_ATTEMPTS:
                 return response
+            if response.status_code in {429, 503}:
+                self.throttled += 1
             delay = self._retry_after(response, min(4.0, 0.5 * (2 ** attempt)))
             response.close()
             self.wait(delay)
@@ -928,8 +937,42 @@ class Fetcher:
             return True
         return parser.can_fetch(USER_AGENT_TOKEN, url) and parser.can_fetch("*", url)
 
+    def crawl_delay(self, url: str) -> float:
+        """The site's own ``Crawl-delay`` (robots.txt), capped; 0 when none or not respecting robots."""
+        if not self.respect_robots:
+            return 0.0
+        parts = urlsplit(url)
+        parser = self._robots.get(f"{parts.scheme}://{parts.netloc}")
+        if not parser:
+            return 0.0
+        for agent in (USER_AGENT_TOKEN, "*"):
+            try:
+                value = parser.crawl_delay(agent)
+            except (AttributeError, TypeError, ValueError):
+                value = None
+            if value:
+                return min(MAX_ROBOTS_CRAWL_DELAY, max(0.0, float(value)))
+        return 0.0
+
+    def pause_for(self, url: str, base: float) -> float:
+        """Seconds to wait before the next page: the longer of our delay and the site's Crawl-delay,
+        plus extra when the site is slow or has asked us to back off."""
+        pause = max(base, self.crawl_delay(url))
+        if self.throttled:
+            pause += min(10.0, 1.0 * self.throttled)
+        if self.last_seconds > 3.0:
+            pause += min(5.0, self.last_seconds / 2)
+        return pause
+
     def get(self, url: str) -> tuple[str, int, str, str]:
         """Return (final_url, status, content_type, text)."""
+        started = time.monotonic()
+        try:
+            return self._get(url)
+        finally:
+            self.last_seconds = time.monotonic() - started
+
+    def _get(self, url: str) -> tuple[str, int, str, str]:
         self._check_cancelled()
         _validate_public_url(url)
         if not self.allowed(url):
@@ -1207,10 +1250,13 @@ def scrape(
         queue.append(site_discovery.normalize_url(target))
 
     started_at = time.monotonic()
+    time_budget = min(MAX_CRAWL_SECONDS_LARGE, max(MAX_CRAWL_SECONDS, max_pages * CRAWL_SECONDS_PER_PAGE))
+    last_checkpoint = {"pages": len(site.pages), "at": time.monotonic()}
+    slowed_note = {"done": False}
     report = progress or (lambda _msg: None)
     while queue and len(site.pages) < max_pages:
-        if time.monotonic() - started_at >= MAX_CRAWL_SECONDS:
-            site.notes.append(f"Stopped after the {int(MAX_CRAWL_SECONDS)} second crawl time budget.")
+        if time.monotonic() - started_at >= time_budget:
+            site.notes.append(f"Stopped after the {int(time_budget)} second crawl time budget.")
             break
         if cancelled and cancelled():
             site.notes.append("Stopped before every page was read.")
@@ -1263,11 +1309,20 @@ def scrape(
                 for address in listed:
                     enqueue(address)
                 site.notes.extend(sitemap_notes)
-        if checkpoint_path:
+        if checkpoint_path and (len(site.pages) - last_checkpoint["pages"] >= CHECKPOINT_EVERY_PAGES
+                                or time.monotonic() - last_checkpoint["at"] >= CHECKPOINT_EVERY_SECONDS
+                                or len(site.pages) <= 1):
             _write_checkpoint(checkpoint_path, site, queue, seen, checkpoint_config)
+            last_checkpoint.update(pages=len(site.pages), at=time.monotonic())
         if queue and len(site.pages) < max_pages:
+            pause = fetcher.pause_for(final_url, delay)
+            if pause > delay + 0.01 and not slowed_note["done"]:
+                slowed_note["done"] = True
+                site.notes.append(
+                    f"Slowed down to {pause:.1f} s between pages because the site asked for it "
+                    "(Crawl-delay in robots.txt, or it was slow / asked us to back off).")
             try:
-                fetcher.wait(delay)
+                fetcher.wait(pause)
             except ScrapeError as error:
                 if error.reason != "cancelled":
                     raise
