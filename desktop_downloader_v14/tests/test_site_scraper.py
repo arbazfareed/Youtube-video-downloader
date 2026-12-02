@@ -571,7 +571,7 @@ class TranslationTests(unittest.TestCase):
         from localization import LANGUAGES, translate
         for text in ("Website data", "Get data", "How much to read", "Repeat", "Run now", "Scheduled…",
                      "Stop repeating", "Website data saved", "Open the folder now?", "Also save the images",
-                     "Many websites…", "Load from a file…", "Getting website data", "Open folder", "Saved", "Failed"):
+                     "Many websites…", "Custom rules…", "Test on this page", "Use these rules", "Confidence", "Insert example", "Load from a file…", "Getting website data", "Open folder", "Saved", "Failed"):
             for language in LANGUAGES:
                 if language != "English":
                     self.assertNotEqual(translate(text, language), text, (text, language))
@@ -779,6 +779,50 @@ class AppFlowTests(unittest.TestCase):
         tree = self.app._site_batch_tree
         statuses = [tree.item(i, "values")[1] for i in tree.get_children()]
         self.assertEqual(statuses, ["Saved", "Failed"])
+
+    def test_custom_rules_end_up_in_the_saved_file_with_confidence(self):
+        from unittest import mock
+        settings = {"url": self.base + "/shop", "folder": self.out, "formats": ["json"], "follow": "none",
+                    "max_pages": 1, "respect_robots": True,
+                    "rules_text": "table: Laptops\nitems: .product\nModel: .product-title a\nBrand: .brand\nPage: .product-title a @href",
+                    "rules_only": True}
+        with mock.patch("app_site.messagebox.askyesno", return_value=False):
+            self.app._run_site_scrape(settings)
+            self._pump(4)
+        data = json.loads(next(self.out.rglob("*.json")).read_text(encoding="utf-8"))
+        self.assertEqual([t["name"] for t in data["tables"]], ["Laptops"])
+        self.assertEqual(data["tables"][0]["rows"][1], {"Model": "Beta 15", "Brand": "Bolt", "Page": self.base + "/p/2"})
+        self.assertGreater(data["tables"][0]["confidence"], 0.8)
+
+    def test_a_broken_rule_is_explained_before_anything_is_read(self):
+        from unittest import mock
+        settings = {"url": self.base + "/shop", "folder": self.out, "formats": ["json"], "follow": "none",
+                    "max_pages": 1, "respect_robots": True, "rules_text": "Title: div["}
+        with mock.patch("app_site.messagebox.showerror") as shown:
+            self.app._run_site_scrape(settings)
+        self.assertIn("not a valid CSS selector", shown.call_args[0][1])
+        self.assertEqual(list(self.out.iterdir()), [])
+
+    def test_rules_window_tests_a_page_and_hands_back_the_rules(self):
+        got = []
+        self.app._site_rules_dialog(self.root, "table: T\nitems: .product\nModel: .product-title a", False,
+                                    self.base + "/shop", lambda text, only: got.append((text, only)))
+        dialog = [w for w in self.root.winfo_children() if w.winfo_class() == "Toplevel"][-1]
+
+        def walk(widget):
+            yield widget
+            for child in widget.winfo_children():
+                yield from walk(child)
+
+        def button(label):
+            return [w for w in walk(dialog) if w.winfo_class() == "TButton" and str(w.cget("text")) == label][0]
+
+        button("Test on this page").invoke()
+        self._pump(2)
+        results = [w for w in walk(dialog) if w.winfo_class() == "Text"][-1]
+        self.assertIn("T: 4 row(s)", results.get("1.0", "end"))
+        button("Use these rules").invoke()
+        self.assertEqual(got[0][0].splitlines()[0], "table: T")
 
     def test_bad_link_is_refused_before_anything_happens(self):
         from unittest import mock

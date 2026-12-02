@@ -13,6 +13,7 @@ import time
 
 import site_assets
 import site_batch
+import site_custom
 import site_export
 import site_schedule
 import site_scraper
@@ -117,8 +118,18 @@ class SiteDataMixin:
         ttk.Label(body, text=f"{self._t('Files go to')}: {folder}", wraplength=520).grid(
             row=16, column=0, sticky="w", pady=(6, 0))
 
+        rules_state = {"text": "", "only": False}
+        rules_label = tk.StringVar(value="")
+        ttk.Label(body, textvariable=rules_label, style="Hint.TLabel").grid(row=19, column=0, sticky="w")
+
+        def set_rules(text: str, only: bool) -> None:
+            rules_state.update(text=text, only=only)
+            rules_label.set(self._t("Custom rules are on") if text else "")
+
         buttons = ttk.Frame(body)
         buttons.grid(row=18, column=0, sticky="e", pady=(14, 0))
+        ttk.Button(buttons, text=self._t("Custom rules…"), command=lambda: self._site_rules_dialog(
+            dialog, rules_state["text"], rules_state["only"], url, set_rules)).pack(side="left", padx=(0, 8))
         ttk.Button(buttons, text=self._t("Scheduled…"), command=self._site_schedule_window).pack(side="left", padx=(0, 8))
 
         def many() -> None:
@@ -140,6 +151,7 @@ class SiteDataMixin:
                 "url": url, "folder": folder, "formats": formats,
                 "follow": scope.get(), "max_pages": count if scope.get() != "none" else 1,
                 "respect_robots": robots.get(), "render_js": render.get(), "repeat": repeat.get(), "images": get_images.get(), "documents": get_files.get(), "preview": True,
+                "rules_text": rules_state["text"], "rules_only": rules_state["only"],
             }
             dialog.destroy()
             self._run_site_scrape(settings)
@@ -160,6 +172,11 @@ class SiteDataMixin:
         except ValueError as error:
             messagebox.showerror(self._t("Invalid HTTP headers"), str(error), parent=self.root)
             return
+        try:
+            rules = site_custom.parse_rules(settings.get("rules_text", ""))
+        except site_custom.RuleError as error:
+            messagebox.showerror(self._t("Custom rules"), str(error), parent=self.root)
+            return
         cancel = threading.Event()
         writing_text = self._t("Writing the files…")       # Tk variables must not be read from the worker thread
         state = {"message": self._t("Reading the page…"), "outcome": None}
@@ -175,7 +192,7 @@ class SiteDataMixin:
                     site = site_scraper.scrape(
                         settings["url"], follow=settings["follow"], max_pages=settings["max_pages"],
                         headers=headers, respect_robots=settings["respect_robots"], render_js=settings.get("render_js", False),
-                        checkpoint_path=str(checkpoint),
+                        checkpoint_path=str(checkpoint), rules=rules or None, rules_only=bool(settings.get("rules_only")),
                         progress=lambda msg: state.__setitem__("message", msg), cancelled=cancel.is_set)
                     if not (site.datasets or any(p.text for p in site.pages)):
                         raise ScrapeError(
@@ -252,20 +269,26 @@ class SiteDataMixin:
             row=0, column=0, sticky="w", padx=12, pady=(10, 4))
         ttk.Label(dialog, text=self._t("Select the tables to save (the text, links and images are saved too):")).grid(
             row=1, column=0, sticky="w", padx=12)
-        tables = ttk.Treeview(dialog, columns=("rows", "cols", "kind"), selectmode="extended", height=6)
+        tables = ttk.Treeview(dialog, columns=("rows", "cols", "kind", "trust"), selectmode="extended", height=6)
         tables.heading("#0", text=self._t("Table"))
         tables.heading("rows", text=self._t("Rows"))
         tables.heading("cols", text=self._t("Columns"))
         tables.heading("kind", text=self._t("Kind"))
-        tables.column("#0", width=380)
-        for name, width in (("rows", 70), ("cols", 80), ("kind", 120)):
+        tables.heading("trust", text=self._t("Confidence"))
+        tables.column("#0", width=300)
+        for name, width in (("rows", 60), ("cols", 70), ("kind", 90), ("trust", 110)):
             tables.column(name, width=width, anchor="w")
         tables.grid(row=2, column=0, sticky="nsew", padx=12, pady=4)
         for index, dataset in enumerate(site.datasets):
+            trust = "" if dataset.confidence < 0 else f"{round(dataset.confidence * 100)}%"
             tables.insert("", "end", iid=str(index), text=dataset.name,
-                          values=(len(dataset.rows), len(dataset.headers), dataset.kind))
-        tables.selection_set(tables.get_children())
+                          values=(len(dataset.rows), len(dataset.headers), dataset.kind, trust))
+        # Tables the app is unsure about start unticked (you can still tick them).
+        tables.selection_set([str(i) for i, d in enumerate(site.datasets) if d.confidence < 0 or d.confidence >= 0.35]
+                             or tables.get_children())
         ttk.Label(dialog, text=self._t("First rows of the table you click:")).grid(row=3, column=0, sticky="w", padx=12)
+        why = tk.StringVar(value="")
+        ttk.Label(dialog, textvariable=why, style="Hint.TLabel", wraplength=780).grid(row=5, column=0, sticky="w", padx=12)
         sample = ttk.Treeview(dialog, show="headings", height=6)
         sample.grid(row=4, column=0, sticky="nsew", padx=12, pady=4)
 
@@ -274,6 +297,7 @@ class SiteDataMixin:
             if not focus:
                 return
             dataset = site.datasets[int(focus)]
+            why.set(f"{self._t('Why this confidence')}: {dataset.reason}" if dataset.reason else "")
             sample.delete(*sample.get_children())
             columns = [f"c{i}" for i in range(len(dataset.headers))]
             sample.configure(columns=columns)
@@ -289,9 +313,9 @@ class SiteDataMixin:
             show_sample()
         if site.notes:
             ttk.Label(dialog, text="\n".join(site.notes[:3]), wraplength=780, foreground="#a15c00").grid(
-                row=5, column=0, sticky="w", padx=12)
+                row=6, column=0, sticky="w", padx=12)
         buttons = ttk.Frame(dialog)
-        buttons.grid(row=6, column=0, sticky="e", padx=12, pady=10)
+        buttons.grid(row=7, column=0, sticky="e", padx=12, pady=10)
         finished = {"done": False}
 
         def save() -> None:
@@ -358,7 +382,8 @@ class SiteDataMixin:
             url=settings["url"], folder=str(settings["folder"]), formats=list(settings["formats"]),
             every_minutes=site_schedule.EVERY[settings["repeat"]], follow=settings["follow"],
             max_pages=settings["max_pages"], respect_robots=settings["respect_robots"],
-            render_js=settings.get("render_js", False))
+            render_js=settings.get("render_js", False),
+            rules_text=settings.get("rules_text", ""), rules_only=bool(settings.get("rules_only")))
         snapshot = first_folder / "snapshot.json"
         snapshot.write_text(json.dumps(site_export.site_to_dict(site), ensure_ascii=False), encoding="utf-8")
         site_schedule.mark_run(schedule, "First run saved", str(snapshot))
@@ -387,6 +412,7 @@ class SiteDataMixin:
             "url": schedule.url, "folder": Path(schedule.folder), "formats": schedule.formats,
             "follow": schedule.follow, "max_pages": schedule.max_pages,
             "respect_robots": schedule.respect_robots, "render_js": schedule.render_js,
+            "rules_text": schedule.rules_text, "rules_only": schedule.rules_only,
             "schedule_id": schedule.id, "last_json": schedule.last_json})
 
     def _site_scheduled_run_finished(self, settings: dict, outcome) -> None:

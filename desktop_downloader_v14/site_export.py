@@ -91,6 +91,9 @@ def _summary_rows(site: SiteData) -> list[list[str]]:
         for key in ("og:site_name", "og:type", "author", "article:published_time", "canonical"):
             if first.meta.get(key):
                 rows.append([key, first.meta[key]])
+    for table in site.datasets:
+        if table.confidence >= 0:
+            rows.append([f"Table: {table.name}", f"Confidence {round(table.confidence * 100)}% ({table.reason})"])
     rows += [["Note", n] for n in site.notes]
     return rows
 
@@ -168,6 +171,7 @@ def site_to_dict(site: SiteData) -> dict:
         "notes": site.notes,
         "tables": [
             {"name": t.name, "kind": t.kind, "source": t.source, "columns": t.headers,
+             "confidence": t.confidence if t.confidence >= 0 else None, "confidence_reason": t.reason,
              "rows": [dict(zip(t.headers, row)) for row in t.rows]}
             for t in site.datasets
         ],
@@ -220,6 +224,8 @@ def write_markdown(site: SiteData, path: Path) -> Path:
     tables = [t for t in _all_tables(site) if t.kind not in {"links", "images"}]
     for table in tables:
         lines += [f"## {table.name}", ""]
+        if table.confidence >= 0:
+            lines += [f"_Confidence {round(table.confidence * 100)}%: {table.reason}_", ""]
         lines.append("| " + " | ".join(_md_cell(h) for h in table.headers) + " |")
         lines.append("|" + "|".join(" --- " for _ in table.headers) + "|")
         for row in table.rows[:_MD_ROW_LIMIT]:

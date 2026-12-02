@@ -859,6 +859,20 @@ TRANSLATIONS.update({
 })
 
 
+TRANSLATIONS.update({
+    'Custom rules…': {'es': 'Reglas personalizadas…', 'ur': 'حسب ضرورت اصول…', 'ar': 'قواعد مخصصة…', 'hi': 'कस्टम नियम…', 'bn': 'কাস্টম নিয়ম…'},
+    'Custom rules': {'es': 'Reglas personalizadas', 'ur': 'حسب ضرورت اصول', 'ar': 'قواعد مخصصة', 'hi': 'कस्टम नियम', 'bn': 'কাস্টম নিয়ম'},
+    'Custom rules are on': {'es': 'Reglas personalizadas activadas', 'ur': 'حسب ضرورت اصول فعال ہیں', 'ar': 'القواعد المخصصة مفعّلة', 'hi': 'कस्टम नियम चालू हैं', 'bn': 'কাস্টম নিয়ম চালু আছে'},
+    'Test on this page': {'es': 'Probar en esta página', 'ur': 'اس صفحے پر آزمائیں', 'ar': 'جرّب على هذه الصفحة', 'hi': 'इस पेज पर जाँचें', 'bn': 'এই পৃষ্ঠায় পরীক্ষা করুন'},
+    'Use these rules': {'es': 'Usar estas reglas', 'ur': 'یہ اصول استعمال کریں', 'ar': 'استخدم هذه القواعد', 'hi': 'ये नियम इस्तेमाल करें', 'bn': 'এই নিয়মগুলো ব্যবহার করুন'},
+    'Insert example': {'es': 'Insertar ejemplo', 'ur': 'مثال شامل کریں', 'ar': 'إدراج مثال', 'hi': 'उदाहरण डालें', 'bn': 'উদাহরণ যোগ করুন'},
+    'Test result': {'es': 'Resultado de la prueba', 'ur': 'ٹیسٹ کا نتیجہ', 'ar': 'نتيجة الاختبار', 'hi': 'जाँच का नतीजा', 'bn': 'পরীক্ষার ফলাফল'},
+    'Confidence': {'es': 'Confianza', 'ur': 'اعتماد', 'ar': 'الثقة', 'hi': 'भरोसा', 'bn': 'নির্ভরযোগ্যতা'},
+    'Why this confidence': {'es': 'Por qué esta confianza', 'ur': 'یہ اعتماد کیوں', 'ar': 'سبب هذه الثقة', 'hi': 'यह भरोसा क्यों', 'bn': 'কেন এই নির্ভরযোগ্যতা'},
+    'Use only my rules (hide the automatic tables)': {'es': 'Usar solo mis reglas (ocultar las tablas automáticas)', 'ur': 'صرف میرے اصول استعمال کریں (خودکار جدول چھپائیں)', 'ar': 'استخدم قواعدي فقط (إخفاء الجداول التلقائية)', 'hi': 'सिर्फ़ मेरे नियम इस्तेमाल करें (अपने-आप बनी तालिकाएँ छिपाएँ)', 'bn': 'শুধু আমার নিয়ম ব্যবহার করুন (স্বয়ংক্রিয় টেবিল লুকান)'},
+})
+
+
 def translate(text: str, language: str = "en") -> str:
     language_code = LANGUAGES.get(language, language)
     return TRANSLATIONS.get(text, {}).get(language_code, text)

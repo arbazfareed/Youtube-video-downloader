@@ -107,6 +107,8 @@ class Dataset:
     headers: list[str]
     rows: list[list[str]]
     source: str = ""               # page it came from
+    confidence: float = -1.0       # 0..1 how trustworthy the table looks; -1 = not rated
+    reason: str = ""               # plain-language why
 
 
 @dataclass
@@ -651,7 +653,35 @@ def _looks_js_only(soup: BeautifulSoup, text: str, datasets: list[Dataset]) -> b
 
 
 # ------------------------------------------------------------------- parse a page
-def parse_page(html: str, url: str, status: int = 200) -> PageData:
+_GENERIC_HEADER = re.compile(r"^(column|col|field|unnamed)[\s_-]*\d*$", re.I)
+_KIND_BASE = {"table": 0.9, "custom": 1.0, "structured": 0.9, "embedded": 0.85, "items": 0.75, "pages": 1.0}
+_KIND_WHY = {
+    "table": "a real table on the page", "custom": "your own rule", "structured": "the page's structured data",
+    "embedded": "data embedded in the page", "items": "guessed from repeated blocks on the page",
+}
+
+
+def score_dataset(dataset: Dataset) -> Dataset:
+    """Rate how much to trust a table (0..1) and say why in plain words."""
+    rows, headers = dataset.rows, dataset.headers
+    cells = sum(len(r) for r in rows) or 1
+    filled = sum(1 for r in rows for c in r if str(c).strip())
+    fill = filled / cells
+    named = sum(1 for h in headers if h.strip() and not _GENERIC_HEADER.match(h.strip())) / max(1, len(headers))
+    size = min(1.0, len(rows) / 5)
+    base = _KIND_BASE.get(dataset.kind, 0.7)
+    dataset.confidence = round(max(0.0, min(1.0, base * (0.5 * fill + 0.2 * named + 0.3 * size))), 2)
+    parts = [f"{_KIND_WHY.get(dataset.kind, 'detected automatically')}", f"{len(rows)} row(s)",
+             f"{round(fill * 100)}% of cells filled"]
+    if named < 0.7:
+        parts.append("some columns have no real name")
+    if len(rows) < 3:
+        parts.append("very few rows")
+    dataset.reason = "; ".join(parts)
+    return dataset
+
+
+def parse_page(html: str, url: str, status: int = 200, rules: list | None = None, rules_only: bool = False) -> PageData:
     """Turn one page of HTML into structured data.  Pure and offline."""
     soup = BeautifulSoup(html, "html.parser")
     page = PageData(url=url, final_url=url, status=status,
@@ -673,8 +703,19 @@ def parse_page(html: str, url: str, status: int = 200) -> PageData:
     page.images = extract_images(soup, url, page.meta)
     page.contacts = extract_contacts(soup, page.text)
     page.next_url = find_next_url(soup, url)
+    if rules:
+        import site_custom
+        custom = []
+        for dataset, note in site_custom.apply_rules(soup, url, rules):
+            if dataset is not None:
+                custom.append(dataset)
+            if note:
+                page.notes.append(note)
+        page.datasets = custom if rules_only else custom + page.datasets
     for dataset in page.datasets:
         dataset.source = url
+        if dataset.confidence < 0:
+            score_dataset(dataset)
     if _looks_login_walled(soup, page.text):
         page.notes.append("This page asks you to sign in. Only the public part could be read.")
     elif _looks_js_only(soup, page.text, page.datasets):
@@ -1059,19 +1100,22 @@ def _blocked_message(status: int, text: str) -> str:
 
 
 # --------------------------------------------------------------------- the driver
-def _page_from_response(final_url: str, status: int, content_type: str, text: str) -> PageData:
+def _page_from_response(final_url: str, status: int, content_type: str, text: str, rules: list | None = None, rules_only: bool = False) -> PageData:
     head = text.lstrip()[:1]
     if "json" in content_type or (head in "[{" and not content_type.startswith("text/html")):
         page = parse_json_response(text, final_url)
     elif "csv" in content_type:
         page = parse_csv_response(text, final_url)
     elif "html" in content_type or "xml" in content_type or not content_type or "<html" in text[:2000].casefold() or "<body" in text[:4000].casefold():
-        page = parse_page(text, final_url, status)
+        page = parse_page(text, final_url, status, rules, rules_only)
     else:
         raise ScrapeError(
             f"This link is a file ({content_type or 'unknown type'}), not a web page. Use a normal download for it.", "not_page")
     page.final_url = final_url
     page.status = status
+    for dataset in page.datasets:
+        if dataset.confidence < 0:
+            score_dataset(dataset)
     return page
 
 
@@ -1090,6 +1134,7 @@ def merge_datasets(pages: list[PageData]) -> list[Dataset]:
             key = (dataset.kind, tuple(dataset.headers))
             if key not in merged:
                 merged[key] = Dataset(dataset.name, dataset.kind, list(dataset.headers), [], dataset.source)
+                merged[key].confidence = dataset.confidence
                 sources[key], seen_rows[key] = set(), set()
                 order.append(key)
             for row in dataset.rows:
@@ -1102,6 +1147,8 @@ def merge_datasets(pages: list[PageData]) -> list[Dataset]:
     result = []
     for key in order:
         dataset = merged[key]
+        if dataset.rows and dataset.confidence >= 0:
+            score_dataset(dataset)                    # re-rate on the combined rows
         if len(sources[key]) > 1:
             dataset.headers = dataset.headers + ["Source page"]
         else:
@@ -1217,6 +1264,8 @@ def scrape(
     render_js: bool = False,
     checkpoint_path: str | None = None,
     use_sitemap: bool = True,
+    rules: list | None = None,
+    rules_only: bool = False,
 ) -> SiteData:
     """Read ``url`` (and, if asked, more pages of the same site) into a SiteData."""
     parts = urlsplit(url.strip())
@@ -1228,6 +1277,9 @@ def scrape(
     if cancelled is not None:
         fetcher.cancelled = cancelled
     checkpoint_config = {"follow": follow, "max_pages": max_pages, "render_js": bool(render_js)}
+    if rules:
+        import site_custom
+        checkpoint_config.update(rules=site_custom.signature(rules), rules_only=bool(rules_only))
     restored = _load_checkpoint(checkpoint_path, url, checkpoint_config) if checkpoint_path else None
     if restored is None:
         site = SiteData(url, fetched_at=datetime.now(timezone.utc).isoformat(timespec="seconds"))
@@ -1268,7 +1320,7 @@ def scrape(
         report(f"Reading page {len(site.pages) + 1}: {current}")
         try:
             final_url, status, content_type, text = fetcher.get(current)
-            page = _page_from_response(final_url, status, content_type, text)
+            page = _page_from_response(final_url, status, content_type, text, rules, rules_only)
         except RobotsDisallowed:
             if not site.pages:
                 raise

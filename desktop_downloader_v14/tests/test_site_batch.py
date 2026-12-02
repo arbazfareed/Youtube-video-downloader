@@ -105,6 +105,16 @@ class RunBatchTests(unittest.TestCase):
         results = self.run_batch(["https://a.test", "https://b.test", "https://c.test"], scrape, workers=1, cancelled=stop.is_set)
         self.assertEqual([r.status for r in results], ["ok", "cancelled", "cancelled"])
 
+    def test_custom_rules_are_passed_to_every_site(self):
+        got = []
+
+        def scrape(url, **kw):
+            got.append((kw.get("rules"), kw.get("rules_only")))
+            return fake_site(url)
+
+        self.run_batch(["https://a.test", "https://b.test"], scrape, rules=["R"], rules_only=True)
+        self.assertEqual(got, [(["R"], True)] * 2)
+
     def test_robots_refusal_is_skipped_and_reported(self):
         def scrape(url, **kw):
             raise RobotsDisallowed(url)
