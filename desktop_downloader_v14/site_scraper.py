@@ -40,6 +40,7 @@ from urllib import robotparser
 from urllib.parse import urldefrag, urljoin, urlsplit
 
 import requests
+import site_discovery
 from bs4 import BeautifulSoup, Tag
 
 USER_AGENT_TOKEN = "SmartDownloader"
@@ -50,6 +51,7 @@ BROWSER_UA = (
 MAX_PAGE_BYTES = 8 * 1024 * 1024
 MAX_CRAWL_BYTES = 64 * 1024 * 1024
 MAX_CRAWL_SECONDS = 300.0
+MAX_QUEUED_URLS = 5000
 MAX_TEXT_CHARS = 200_000
 MAX_LINKS = 2000
 MAX_IMAGES = 1000
@@ -1171,6 +1173,7 @@ def scrape(
     fetcher: Fetcher | None = None,
     render_js: bool = False,
     checkpoint_path: str | None = None,
+    use_sitemap: bool = True,
 ) -> SiteData:
     """Read ``url`` (and, if asked, more pages of the same site) into a SiteData."""
     parts = urlsplit(url.strip())
@@ -1189,6 +1192,20 @@ def scrape(
         seen: set[str] = set()
     else:
         site, queue, seen = restored
+    keys: set[str] = {site_discovery.site_key(u) for u in (*seen, *queue)}
+    read_keys: set[str] = {site_discovery.site_key(p.final_url or p.url) for p in site.pages}
+    sitemap_done = bool(site.pages)
+
+    def enqueue(target: str) -> None:
+        if (not _same_site(url, target) or _SKIP_LINK_EXT.search(urlsplit(target).path)
+                or site_discovery.is_noise_url(target) or len(queue) >= MAX_QUEUED_URLS):
+            return
+        key = site_discovery.site_key(target)
+        if key in keys:
+            return
+        keys.add(key)
+        queue.append(site_discovery.normalize_url(target))
+
     started_at = time.monotonic()
     report = progress or (lambda _msg: None)
     while queue and len(site.pages) < max_pages:
@@ -1222,16 +1239,30 @@ def scrape(
                 raise
             site.notes.append(f"Could not read {current}: {error}")
             continue
-        site.pages.append(page)
+        final_key = site_discovery.site_key(final_url)
+        canonical = page.meta.get("canonical", "")
+        canonical_key = site_discovery.site_key(canonical) if canonical and _same_site(url, canonical) else final_key
         seen.add(final_url)
+        keys.update({final_key, canonical_key})
+        if follow == "site" and (final_key in read_keys or canonical_key in read_keys):
+            site.notes.append(f"Skipped a duplicate of a page already read: {final_url}")
+            continue                                  # same page under another address
+        read_keys.update({final_key, canonical_key})
+        site.pages.append(page)
         if follow == "next" and page.next_url and page.next_url not in seen and _same_site(url, page.next_url):
             queue.append(page.next_url)
         elif follow == "site":
             for link in page.links:
-                target = link["url"]
-                if (link["type"] == "internal" and _same_site(url, target) and target not in seen
-                        and not _SKIP_LINK_EXT.search(urlsplit(target).path) and target not in queue):
-                    queue.append(target)
+                if link["type"] == "internal":
+                    enqueue(link["url"])
+            if use_sitemap and not sitemap_done:
+                sitemap_done = True
+                report("Looking for the site's sitemap…")
+                listed, sitemap_notes = site_discovery.discover_sitemap_urls(
+                    lambda address: fetcher.get(address)[3], url, _same_site)
+                for address in listed:
+                    enqueue(address)
+                site.notes.extend(sitemap_notes)
         if checkpoint_path:
             _write_checkpoint(checkpoint_path, site, queue, seen, checkpoint_config)
         if queue and len(site.pages) < max_pages:
