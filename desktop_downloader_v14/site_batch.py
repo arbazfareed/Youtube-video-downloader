@@ -35,6 +35,7 @@ class SiteResult:
     folder: str = ""
     seconds: float = 0.0
     notes: list[str] = field(default_factory=list)
+    changes: str = ""
 
 
 def parse_site_list(text: str) -> tuple[list[str], list[str]]:
@@ -96,6 +97,7 @@ def run_batch(
     rules: list | None = None,
     rules_only: bool = False,
     clean: bool = False,
+    history_db: Path | None = None,
     cancelled: Callable[[], bool] | None = None,
     on_update: Callable[[SiteResult], None] | None = None,
     scrape_fn: Callable[..., site_scraper.SiteData] | None = None,
@@ -150,6 +152,13 @@ def run_batch(
                 if problems:
                     result.notes.append(f"{len(problems)} image/file(s) could not be saved.")
             result.folder = str(folder)
+            if history_db is not None:
+                import site_history
+                key = site_history.config_key(
+                    result.url, follow, max_pages, "" if not rules else __import__("site_custom").signature(rules),
+                    rules_only, clean)
+                result.changes = site_history.compare_and_record(
+                    Path(history_db), key, result.url, site_export.site_to_dict(site), folder / "changes.md")
             result.status, result.message = "ok", ""
         except RobotsDisallowed:
             result.status, result.message = "skipped", "The site's robots.txt asks tools not to read this page."
@@ -173,14 +182,14 @@ def run_batch(
 
 
 # ----------------------------------------------------------------------- summary
-_HEADERS = ["Website", "Status", "Pages", "Tables", "Rows", "Folder", "Seconds", "Why / notes"]
+_HEADERS = ["Website", "Status", "Pages", "Tables", "Rows", "Folder", "Seconds", "Why / notes", "Changes since last run"]
 
 
 def summary_rows(results: list[SiteResult]) -> list[list[str]]:
     rows = []
     for r in results:
         why = r.message if r.status != "ok" else "; ".join(r.notes[:3])
-        rows.append([r.url, r.status, str(r.pages), str(r.tables), str(r.rows), r.folder, str(r.seconds), why])
+        rows.append([r.url, r.status, str(r.pages), str(r.tables), str(r.rows), r.folder, str(r.seconds), why, r.changes])
     return rows
 
 
@@ -226,16 +235,16 @@ def write_summary(results: list[SiteResult], folder: Path) -> list[Path]:
     for cell in sheet[1]:
         cell.font, cell.fill = Font(bold=True, color="FFFFFF"), PatternFill("solid", fgColor="2F5597")
     sheet.freeze_panes = "A2"
-    for column, width in zip("ABCDEFGH", (46, 11, 8, 8, 8, 50, 9, 70)):
+    for column, width in zip("ABCDEFGHI", (46, 11, 8, 8, 8, 50, 9, 70, 40)):
         sheet.column_dimensions[column].width = width
     xlsx_path = folder / "batch-summary.xlsx"
     workbook.save(xlsx_path)
     written.append(xlsx_path)
     md = [f"# Website batch — {datetime.now():%Y-%m-%d %H:%M}", "", describe(results), "",
-          "| Website | Status | Pages | Rows | Why / notes |", "| --- | --- | --- | --- | --- |"]
+          "| Website | Status | Pages | Rows | Why / notes | Changes |", "| --- | --- | --- | --- | --- | --- |"]
     for r in results:
         why = (r.message if r.status != "ok" else "; ".join(r.notes[:2])).replace("|", "\\|")
-        md.append(f"| {r.url} | {r.status} | {r.pages} | {r.rows} | {why} |")
+        md.append(f"| {r.url} | {r.status} | {r.pages} | {r.rows} | {why} | {r.changes.replace(chr(124), chr(92) + chr(124))} |")
     md_path = folder / "batch-summary.md"
     md_path.write_text("\n".join(md) + "\n", encoding="utf-8")
     written.append(md_path)

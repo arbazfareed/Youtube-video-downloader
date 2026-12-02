@@ -878,6 +878,11 @@ TRANSLATIONS.update({
 })
 
 
+TRANSLATIONS.update({
+    'SQLite database (.sqlite)': {'es': 'Base de datos SQLite (.sqlite)', 'ur': 'SQLite ڈیٹابیس (.sqlite)', 'ar': 'قاعدة بيانات SQLite (.sqlite)', 'hi': 'SQLite डेटाबेस (.sqlite)', 'bn': 'SQLite ডেটাবেস (.sqlite)'},
+})
+
+
 def translate(text: str, language: str = "en") -> str:
     language_code = LANGUAGES.get(language, language)
     return TRANSLATIONS.get(text, {}).get(language_code, text)

@@ -57,7 +57,7 @@ def mark_run(schedule: Schedule, result: str, last_json: str = "", now: float | 
         schedule.last_json = last_json
 
 
-_KEY_CANDIDATES = ("link", "url", "id", "sku", "title", "name")
+_KEY_CANDIDATES = ("link", "url", "id", "sku", "title", "name", "item", "product", "model", "headline")
 _IGNORED_COLUMNS = {"Source page"}
 
 

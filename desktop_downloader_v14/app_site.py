@@ -89,9 +89,11 @@ class SiteDataMixin:
 
         ttk.Label(body, text=self._t("Save as"), style="Section.TLabel").grid(row=7, column=0, sticky="w")
         chosen = {f: tk.BooleanVar(value=f in {"xlsx", "json", "md"}) for f in site_export.FORMATS}
-        for row, fmt in enumerate(site_export.FORMATS, start=8):
-            ttk.Checkbutton(body, text=self._t(site_export.FORMAT_LABELS[fmt]), variable=chosen[fmt]).grid(
-                row=row, column=0, sticky="w")
+        format_grid = ttk.Frame(body)
+        format_grid.grid(row=8, column=0, sticky="w")
+        for number, fmt in enumerate(site_export.FORMATS):
+            ttk.Checkbutton(format_grid, text=self._t(site_export.FORMAT_LABELS[fmt]), variable=chosen[fmt]).grid(
+                row=number // 2, column=number % 2, sticky="w", padx=(0, 18))
         robots = tk.BooleanVar(value=True)
         ttk.Checkbutton(
             body, text=self._t("Respect the site's robots.txt (recommended)"), variable=robots).grid(
@@ -215,6 +217,17 @@ class SiteDataMixin:
                     if problems:
                         site.notes.append(f"{len(problems)} image/file(s) could not be saved, e.g. {problems[0]}")
                 change_text = ""
+                if not settings.get("schedule_id") and settings.get("compare", True):
+                    import site_history
+                    key = site_history.config_key(
+                        settings["url"], settings["follow"], settings["max_pages"],
+                        site_custom.signature(rules), bool(settings.get("rules_only")), bool(settings.get("clean")))
+                    change_text = site_history.compare_and_record(
+                        Path(settings["folder"]) / site_history.DB_NAME, key, settings["url"],
+                        site_export.site_to_dict(site), folder / "changes.md")
+                    if (folder / "changes.md").is_file():
+                        files.append(folder / "changes.md")
+                    settings["_history_text"] = change_text
                 if settings.get("schedule_id"):
                     snapshot = folder / "snapshot.json"
                     current = site_export.site_to_dict(site)
@@ -368,7 +381,10 @@ class SiteDataMixin:
         self.progress_summary.set(f"{self._t('Website data saved')}: {folder}")
         self._set_link_feedback(
             f"{self._t('Website data saved')}: {site.summary()}\n{folder}")
+        history_text = settings.get("_history_text", "")
         notes = ("\n\n" + "\n".join(site.notes[:4])) if site.notes else ""
+        if history_text:
+            notes = f"\n\n{history_text}" + notes
         if messagebox.askyesno(
                 self._t("Website data saved"),
                 f"{site.summary()}.\n\n{len(files)} file(s) in:\n{folder}{notes}\n\n{self._t('Open the folder now?')}",
