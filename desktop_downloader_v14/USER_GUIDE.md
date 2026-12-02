@@ -132,3 +132,12 @@ When you choose "other pages of the same website", the app now:
 - drops a page that says (`rel=canonical`) it is just another address of a page it already read.
 
 Skipped duplicates are listed in the notes. Page limits and delays still apply.
+
+### Many websites at once
+
+In **Website data**, paste several links (or leave the box empty), or click **Many websites…** in the options window. You can type one link per line, separate them with commas or spaces, or load a text/CSV file. Bare names like `example.com` work too, and duplicates are removed.
+
+- Different websites are read at the same time (1–6, default 3). Pages of the *same* website are always read one after another with a pause, so one site is never hammered.
+- Each website gets its own folder with the formats you chose, and the batch folder gets `batch-summary.xlsx / .csv / .md` showing, for every link, what was saved or exactly why not.
+- A website that fails, is blocked, or asks not to be read (robots.txt) never stops the others. Press **Stop** to finish early; sites already saved are kept.
+- Up to 500 links per batch. The same limits apply as for one site: no sign-in, no CAPTCHA solving, no getting around blocks.

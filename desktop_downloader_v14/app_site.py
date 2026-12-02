@@ -12,6 +12,7 @@ import json
 import time
 
 import site_assets
+import site_batch
 import site_export
 import site_schedule
 import site_scraper
@@ -33,14 +34,24 @@ class SiteDataMixin:
     def _start_site_scrape(self, raw_url: str) -> None:
         from link_compatibility import normalize_link_text
 
-        url = normalize_link_text(raw_url) if raw_url.strip() else ""
+        folder_text = self.destination.get().strip()
+        urls, _problems = site_batch.parse_site_list(raw_url)
+        # Nothing pasted, or several links pasted: the many-websites window.
+        if len(urls) > 1 or not raw_url.strip():
+            if not folder_text:
+                messagebox.showerror(
+                    self._t("Choose a folder"),
+                    self._t("Select where the data files should be saved."), parent=self.root)
+                return
+            self._site_batch_dialog("\n".join(urls), Path(folder_text).expanduser())
+            return
+        url = normalize_link_text(raw_url)
         parts = urlsplit(url)
         if parts.scheme.lower() not in {"http", "https"} or not parts.hostname:
             messagebox.showerror(
                 self._t("Invalid page link"),
                 self._t("Enter a valid public HTTP or HTTPS page link."), parent=self.root)
             return
-        folder_text = self.destination.get().strip()
         if not folder_text:
             messagebox.showerror(
                 self._t("Choose a folder"),
@@ -108,7 +119,13 @@ class SiteDataMixin:
 
         buttons = ttk.Frame(body)
         buttons.grid(row=18, column=0, sticky="e", pady=(14, 0))
-        ttk.Button(buttons, text=self._t("Scheduled…"), command=self._site_schedule_window).pack(side="left", padx=(0, 40))
+        ttk.Button(buttons, text=self._t("Scheduled…"), command=self._site_schedule_window).pack(side="left", padx=(0, 8))
+
+        def many() -> None:
+            dialog.destroy()
+            self._site_batch_dialog(url, folder)
+
+        ttk.Button(buttons, text=self._t("Many websites…"), command=many).pack(side="left", padx=(0, 30))
 
         def start() -> None:
             formats = [f for f, var in chosen.items() if var.get()]
