@@ -145,3 +145,9 @@ In **Website data**, paste several links (or leave the box empty), or click **Ma
 ### Saved images and documents
 
 Besides the files, the app writes `assets.csv` listing each saved file, where it came from, its size and a fingerprint. The same file found under different addresses is saved once. Every download address is checked as public before it is fetched (also after redirects), each file is limited to 50 MB, and one site's images and documents to 1 GB in total.
+
+### Bigger crawls, politely
+
+- Up to **1000 pages** per website (the time allowance grows with the page limit, up to 30 minutes).
+- If the site's `robots.txt` has a **Crawl-delay**, the app waits at least that long between pages (up to 30 s). If the site is slow or answers "too many requests", the app slows down by itself. A note in the results says when this happened.
+- A stopped or interrupted crawl saves its place every 10 pages (or 15 seconds) and continues where it left off next time, without reading pages twice.
