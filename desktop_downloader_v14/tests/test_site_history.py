@@ -5,6 +5,7 @@ import sys
 import tempfile
 import threading
 import unittest
+from contextlib import closing
 from pathlib import Path
 from unittest import mock
 
@@ -116,7 +117,8 @@ class HistoryTests(unittest.TestCase):
     def test_only_the_newest_runs_are_kept(self):
         for i in range(site_history.KEEP_RUNS + 5):
             site_history.record_run(self.db, "k", "http://x/", snapshot([("Pen", str(i))]))
-        count = sqlite3.connect(self.db).execute("SELECT COUNT(*) FROM runs").fetchone()[0]
+        with closing(sqlite3.connect(self.db)) as conn:
+            count = conn.execute("SELECT COUNT(*) FROM runs").fetchone()[0]
         self.assertEqual(count, site_history.KEEP_RUNS)
         self.assertEqual(site_history.last_run(self.db, "k")[0]["tables"][0]["rows"][0]["Price"], str(site_history.KEEP_RUNS + 4))
 

@@ -5,6 +5,7 @@ import gzip
 import hashlib
 import json
 import sqlite3
+from contextlib import closing
 from datetime import datetime, timezone
 from pathlib import Path
 
@@ -24,11 +25,14 @@ def config_key(url: str, follow: str, max_pages: int, rules_signature: str = "",
 def _connect(path: Path) -> sqlite3.Connection:
     path.parent.mkdir(parents=True, exist_ok=True)
     conn = sqlite3.connect(str(path), timeout=20)
-    conn.execute("PRAGMA journal_mode=WAL")
-    conn.execute(
-        "CREATE TABLE IF NOT EXISTS runs (id INTEGER PRIMARY KEY AUTOINCREMENT, key TEXT NOT NULL, url TEXT NOT NULL,"
-        " taken_at TEXT NOT NULL, summary TEXT, snapshot BLOB NOT NULL)")
-    conn.execute("CREATE INDEX IF NOT EXISTS runs_key ON runs(key, id)")
+    try:
+        conn.execute(
+            "CREATE TABLE IF NOT EXISTS runs (id INTEGER PRIMARY KEY AUTOINCREMENT, key TEXT NOT NULL, url TEXT NOT NULL,"
+            " taken_at TEXT NOT NULL, summary TEXT, snapshot BLOB NOT NULL)")
+        conn.execute("CREATE INDEX IF NOT EXISTS runs_key ON runs(key, id)")
+    except sqlite3.Error:
+        conn.close()                    # a corrupt file must not stay open (Windows would lock it)
+        raise
     return conn
 
 
@@ -41,7 +45,7 @@ def _slim(current: dict) -> dict:
 def last_run(db_path: Path, key: str) -> tuple[dict, str] | None:
     """(snapshot, when) of the newest earlier run with these settings, or None."""
     try:
-        with _connect(Path(db_path)) as conn:
+        with closing(_connect(Path(db_path))) as conn:          # `with conn` alone would leave the file open (locked on Windows)
             row = conn.execute("SELECT snapshot, taken_at FROM runs WHERE key=? ORDER BY id DESC LIMIT 1", (key,)).fetchone()
         if not row:
             return None
