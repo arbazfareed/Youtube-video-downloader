@@ -571,7 +571,7 @@ class TranslationTests(unittest.TestCase):
         from localization import LANGUAGES, translate
         for text in ("Website data", "Get data", "How much to read", "Repeat", "Run now", "Scheduled…",
                      "Stop repeating", "Website data saved", "Open the folder now?", "Also save the images",
-                     "Many websites…", "SQLite database (.sqlite)", "Clean the data (tidy spaces, real numbers and dates, merge repeated rows)", "Custom rules…", "Test on this page", "Use these rules", "Confidence", "Insert example", "Load from a file…", "Getting website data", "Open folder", "Saved", "Failed"):
+                     "Many websites…", "Use the site's public data feed when it has one (Shopify, WooCommerce, WordPress)", "SQLite database (.sqlite)", "Clean the data (tidy spaces, real numbers and dates, merge repeated rows)", "Custom rules…", "Test on this page", "Use these rules", "Confidence", "Insert example", "Load from a file…", "Getting website data", "Open folder", "Saved", "Failed"):
             for language in LANGUAGES:
                 if language != "English":
                     self.assertNotEqual(translate(text, language), text, (text, language))
@@ -853,6 +853,7 @@ class AppFlowTests(unittest.TestCase):
         with mock.patch.object(self.app, "_run_site_scrape", side_effect=captured.append):
             go.invoke()
         self.assertTrue(captured[0]["clean"])
+        self.assertTrue(captured[0]["use_feeds"])
 
     def test_second_run_says_what_changed_and_writes_changes_md(self):
         from unittest import mock

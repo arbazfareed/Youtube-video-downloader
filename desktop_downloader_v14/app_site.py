@@ -124,16 +124,20 @@ class SiteDataMixin:
         ttk.Checkbutton(
             body, text=self._t("Clean the data (tidy spaces, real numbers and dates, merge repeated rows)"),
             variable=clean).grid(row=18, column=0, sticky="w", pady=(6, 0))
+        feeds = tk.BooleanVar(value=True)
+        ttk.Checkbutton(
+            body, text=self._t("Use the site's public data feed when it has one (Shopify, WooCommerce, WordPress)"),
+            variable=feeds).grid(row=19, column=0, sticky="w", pady=(2, 0))
         rules_state = {"text": "", "only": False}
         rules_label = tk.StringVar(value="")
-        ttk.Label(body, textvariable=rules_label, style="Hint.TLabel").grid(row=19, column=0, sticky="w")
+        ttk.Label(body, textvariable=rules_label, style="Hint.TLabel").grid(row=20, column=0, sticky="w")
 
         def set_rules(text: str, only: bool) -> None:
             rules_state.update(text=text, only=only)
             rules_label.set(self._t("Custom rules are on") if text else "")
 
         buttons = ttk.Frame(body)
-        buttons.grid(row=20, column=0, sticky="e", pady=(14, 0))
+        buttons.grid(row=21, column=0, sticky="e", pady=(14, 0))
         ttk.Button(buttons, text=self._t("Custom rules…"), command=lambda: self._site_rules_dialog(
             dialog, rules_state["text"], rules_state["only"], url, set_rules)).pack(side="left", padx=(0, 8))
         ttk.Button(buttons, text=self._t("Scheduled…"), command=self._site_schedule_window).pack(side="left", padx=(0, 8))
@@ -157,7 +161,7 @@ class SiteDataMixin:
                 "url": url, "folder": folder, "formats": formats,
                 "follow": scope.get(), "max_pages": count if scope.get() != "none" else 1,
                 "respect_robots": robots.get(), "render_js": render.get(), "repeat": repeat.get(), "images": get_images.get(), "documents": get_files.get(), "preview": True,
-                "rules_text": rules_state["text"], "rules_only": rules_state["only"], "clean": clean.get(),
+                "rules_text": rules_state["text"], "rules_only": rules_state["only"], "clean": clean.get(), "use_feeds": feeds.get(),
             }
             dialog.destroy()
             self._run_site_scrape(settings)
@@ -199,7 +203,7 @@ class SiteDataMixin:
                         settings["url"], follow=settings["follow"], max_pages=settings["max_pages"],
                         headers=headers, respect_robots=settings["respect_robots"], render_js=settings.get("render_js", False),
                         checkpoint_path=str(checkpoint), rules=rules or None, rules_only=bool(settings.get("rules_only")),
-                        clean=bool(settings.get("clean")),
+                        clean=bool(settings.get("clean")), use_feeds=bool(settings.get("use_feeds")),
                         progress=lambda msg: state.__setitem__("message", msg), cancelled=cancel.is_set)
                     if not (site.datasets or any(p.text for p in site.pages)):
                         raise ScrapeError(
@@ -405,7 +409,7 @@ class SiteDataMixin:
             max_pages=settings["max_pages"], respect_robots=settings["respect_robots"],
             render_js=settings.get("render_js", False),
             rules_text=settings.get("rules_text", ""), rules_only=bool(settings.get("rules_only")),
-            clean=bool(settings.get("clean")))
+            clean=bool(settings.get("clean")), use_feeds=bool(settings.get("use_feeds")))
         snapshot = first_folder / "snapshot.json"
         snapshot.write_text(json.dumps(site_export.site_to_dict(site), ensure_ascii=False), encoding="utf-8")
         site_schedule.mark_run(schedule, "First run saved", str(snapshot))
@@ -434,7 +438,7 @@ class SiteDataMixin:
             "url": schedule.url, "folder": Path(schedule.folder), "formats": schedule.formats,
             "follow": schedule.follow, "max_pages": schedule.max_pages,
             "respect_robots": schedule.respect_robots, "render_js": schedule.render_js,
-            "rules_text": schedule.rules_text, "rules_only": schedule.rules_only, "clean": schedule.clean,
+            "rules_text": schedule.rules_text, "rules_only": schedule.rules_only, "clean": schedule.clean, "use_feeds": schedule.use_feeds,
             "schedule_id": schedule.id, "last_json": schedule.last_json})
 
     def _site_scheduled_run_finished(self, settings: dict, outcome) -> None:

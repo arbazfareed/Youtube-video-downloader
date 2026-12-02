@@ -173,3 +173,9 @@ IDs, codes, phone numbers and values like "16 GB" are never turned into numbers.
 
 - **Every run now compares itself with the previous run** of the same link and the same settings (the app keeps the last 10 in a small hidden file, `.website-history.sqlite`, in your destination folder). The saved-dialog says e.g. "3 new, 1 gone, 2 changed", and a `changes.md` file lists exactly which rows. In many-website batches, the summary gets a "Changes since last run" column. Runs with different settings (for example cleaned and not cleaned) are never compared with each other. If the history file cannot be used, the scrape still works and just skips the comparison. Tip: save the same set of tables each time, otherwise unticked tables show up as "gone".
 - **SQLite database (.sqlite)** is a new Save-as choice: one real SQL table per table found (numbers stored as numbers, empty cells as NULL), plus `_tables`, `_columns` (the original column names) and `_site`. Open it with DB Browser for SQLite, Python, Power BI, Excel's data connectors, etc.
+
+### Shopify, WooCommerce and WordPress sites
+
+If the first page looks like a **Shopify**, **WooCommerce** or **WordPress** site and you chose more than one page, the app also reads the site's own public data feed — the same list the site's apps use. You get one extra table with every product (title, vendor, price, compare-at price, stock, SKU, tags, link, image, dates) or every post (title, dates, summary, link), instead of a guess from the page layout. Shopify collection links read only that collection.
+
+It uses the same polite rules as pages: robots.txt is obeyed (if the feed is not allowed, pages are used and a note says so), delays apply, and at most 2000 items are read. If the feed is missing, private or blocked, nothing breaks — normal page reading stands. Untick **Use the site's public data feed** to turn it off. Older repeating schedules keep page reading so their comparisons stay valid.

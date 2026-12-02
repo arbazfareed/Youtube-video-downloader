@@ -121,6 +121,11 @@ class RunBatchTests(unittest.TestCase):
         self.run_batch(["https://b.test"], lambda url, **kw: got.append(kw.get("clean")) or fake_site(url))
         self.assertEqual(got, [True, None])
 
+    def test_feed_flag_reaches_the_scraper(self):
+        got = []
+        self.run_batch(["https://a.test"], lambda url, **kw: got.append(kw.get("use_feeds")) or fake_site(url), use_feeds=True)
+        self.assertEqual(got, [True])
+
     def test_robots_refusal_is_skipped_and_reported(self):
         def scrape(url, **kw):
             raise RobotsDisallowed(url)

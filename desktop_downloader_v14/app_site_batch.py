@@ -93,6 +93,9 @@ class SiteBatchMixin:
         clean = tk.BooleanVar(value=True)
         ttk.Checkbutton(body, text=self._t("Clean the data (tidy spaces, real numbers and dates, merge repeated rows)"),
                         variable=clean).grid(row=15, column=0, sticky="w", pady=(6, 0))
+        feeds = tk.BooleanVar(value=True)
+        ttk.Checkbutton(body, text=self._t("Use the site's public data feed when it has one (Shopify, WooCommerce, WordPress)"),
+                        variable=feeds).grid(row=18, column=0, sticky="w")
         ttk.Label(body, text=self._t(
             "Each website gets its own folder, plus one summary of what worked and what did not. "
             "A website that fails never stops the others. Pages of the same website are read one at a time."),
@@ -100,7 +103,7 @@ class SiteBatchMixin:
         ttk.Label(body, text=f"{self._t('Files go to')}: {folder}", wraplength=520).grid(row=14, column=0, sticky="w", pady=(4, 0))
 
         buttons = ttk.Frame(body)
-        buttons.grid(row=17, column=0, sticky="e", pady=(12, 0))
+        buttons.grid(row=19, column=0, sticky="e", pady=(12, 0))
 
         def start() -> None:
             urls, _problems = site_batch.parse_site_list(box.get("1.0", "end-1c"))
@@ -119,7 +122,7 @@ class SiteBatchMixin:
             settings = {
                 "urls": urls, "folder": folder, "formats": formats, "follow": scope.get(),
                 "max_pages": count if scope.get() != "none" else 1, "workers": workers,
-                "respect_robots": robots.get(), "images": images.get(), "documents": docs.get(), "clean": clean.get(),
+                "respect_robots": robots.get(), "images": images.get(), "documents": docs.get(), "clean": clean.get(), "use_feeds": feeds.get(),
             }
             dialog.destroy()
             self._run_site_batch(settings)
@@ -185,7 +188,7 @@ class SiteBatchMixin:
                 final = site_batch.run_batch(
                     settings["urls"], folder / "sites", follow=settings["follow"], max_pages=settings["max_pages"],
                     formats=settings["formats"], respect_robots=settings["respect_robots"], headers=headers,
-                    images=settings["images"], documents=settings["documents"], workers=settings["workers"], clean=bool(settings.get("clean")),
+                    images=settings["images"], documents=settings["documents"], workers=settings["workers"], clean=bool(settings.get("clean")), use_feeds=bool(settings.get("use_feeds")),
                     history_db=Path(settings["folder"]) / site_history.DB_NAME,
                     cancelled=cancel.is_set, on_update=on_update)
                 folder.mkdir(parents=True, exist_ok=True)
