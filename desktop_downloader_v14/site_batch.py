@@ -93,6 +93,8 @@ def run_batch(
     documents: bool = False,
     workers: int = 3,
     gap: float = 1.0,
+    rules: list | None = None,
+    rules_only: bool = False,
     cancelled: Callable[[], bool] | None = None,
     on_update: Callable[[SiteResult], None] | None = None,
     scrape_fn: Callable[..., site_scraper.SiteData] | None = None,
@@ -129,7 +131,8 @@ def run_batch(
 
         try:
             site = scrape_fn(result.url, follow=follow, max_pages=max_pages, headers=headers,
-                             respect_robots=respect_robots, progress=progress, cancelled=stop)
+                             respect_robots=respect_robots, progress=progress, cancelled=stop,
+                             **({"rules": rules, "rules_only": rules_only} if rules else {}))
             if not (site.datasets or any(p.text for p in site.pages)):
                 raise ScrapeError(" ".join(site.notes) or "No readable data was found.", "empty")
             result.pages = len(site.pages)

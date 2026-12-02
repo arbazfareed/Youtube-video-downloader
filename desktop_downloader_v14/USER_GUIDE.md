@@ -151,3 +151,9 @@ Besides the files, the app writes `assets.csv` listing each saved file, where it
 - Up to **1000 pages** per website (the time allowance grows with the page limit, up to 30 minutes).
 - If the site's `robots.txt` has a **Crawl-delay**, the app waits at least that long between pages (up to 30 s). If the site is slow or answers "too many requests", the app slows down by itself. A note in the results says when this happened.
 - A stopped or interrupted crawl saves its place every 10 pages (or 15 seconds) and continues where it left off next time, without reading pages twice.
+
+### Custom rules and confidence
+
+When automatic detection picks the wrong thing, tell the app what you want: in the options window click **Custom rules…**, write one line per column (`Price: .cost`), and click **Test on this page** to see the rows before you scrape. Add `@href` or `@src` to read a link or image address, `items: .card` to get one row per card, and `table: Name` to name the result. **Use only my rules** hides the automatic tables. Rules are also kept for repeating (scheduled) runs. Selectors are what the browser's Inspect panel gives you.
+
+Every table now has a **Confidence** score (0–100%) and a plain reason, shown in the preview window, in the Summary sheet, the Markdown and the JSON. Tables the app is unsure about start unticked in the preview; you can still tick them.

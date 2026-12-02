@@ -21,6 +21,8 @@ class Schedule:
     max_pages: int = 1
     respect_robots: bool = True
     render_js: bool = False
+    rules_text: str = ""
+    rules_only: bool = False
     id: str = field(default_factory=lambda: uuid.uuid4().hex[:8])
     next_run: float = 0.0
     last_run: float = 0.0
