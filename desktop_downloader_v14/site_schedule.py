@@ -23,6 +23,7 @@ class Schedule:
     render_js: bool = False
     rules_text: str = ""
     rules_only: bool = False
+    clean: bool = False             # old schedules keep raw values so their snapshots stay comparable
     id: str = field(default_factory=lambda: uuid.uuid4().hex[:8])
     next_run: float = 0.0
     last_run: float = 0.0

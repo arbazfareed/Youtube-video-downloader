@@ -571,7 +571,7 @@ class TranslationTests(unittest.TestCase):
         from localization import LANGUAGES, translate
         for text in ("Website data", "Get data", "How much to read", "Repeat", "Run now", "Scheduled…",
                      "Stop repeating", "Website data saved", "Open the folder now?", "Also save the images",
-                     "Many websites…", "Custom rules…", "Test on this page", "Use these rules", "Confidence", "Insert example", "Load from a file…", "Getting website data", "Open folder", "Saved", "Failed"):
+                     "Many websites…", "Clean the data (tidy spaces, real numbers and dates, merge repeated rows)", "Custom rules…", "Test on this page", "Use these rules", "Confidence", "Insert example", "Load from a file…", "Getting website data", "Open folder", "Saved", "Failed"):
             for language in LANGUAGES:
                 if language != "English":
                     self.assertNotEqual(translate(text, language), text, (text, language))
@@ -823,6 +823,36 @@ class AppFlowTests(unittest.TestCase):
         self.assertIn("T: 4 row(s)", results.get("1.0", "end"))
         button("Use these rules").invoke()
         self.assertEqual(got[0][0].splitlines()[0], "table: T")
+
+    def test_cleaning_gives_real_numbers_in_the_saved_file(self):
+        from unittest import mock
+        settings = {"url": self.base + "/shop", "folder": self.out, "formats": ["json"], "follow": "none",
+                    "max_pages": 1, "respect_robots": True, "clean": True}
+        with mock.patch("app_site.messagebox.askyesno", return_value=False):
+            self.app._run_site_scrape(settings)
+            self._pump(4)
+        data = json.loads(next(self.out.rglob("*.json")).read_text(encoding="utf-8"))
+        items = next(t for t in data["tables"] if t["kind"] == "items")
+        prices = [r["price"] for r in items["rows"]]
+        self.assertEqual(prices[:3], [799.0, 999.0, 1249.5])
+        self.assertTrue(any("Cleaned" in n for n in data["notes"]))
+
+    def test_options_window_offers_cleaning_by_default(self):
+        from unittest import mock
+        captured = []
+        self.app._site_options_dialog(self.base + "/shop", self.out)
+        dialog = [w for w in self.root.winfo_children() if w.winfo_class() == "Toplevel"][-1]
+        self._pump(0.2)
+
+        def walk(widget):
+            yield widget
+            for child in widget.winfo_children():
+                yield from walk(child)
+
+        go = [w for w in walk(dialog) if w.winfo_class() == "TButton" and str(w.cget("text")) == "Get data"][0]
+        with mock.patch.object(self.app, "_run_site_scrape", side_effect=captured.append):
+            go.invoke()
+        self.assertTrue(captured[0]["clean"])
 
     def test_bad_link_is_refused_before_anything_happens(self):
         from unittest import mock

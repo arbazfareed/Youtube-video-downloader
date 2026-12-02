@@ -115,6 +115,12 @@ class RunBatchTests(unittest.TestCase):
         self.run_batch(["https://a.test", "https://b.test"], scrape, rules=["R"], rules_only=True)
         self.assertEqual(got, [(["R"], True)] * 2)
 
+    def test_clean_flag_reaches_the_scraper(self):
+        got = []
+        self.run_batch(["https://a.test"], lambda url, **kw: got.append(kw.get("clean")) or fake_site(url), clean=True)
+        self.run_batch(["https://b.test"], lambda url, **kw: got.append(kw.get("clean")) or fake_site(url))
+        self.assertEqual(got, [True, None])
+
     def test_robots_refusal_is_skipped_and_reported(self):
         def scrape(url, **kw):
             raise RobotsDisallowed(url)

@@ -157,3 +157,14 @@ Besides the files, the app writes `assets.csv` listing each saved file, where it
 When automatic detection picks the wrong thing, tell the app what you want: in the options window click **Custom rules…**, write one line per column (`Price: .cost`), and click **Test on this page** to see the rows before you scrape. Add `@href` or `@src` to read a link or image address, `items: .card` to get one row per card, and `table: Name` to name the result. **Use only my rules** hides the automatic tables. Rules are also kept for repeating (scheduled) runs. Selectors are what the browser's Inspect panel gives you.
 
 Every table now has a **Confidence** score (0–100%) and a plain reason, shown in the preview window, in the Summary sheet, the Markdown and the JSON. Tables the app is unsure about start unticked in the preview; you can still tick them.
+
+### Clean the data
+
+With **Clean the data** ticked (the default), each table is tidied before saving:
+
+- extra spaces, invisible characters and leftover `&amp;` codes are removed; `N/A`, `-`, `null` become empty cells, and empty rows/columns are dropped;
+- prices like `$1,249.50`, `Rs 1,249` or `1.249,50 €` become **real numbers** (Excel can sum and sort them; JSON gets numbers), with the currency kept in an extra "… currency" column;
+- dates like `March 5, 2024` become `2024-03-05` (real dates in Excel). `05/03/2024` is only converted when the column proves whether it is day-first or month-first;
+- repeated rows are merged: exact repeats, and rows with the same link (or title) that do not contradict each other (a row missing the price borrows it from the other). Rows with different values are kept apart.
+
+IDs, codes, phone numbers and values like "16 GB" are never turned into numbers. What was changed is listed in the notes. Untick the option to keep the page's original text exactly. Older repeating schedules keep their original (raw) format so their comparisons stay valid.
