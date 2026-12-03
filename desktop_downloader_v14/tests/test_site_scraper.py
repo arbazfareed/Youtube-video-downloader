@@ -642,6 +642,17 @@ class AppFlowTests(unittest.TestCase):
             self.root.update()
             time.sleep(0.02)
 
+    def _pump_until(self, predicate, timeout=15, message="background scraper task did not finish"):
+        import time
+        deadline = time.monotonic() + timeout
+        while time.monotonic() < deadline:
+            self.root.update()
+            if predicate():
+                return
+            time.sleep(0.02)
+        self.root.update()
+        self.assertTrue(predicate(), message)
+
     def test_website_data_is_a_choice_and_the_sidebar_button_selects_it(self):
         self.app._select_website_data_mode()
         self.assertEqual(self.app.mode.get(), "Website data")
@@ -887,10 +898,10 @@ class AppFlowTests(unittest.TestCase):
         with mock.patch("app_site.messagebox.askyesno", side_effect=lambda *a, **k: asked.append(a[1]) or False):
             with mock.patch.object(site_scraper, "scrape", fake([("Pen", "10"), ("Ink", "30"), ("Cap", "5")])):
                 self.app._run_site_scrape(dict(settings))
-                self._pump(3)
+                self._pump_until(lambda: len(asked) >= 1, message="first history comparison did not finish")
             with mock.patch.object(site_scraper, "scrape", fake([("Pen", "12"), ("Ink", "30"), ("Cup", "7")])):
                 self.app._run_site_scrape(dict(settings))
-                self._pump(3)
+                self._pump_until(lambda: len(asked) >= 2, message="second history comparison did not finish")
         self.assertIn("First run", asked[0])
         self.assertIn("1 new, 1 gone, 1 changed", asked[1])
         folders = sorted(p for p in self.out.iterdir() if p.is_dir() and not p.name.startswith("."))
@@ -1078,7 +1089,8 @@ class ScheduledRunFlowTests(AppFlowTests):
                     "max_pages": 1, "respect_robots": True, "repeat": "Every day"}
         with mock.patch("app_site.messagebox.askyesno", return_value=False):
             self.app._run_site_scrape(settings)
-            self._pump(4)
+            self._pump_until(lambda: len(self.app._site_schedules()) == 1,
+                             message="initial scheduled scrape did not register its schedule")
         schedules = self.app._site_schedules()
         self.assertEqual(len(schedules), 1)
         self.assertEqual(schedules[0].every_minutes, 1440)
@@ -1086,7 +1098,9 @@ class ScheduledRunFlowTests(AppFlowTests):
         schedules[0].next_run = 0
         self.app._site_schedules_save(schedules)
         self.app._site_schedule_tick()
-        self._pump(4)
+        self._pump_until(lambda: bool(self.app._site_schedules()) and
+                         bool(self.app._site_schedules()[0].last_result),
+                         message="scheduled follow-up scrape did not finish")
         done = self.app._site_schedules()[0]
         self.assertIn("1 new, 1 gone, 1 changed", done.last_result)
         report = list(self.out.glob("*/changes.md"))
