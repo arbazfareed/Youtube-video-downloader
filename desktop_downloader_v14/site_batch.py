@@ -185,7 +185,8 @@ def run_batch(
             result.pages = len(site.pages)
             result.tables = len(site.datasets)
             result.rows = sum(len(d.rows) for d in site.datasets)
-            result.notes = list(site.notes)
+            result.notes = ([f"{len(site.failures)} page(s) could not be read - see the failed-pages list in its files"]
+                            if site.failures else []) + list(site.notes)
             result.message = "Writing files…"
             notify(result)
             sites_folder.mkdir(parents=True, exist_ok=True)

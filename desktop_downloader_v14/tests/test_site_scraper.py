@@ -713,6 +713,38 @@ class AppFlowTests(unittest.TestCase):
         self.assertEqual(len(got), 1)
         self.assertEqual(len(got[0]), len(site.datasets))
 
+    def test_progress_window_shows_counts_and_pause_stop_work(self):
+        import threading
+        cancel, pause = threading.Event(), threading.Event()
+        stats = {"read": 3, "limit": 10, "waiting": 7, "failed": 1}
+        state = {"message": "Reading page 4"}
+        watcher = self.app._site_progress_window(cancel, pause, stats, state)
+        watcher["update"]()
+        self._pump(0.2)
+        window = watcher["window"]
+
+        def find(root, text):
+            for child in root.winfo_children():
+                if child.winfo_class() in {"TButton", "Button"} and str(child.cget("text")) == text:
+                    return child
+                found = find(child, text)
+                if found:
+                    return found
+
+        shown = [window.tk.globalgetvar(str(w.cget("textvariable"))) for w in window.winfo_children()
+                 if w.winfo_class() == "TLabel" and str(w.cget("textvariable"))]
+        self.assertTrue(any("3 pages read" in t and "7 waiting" in t and "1 could not be read" in t for t in shown), shown)
+        find(window, "Pause").invoke()
+        self.assertTrue(pause.is_set())
+        find(window, "Resume").invoke()
+        self.assertFalse(pause.is_set())
+        find(window, "Pause").invoke()
+        find(window, "Stop").invoke()
+        self.assertTrue(cancel.is_set())
+        self.assertFalse(pause.is_set())                      # stopping releases a pause
+        watcher["close"]()
+        self.assertFalse(window.winfo_exists())
+
     def test_robots_refusal_is_respected_and_never_offers_to_override(self):
         from unittest import mock
         settings = {"url": self.base + "/private/secret", "folder": self.out, "formats": ["json"],

@@ -159,6 +159,12 @@ def write_xlsx(site: SiteData, path: Path) -> Path:
     summary.column_dimensions["B"].width = 90
     for table in _all_tables(site):
         fill(workbook.create_sheet(_sheet_name(table.name, used)), table.headers, table.rows, table.types)
+    if site.failures:
+        failed_sheet = workbook.create_sheet(_sheet_name("Failed pages", used))
+        fill(failed_sheet, ["Page", "Why it could not be read"],
+             [[f.get("url", ""), f.get("message", "")] for f in site.failures])
+        failed_sheet.column_dimensions["A"].width = 70
+        failed_sheet.column_dimensions["B"].width = 70
     if site.pages:
         text_sheet = workbook.create_sheet(_sheet_name("Text", used))
         multi = len(site.pages) > 1
@@ -189,6 +195,14 @@ def write_csv_files(site: SiteData, folder: Path) -> list[Path]:
             for row in table.rows:
                 writer.writerow([safe_cell(c) for c in row])
         written.append(path)
+    if site.failures:
+        path = folder / "failed-pages.csv"
+        with path.open("w", newline="", encoding="utf-8-sig") as handle:
+            writer = csv.writer(handle)
+            writer.writerow(["Page", "Why it could not be read"])
+            for failure in site.failures:
+                writer.writerow([safe_cell(failure.get("url", "")), safe_cell(failure.get("message", ""))])
+        written.append(path)
     return written
 
 
@@ -206,6 +220,7 @@ def site_to_dict(site: SiteData) -> dict:
         "read_on": site.fetched_at,
         "summary": site.summary(),
         "notes": site.notes,
+        "failed_pages": list(site.failures),
         "tables": [
             {"name": t.name, "kind": t.kind, "source": t.source, "columns": t.headers,
              "confidence": t.confidence if t.confidence >= 0 else None, "confidence_reason": t.reason,
@@ -245,6 +260,12 @@ def write_markdown(site: SiteData, path: Path) -> Path:
         lines.append(f"- **Description:** {first.description}")
     for note in site.notes:
         lines.append(f"- **Note:** {note}")
+    if site.failures:
+        lines.append("")
+        lines.append("## Pages that could not be read")
+        lines.append("")
+        for failure in site.failures:
+            lines.append(f"- {failure.get('url', '')} - {failure.get('message', '')}")
     lines.append("")
     for page in site.pages:
         if len(site.pages) > 1:
