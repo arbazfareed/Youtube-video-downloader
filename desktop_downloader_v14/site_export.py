@@ -23,10 +23,21 @@ _ILLEGAL_XLSX = re.compile(r"[\x00-\x08\x0b\x0c\x0e-\x1f]")
 _MD_ROW_LIMIT = 200
 
 
+_PLAIN_NUMBER = re.compile(r"[+-]?\s?\d[\d,]*(?:\.\d+)?(?:[eE][+-]?\d+)?\s?%?"
+                           r"|\+?\d[\d ()./-]{4,}\d")                  # phone-like: digits, spaces, dashes, brackets
+
+
 def safe_cell(value) -> str:
-    """Stop spreadsheet programs treating scraped text as a formula."""
+    """Stop spreadsheet programs treating scraped text as a formula.
+
+    Anything starting with = @ + - tab or CR is defused with a leading apostrophe, except text that is
+    plainly just a number ("-12.5", "+3%"): "-2+3+cmd|..." starts with a digit after the sign but is an attack."""
     text = "" if value is None else str(value)
-    if text and (text[0] in "=@" or (text[0] in "+-" and len(text) > 1 and not (text[1].isdigit() or text[1] in ". "))):
+    if not text:
+        return text
+    if text[0] in "=@\t\r":
+        return "'" + text
+    if text[0] in "+-" and len(text) > 1 and not _PLAIN_NUMBER.fullmatch(text):
         return "'" + text
     return text
 
@@ -139,7 +150,11 @@ def write_xlsx(site: SiteData, path: Path) -> Path:
 
     summary = workbook.active
     summary.title = _sheet_name("Summary", used)
-    fill(summary, ["Item", "Value"], _summary_rows(site))
+    summary_rows = _summary_rows(site)
+    cut = sum(1 for t in _all_tables(site) for row in t.rows for c in row if len(str(c)) > 32000)
+    if cut:
+        summary_rows.append(["Note", f"{cut} cell(s) were longer than Excel allows and were cut at 32,000 characters here; the JSON file has them in full."])
+    fill(summary, ["Item", "Value"], summary_rows)
     summary.freeze_panes = "A2"
     summary.column_dimensions["B"].width = 90
     for table in _all_tables(site):

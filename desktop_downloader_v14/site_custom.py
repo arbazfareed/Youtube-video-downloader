@@ -68,14 +68,15 @@ def parse_rules(text: str) -> list[Rule]:
     rules: list[Rule] = []
     current = Rule()
     started = False
+    named = False
 
     def close() -> None:
-        nonlocal current, started
+        nonlocal current, started, named
         if started:
             if not current.fields:
                 raise RuleError(f"The rule '{current.name}' has no fields. Add a line like  Title: h3 a")
             rules.append(current)
-        current, started = Rule(), False
+        current, started, named = Rule(), False, False
 
     for line_no, raw in enumerate((text or "").splitlines(), start=1):
         line = raw.strip()
@@ -93,12 +94,18 @@ def parse_rules(text: str) -> list[Rule]:
         started = True
         lowered = key.casefold()
         if lowered in {"table", "rule"}:
+            if named:
+                raise RuleError(f"Line {line_no}: '{key}:' names the result and was already used here. "
+                                f"To collect a column called {key}, call it something else, for example '{key} name'.")
+            named = True
             current.name = value[:60]
         elif lowered in {"items", "item"}:
             _check_selector(value, line_no)
             current.items = value
         else:
             attr = ""
+            if value == "@" or value.endswith(" @"):
+                raise RuleError(f"Line {line_no}: name an attribute after @, for example  @href  or  @src.")
             match = re.search(r"(?:^|\s)@([A-Za-z][\w:-]*)$", value)
             if match:
                 attr = match.group(1).casefold()

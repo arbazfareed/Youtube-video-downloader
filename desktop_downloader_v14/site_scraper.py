@@ -36,11 +36,12 @@ from collections import Counter, deque
 from dataclasses import asdict, dataclass, field
 from datetime import datetime, timezone
 from typing import Callable
-from urllib import robotparser
+from html import unescape
 from urllib.parse import urldefrag, urljoin, urlsplit
 
 import requests
 import site_discovery
+import site_robots
 from bs4 import BeautifulSoup, Tag
 
 USER_AGENT_TOKEN = "SmartDownloader"
@@ -94,10 +95,12 @@ class ScrapeError(Exception):
 
 
 class RobotsDisallowed(ScrapeError):
-    def __init__(self, url: str) -> None:
+    def __init__(self, url: str, unreachable: bool = False) -> None:
         super().__init__(
-            "This site's robots.txt asks automated tools not to read this page.", "robots")
+            "This site's robots.txt could not be loaded (its server returned an error), so to be polite the page was not read. Try again later."
+            if unreachable else "This site's robots.txt asks automated tools not to read this page.", "robots")
         self.url = url
+        self.unreachable = unreachable
 
 
 @dataclass
@@ -212,23 +215,49 @@ def _strip_noise(root: Tag) -> None:
 
 
 # --------------------------------------------------------------------- tables
+def _span(cell: Tag, name: str, limit: int) -> int:
+    try:
+        return min(limit, max(1, int(str(cell.get(name, 1)).strip() or 1)))
+    except (TypeError, ValueError):
+        return 1
+
+
 def _table_rows(table: Tag) -> list[tuple[list[str], bool, int]]:
+    """Rows of text.  A cell that spans several rows or columns is repeated / padded so every value
+    stays under the right heading (a rowspan used to shift the rest of the row to the left)."""
     rows: list[tuple[list[str], bool, int]] = []
+    carried: dict[int, list] = {}              # column -> [text, rows still to fill]
     for tr in table.find_all("tr"):
         if tr.find_parent("table") is not table:
             continue
         cells = tr.find_all(["th", "td"], recursive=False)
-        if not cells:
+        if not cells and not carried:
             continue
         row: list[str] = []
+
+        def fill_carried() -> None:
+            while len(row) in carried:
+                column = len(row)
+                text, left = carried[column]
+                row.append(text)
+                if left <= 1:
+                    del carried[column]
+                else:
+                    carried[column][1] = left - 1
+
         for cell in cells:
-            row.append(_clean(cell.get_text(" ", strip=True)))
-            try:
-                span = min(20, max(1, int(cell.get("colspan", 1))))
-            except (TypeError, ValueError):
-                span = 1
-            row.extend([""] * (span - 1))
-        if any(row):
+            fill_carried()
+            text = _clean(cell.get_text(" ", strip=True))
+            width = _span(cell, "colspan", 20)
+            height = _span(cell, "rowspan", 50)
+            start = len(row)
+            row.append(text)
+            row.extend([""] * (width - 1))
+            if height > 1:
+                for offset in range(width):
+                    carried[start + offset] = [text if offset == 0 else "", height - 1]
+        fill_carried()
+        if cells and any(row):
             rows.append((row, all(c.name == "th" for c in cells), len(cells)))
     return rows
 
@@ -682,9 +711,74 @@ def score_dataset(dataset: Dataset) -> Dataset:
     return dataset
 
 
+_TABLE_TAG = re.compile(r"<(/?)(table|thead|tbody|tfoot|tr|td|th)\b[^>]*>", re.I)
+
+
+def repair_table_markup(html: str) -> str:
+    """Close the <td>/<th>/<tr> tags that old HTML leaves open (they are legal to omit), so the table
+    parses as rows and cells instead of one deeply nested cell."""
+    low = html.casefold()
+    if low.count("<td") + low.count("<th ") + low.count("<th>") <= low.count("</td") + low.count("</th") + 0:
+        return html
+    out: list[str] = []
+    position = 0
+    stack: list[dict] = []                     # one entry per open <table>: {"cell": name|None, "row": bool}
+
+    def close_cell(state) -> None:
+        if state["cell"]:
+            out.append(f"</{state['cell']}>")
+            state["cell"] = None
+
+    def close_row(state) -> None:
+        close_cell(state)
+        if state["row"]:
+            out.append("</tr>")
+            state["row"] = False
+
+    for match in _TABLE_TAG.finditer(html):
+        out.append(html[position:match.start()])
+        position = match.end()
+        closing, name = bool(match.group(1)), match.group(2).casefold()
+        tag = match.group(0)
+        if name == "table":
+            if closing:
+                if stack:
+                    close_row(stack[-1])
+                    stack.pop()
+            else:
+                stack.append({"cell": None, "row": False})
+            out.append(tag)
+            continue
+        if not stack:
+            out.append(tag)
+            continue
+        state = stack[-1]
+        if name in {"thead", "tbody", "tfoot"}:
+            close_row(state)
+        elif name == "tr":
+            if closing:
+                close_cell(state)
+                state["row"] = False
+            else:
+                close_row(state)
+                state["row"] = True
+        else:                                   # td / th
+            if closing:
+                state["cell"] = None
+            else:
+                close_cell(state)
+                if not state["row"]:
+                    out.append("<tr>")
+                    state["row"] = True
+                state["cell"] = name
+        out.append(tag)
+    out.append(html[position:])
+    return "".join(out)
+
+
 def parse_page(html: str, url: str, status: int = 200, rules: list | None = None, rules_only: bool = False) -> PageData:
     """Turn one page of HTML into structured data.  Pure and offline."""
-    soup = BeautifulSoup(html, "html.parser")
+    soup = BeautifulSoup(repair_table_markup(html), "html.parser")
     page = PageData(url=url, final_url=url, status=status,
                     fetched_at=datetime.now(timezone.utc).isoformat(timespec="seconds"))
     title_tag = soup.find("title")
@@ -889,7 +983,7 @@ class Fetcher:
         self.respect_robots = respect_robots
         self.timeout = max(0.1, float(timeout))
         self.cancelled = cancelled or (lambda: False)
-        self._robots: dict[str, robotparser.RobotFileParser | None | bool] = {}
+        self._robots: dict[str, "site_robots.Robots | None | bool"] = {}
         self.bytes_read = 0
         self.throttled = 0              # times the site asked us to slow down (429 / 503)
         self.last_seconds = 0.0         # how long the last page took to arrive
@@ -953,6 +1047,11 @@ class Fetcher:
             raise last_error
         raise ScrapeError("The request could not be completed.", "network")
 
+    @staticmethod
+    def _origin(url: str) -> str:
+        parts = urlsplit(url)
+        return f"{parts.scheme}://{parts.netloc}"
+
     def allowed(self, url: str) -> bool:
         self._check_cancelled()
         if not self.respect_robots:
@@ -960,12 +1059,10 @@ class Fetcher:
         parts = urlsplit(url)
         origin = f"{parts.scheme}://{parts.netloc}"
         if origin not in self._robots:
-            parser = robotparser.RobotFileParser()
             try:
                 response = self._get_with_retries(origin + "/robots.txt", timeout=8)
                 if response.status_code == 200 and "html" not in response.headers.get("Content-Type", "").lower():
-                    parser.parse(response.text.splitlines())
-                    self._robots[origin] = parser
+                    self._robots[origin] = site_robots.Robots(response.content[:site_robots.MAX_BYTES].decode("utf-8-sig", errors="replace"))
                 elif response.status_code >= 500:
                     self._robots[origin] = False           # RFC 9309: server error means "do not crawl"
                 else:
@@ -977,7 +1074,7 @@ class Fetcher:
             return False
         if parser is None:
             return True
-        return parser.can_fetch(USER_AGENT_TOKEN, url) and parser.can_fetch("*", url)
+        return parser.allowed(USER_AGENT_TOKEN, url)
 
     def crawl_delay(self, url: str) -> float:
         """The site's own ``Crawl-delay`` (robots.txt), capped; 0 when none or not respecting robots."""
@@ -987,14 +1084,8 @@ class Fetcher:
         parser = self._robots.get(f"{parts.scheme}://{parts.netloc}")
         if not parser:
             return 0.0
-        for agent in (USER_AGENT_TOKEN, "*"):
-            try:
-                value = parser.crawl_delay(agent)
-            except (AttributeError, TypeError, ValueError):
-                value = None
-            if value:
-                return min(MAX_ROBOTS_CRAWL_DELAY, max(0.0, float(value)))
-        return 0.0
+        value = parser.crawl_delay(USER_AGENT_TOKEN)
+        return min(MAX_ROBOTS_CRAWL_DELAY, max(0.0, float(value))) if value else 0.0
 
     def pause_for(self, url: str, base: float) -> float:
         """Seconds to wait before the next page: the longer of our delay and the site's Crawl-delay,
@@ -1018,7 +1109,7 @@ class Fetcher:
         self._check_cancelled()
         _validate_public_url(url)
         if not self.allowed(url):
-            raise RobotsDisallowed(url)
+            raise RobotsDisallowed(url, unreachable=self._robots.get(self._origin(url)) is False)
         if self.render:
             if not find_browser():
                 raise ScrapeError(
@@ -1064,12 +1155,25 @@ class Fetcher:
         if not encoding or (encoding.casefold() == "iso-8859-1" and "charset" not in response.headers.get("Content-Type", "").casefold()):
             head = bytes(body[:4096]).decode("ascii", "ignore")
             match = re.search(r"charset\s*=\s*[\"']?([\w-]+)", head, re.I)
-            encoding = match.group(1) if match else "utf-8"
+            if match:
+                encoding = match.group(1)
+            elif bytes(body[:2]) in (b"\xff\xfe", b"\xfe\xff"):
+                encoding = "utf-16"
+            elif bytes(body[:3]) == b"\xef\xbb\xbf":
+                encoding = "utf-8-sig"
+            else:
+                try:
+                    bytes(body).decode("utf-8")
+                    encoding = "utf-8"
+                except UnicodeDecodeError:
+                    encoding = "cp1252"                 # undeclared legacy pages are almost always Windows-1252
         try:
             text = bytes(body).decode(encoding, errors="replace")
         except LookupError:
             text = bytes(body).decode("utf-8", errors="replace")
         status = response.status_code
+        if status == 503 and not _looks_blocked(text):
+            raise ScrapeError("The site is temporarily unavailable (HTTP 503). Try again later.", "http")
         if status in (401, 403, 429, 503) or (status >= 400 and _looks_blocked(text)):
             raise ScrapeError(_blocked_message(status, text), "blocked" if status != 401 else "login")
         if status == 404 or status == 410:
@@ -1101,6 +1205,21 @@ def _blocked_message(status: int, text: str) -> str:
 
 
 # --------------------------------------------------------------------- the driver
+_META_REFRESH = re.compile(
+    r"<meta[^>]+http-equiv\s*=\s*[\"']?refresh[\"']?[^>]*content\s*=\s*[\"']?\s*\d+\s*;\s*url\s*=\s*['\"]?([^\"'>\s]+)", re.I)
+
+
+def meta_refresh_target(text: str, base_url: str) -> str:
+    """Where a nearly empty 'redirect page' (<meta http-equiv=refresh>) sends the browser, or ''."""
+    match = _META_REFRESH.search(text[:6000])
+    if not match:
+        return ""
+    visible = re.sub(r"<[^>]+>", " ", re.sub(r"(?is)<(script|style).*?</\1>", " ", text))
+    if len(" ".join(visible.split())) > 400:
+        return ""                                    # a real page that also happens to carry the tag
+    return urljoin(base_url, unescape(match.group(1)))
+
+
 def _page_from_response(final_url: str, status: int, content_type: str, text: str, rules: list | None = None, rules_only: bool = False) -> PageData:
     head = text.lstrip()[:1]
     if "json" in content_type or (head in "[{" and not content_type.startswith("text/html")):
@@ -1324,6 +1443,11 @@ def scrape(
         report(f"Reading page {len(site.pages) + 1}: {current}")
         try:
             final_url, status, content_type, text = fetcher.get(current)
+            for _hop in range(2):                       # a tiny "redirecting…" page: follow it like a browser would
+                target = meta_refresh_target(text, final_url)
+                if not target or target == final_url:
+                    break
+                final_url, status, content_type, text = fetcher.get(target)
             page = _page_from_response(final_url, status, content_type, text, rules, rules_only)
         except RobotsDisallowed:
             if not site.pages:

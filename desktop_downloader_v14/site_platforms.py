@@ -59,7 +59,7 @@ def _paged(fetcher: Fetcher, url_for_page, extract, per_page: int, delay: float,
         batch = extract(data)
         if not batch:
             break
-        items.extend(batch)
+        items.extend(i for i in batch if isinstance(i, dict))          # ignore anything that is not a record
         report(f"Reading the site's data feed: {len(items)} items so far")
         if len(batch) < per_page or len(items) >= MAX_FEED_ITEMS:
             break
@@ -83,7 +83,7 @@ def _shopify(fetcher, origin: str, path: str, delay: float, report):
         images = p.get("images") or []
         tags = p.get("tags")
         rows.append([
-            p.get("title", ""), p.get("vendor", ""), p.get("product_type", ""),
+            (p.get("title") or ""), (p.get("vendor") or ""), (p.get("product_type") or ""),
             _money(min(prices)) if prices else "", _money(min(compare)) if compare else "",
             "yes" if any(v.get("available") for v in variants) else "no",
             next((v.get("sku") for v in variants if v.get("sku")), ""), str(len(variants)),
@@ -152,6 +152,8 @@ def read_feed(fetcher: Fetcher, platform: str, start_url: str, delay: float = 1.
         name, headers, rows = reader(fetcher, origin, parts.path or "/", max(0.0, delay), report)
     except RobotsDisallowed:
         return [], [f"This looks like a {label} site, but its robots.txt asks not to read the data feed, so pages were used instead."]
+    except (AttributeError, TypeError, ValueError, KeyError, IndexError):
+        return [], [f"This looks like a {label} site, but its data feed was in an unexpected format; pages were used instead."]
     except ScrapeError as error:
         if error.reason == "cancelled":
             return [], []
