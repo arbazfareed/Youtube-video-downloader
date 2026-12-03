@@ -193,6 +193,11 @@ class SiteDataMixin:
         state = {"message": self._t("Reading the page…"), "outcome": None}
         self._site_scrape_cancel = cancel
         self.progress_summary.set(state["message"])
+        stats: dict = {}
+        pause_flag = threading.Event()
+        watcher = None
+        if not settings.get("schedule_id") and settings.get("_site") is None and settings.get("follow") != "none":
+            watcher = self._site_progress_window(cancel, pause_flag, stats, state)
 
         def work():
             try:
@@ -205,7 +210,8 @@ class SiteDataMixin:
                         headers=headers, respect_robots=settings["respect_robots"], render_js=settings.get("render_js", False),
                         checkpoint_path=str(checkpoint), rules=rules or None, rules_only=bool(settings.get("rules_only")),
                         clean=bool(settings.get("clean")), use_feeds=bool(settings.get("use_feeds")),
-                        progress=lambda msg: state.__setitem__("message", msg), cancelled=cancel.is_set)
+                        progress=lambda msg: state.__setitem__("message", msg), cancelled=cancel.is_set,
+                        stats=stats, paused=pause_flag.is_set)
                     if not (site.datasets or any(p.text for p in site.pages)):
                         raise ScrapeError(
                             " ".join(site.notes) or "No readable data was found on this page.", "empty")
@@ -257,9 +263,13 @@ class SiteDataMixin:
         def check() -> None:
             if not future.done():
                 self.progress_summary.set(state["message"][:140])
+                if watcher:
+                    watcher["update"]()
                 self.root.after(150, check)
                 return
             self._site_scrape_cancel = None
+            if watcher:
+                watcher["close"]()
             outcome = future.result()
             if isinstance(outcome, tuple) and len(outcome) == 2 and outcome[0] == "preview":
                 self._site_preview_then_save(settings, outcome[1])
@@ -267,6 +277,52 @@ class SiteDataMixin:
             self._site_scrape_finished(settings, outcome)
 
         self.root.after(150, check)
+
+    def _site_progress_window(self, cancel, pause_flag, stats: dict, state: dict) -> dict:
+        """Small window for a many-page crawl: pages read / waiting / failed, Pause and Stop."""
+        window = tk.Toplevel(self.root)
+        window.title(self._t("Reading the website"))
+        window.transient(self.root)
+        window.geometry("560x190")
+        window.columnconfigure(0, weight=1)
+        counts = tk.StringVar(value=self._t("Starting…"))
+        ttk.Label(window, textvariable=counts, style="Section.TLabel", padding=(14, 12, 14, 4)).grid(row=0, column=0, sticky="w")
+        bar = ttk.Progressbar(window, mode="determinate", maximum=100)
+        bar.grid(row=1, column=0, sticky="ew", padx=14)
+        detail = tk.StringVar(value="")
+        ttk.Label(window, textvariable=detail, wraplength=520, style="Hint.TLabel").grid(row=2, column=0, sticky="w", padx=14, pady=6)
+        buttons = ttk.Frame(window, padding=14)
+        buttons.grid(row=3, column=0, sticky="e")
+        pause_text, resume_text = self._t("Pause"), self._t("Resume")
+        read_word, wait_word, fail_word = self._t("pages read"), self._t("waiting"), self._t("could not be read")
+        pause_button = ttk.Button(buttons, text=pause_text)
+
+        def toggle() -> None:
+            if pause_flag.is_set():
+                pause_flag.clear()
+                pause_button.configure(text=pause_text)
+            else:
+                pause_flag.set()
+                pause_button.configure(text=resume_text)
+
+        def stop() -> None:
+            pause_flag.clear()
+            cancel.set()
+
+        pause_button.configure(command=toggle)
+        pause_button.pack(side="left", padx=4)
+        ttk.Button(buttons, text=self._t("Stop"), command=stop).pack(side="left")
+        window.protocol("WM_DELETE_WINDOW", stop)
+
+        def update() -> None:
+            if not stats:
+                return
+            read, limit = stats.get("read", 0), max(1, stats.get("limit", 1))
+            counts.set(f"{read} {read_word} - {stats.get('waiting', 0)} {wait_word} - {stats.get('failed', 0)} {fail_word}")
+            bar.configure(value=min(100, 100 * read / limit))
+            detail.set(state["message"][:200])
+
+        return {"update": update, "close": lambda: window.destroy() if window.winfo_exists() else None, "window": window}
 
     def _site_preview_then_save(self, settings: dict, site) -> None:
         def done(chosen) -> None:

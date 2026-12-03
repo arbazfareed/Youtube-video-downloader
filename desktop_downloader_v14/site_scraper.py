@@ -143,6 +143,7 @@ class SiteData:
     datasets: list[Dataset] = field(default_factory=list)
     notes: list[str] = field(default_factory=list)
     fetched_at: str = ""
+    failures: list[dict] = field(default_factory=list)      # pages that could not be read: {url, reason, message}
 
     @property
     def title(self) -> str:
@@ -156,6 +157,8 @@ class SiteData:
         parts = [f"{pages} page{'s' if pages != 1 else ''}"]
         parts.append(f"{len(self.datasets)} data table{'s' if len(self.datasets) != 1 else ''} ({rows} rows)")
         parts.append(f"{links} links, {images} images")
+        if self.failures:
+            parts.append(f"{len(self.failures)} page{'s' if len(self.failures) != 1 else ''} could not be read")
         return ", ".join(parts)
 
 
@@ -1296,7 +1299,7 @@ def _checkpoint_payload(site: SiteData, queue: deque[str], seen: set[str], confi
         "version": 1, "config": config, "start_url": site.start_url,
         "fetched_at": site.fetched_at, "notes": site.notes,
         "pages": [asdict(page) for page in site.pages],
-        "queue": list(queue), "seen": sorted(seen),
+        "queue": list(queue), "seen": sorted(seen), "failures": list(site.failures),
     }
 
 
@@ -1364,7 +1367,8 @@ def _load_checkpoint(path: str, url: str, config: dict) -> tuple[SiteData, deque
                 or len(pages) > MAX_SITE_PAGES):
             return None
         notes = [n for n in payload.get("notes", []) if not str(n).startswith("Scraping was cancelled")]
-        site = SiteData(url, pages=pages, notes=notes,
+        failures = [f for f in payload.get("failures", []) if isinstance(f, dict)]
+        site = SiteData(url, pages=pages, notes=notes, failures=failures,
                         fetched_at=str(payload.get("fetched_at") or ""))
         return site, deque(queue_items), set(seen_items)
     except (OSError, ValueError, TypeError, KeyError, AttributeError):
@@ -1389,6 +1393,8 @@ def scrape(
     rules_only: bool = False,
     clean: bool = False,
     use_feeds: bool = False,
+    stats: dict | None = None,
+    paused: Callable[[], bool] | None = None,
 ) -> SiteData:
     """Read ``url`` (and, if asked, more pages of the same site) into a SiteData."""
     parts = urlsplit(url.strip())
@@ -1430,7 +1436,37 @@ def scrape(
     last_checkpoint = {"pages": len(site.pages), "at": time.monotonic()}
     slowed_note = {"done": False}
     report = progress or (lambda _msg: None)
-    while queue and len(site.pages) < max_pages:
+    deferred: list[str] = []                    # pages that failed once for a passing reason: tried again at the end
+    retried: set[str] = set()
+    stats = stats if stats is not None else {}
+
+    def record_failure(address: str, reason: str, message: str) -> None:
+        site.failures.append({"url": address, "reason": reason, "message": message})
+        site.notes.append(f"Could not read {address}: {message}")
+
+    def publish_stats() -> None:
+        stats.update(read=len(site.pages), waiting=len(queue) + len(deferred), failed=len(site.failures),
+                     limit=max_pages)
+
+    while (queue or deferred) and len(site.pages) < max_pages:
+        publish_stats()
+        if paused is not None and paused():                 # the person pressed Pause: wait, without using up the time budget
+            paused_at = time.monotonic()
+            while paused() and not (cancelled and cancelled()):
+                time.sleep(0.2)
+            started_at += time.monotonic() - paused_at
+        if not queue and deferred:
+            report(f"Trying {len(deferred)} page(s) again…")
+            try:
+                fetcher.wait(min(5.0, max(delay, 1.0) * 2))
+            except ScrapeError:
+                site.notes.append("Stopped before every page was read.")
+                break
+            queue.extend(deferred)
+            for address in deferred:
+                seen.discard(address)
+            retried.update(deferred)
+            deferred.clear()
         if time.monotonic() - started_at >= time_budget:
             site.notes.append(f"Stopped after the {int(time_budget)} second crawl time budget.")
             break
@@ -1453,6 +1489,7 @@ def scrape(
         except RobotsDisallowed:
             if not site.pages:
                 raise
+            site.failures.append({"url": current, "reason": "robots", "message": "robots.txt asks tools not to read this page"})
             site.notes.append(f"Skipped (robots.txt): {current}")
             continue
         except ScrapeError as error:
@@ -1462,9 +1499,12 @@ def scrape(
                 site.notes.append("Scraping was cancelled. Results already collected were kept; no incomplete page was added.")
                 _save_checkpoint(checkpoint_path, site, queue, seen, checkpoint_config)
                 break
-            if not site.pages:
+            if not site.pages and not deferred and not retried:
                 raise
-            site.notes.append(f"Could not read {current}: {error}")
+            if error.reason in {"network", "http"} and current not in retried:
+                deferred.append(current)                     # a passing problem: one more try at the end
+                continue
+            record_failure(current, error.reason, str(error))
             continue
         final_key = site_discovery.site_key(final_url)
         canonical = page.meta.get("canonical", "")
@@ -1496,7 +1536,7 @@ def scrape(
         if checkpoint_path and (len(site.pages) - last_checkpoint["pages"] >= max(CHECKPOINT_EVERY_PAGES, len(site.pages) // 10)
                                 or time.monotonic() - last_checkpoint["at"] >= CHECKPOINT_EVERY_SECONDS
                                 or len(site.pages) <= 1):
-            _write_checkpoint(checkpoint_path, site, queue, seen, checkpoint_config)
+            _write_checkpoint(checkpoint_path, site, deque([*queue, *deferred]), seen - set(deferred), checkpoint_config)
             last_checkpoint.update(pages=len(site.pages), at=time.monotonic())
         if queue and len(site.pages) < max_pages:
             pause = fetcher.pause_for(final_url, delay)
@@ -1512,6 +1552,11 @@ def scrape(
                     raise
                 site.notes.append("Scraping was cancelled between pages. Results already collected were kept.")
                 break
+    for address in deferred:                    # stopped before the second try: keep them for a resumed job
+        queue.append(address)
+        seen.discard(address)
+    deferred.clear()
+    publish_stats()
     if follow == "next" and queue and len(site.pages) >= max_pages:
         site.notes.append(f"Stopped after {max_pages} pages; there are more.")
     if follow == "site" and len(site.pages) >= max_pages and queue:

@@ -149,6 +149,8 @@ Besides the files, the app writes `assets.csv` listing each saved file, where it
 ### Bigger crawls, politely
 
 - Up to **10,000 pages** per website (the time allowance grows with the page limit, up to 3 hours). A stopped or interrupted big job can be resumed and carries on where it left off.
+- While a many-page site is being read, a small window shows pages read, pages waiting and pages that could not be read, with **Pause** and **Stop**. Stopping keeps what was already read.
+- A page that fails for a passing reason (the site is busy or the connection drops) is tried once more at the end. Pages that still fail are listed in the saved files (a **Failed pages** sheet in Excel, `failed-pages.csv`, a section in the Markdown file, and `failed_pages` in the JSON file) with the reason.
 - If the site's `robots.txt` has a **Crawl-delay**, the app waits at least that long between pages (up to 30 s). If the site is slow or answers "too many requests", the app slows down by itself. A note in the results says when this happened.
 - A stopped or interrupted crawl saves its place every 10 pages (or 15 seconds) and continues where it left off next time, without reading pages twice.
 
