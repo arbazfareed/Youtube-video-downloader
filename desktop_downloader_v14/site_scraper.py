@@ -940,20 +940,30 @@ def safe_get(session: requests.Session, url: str, *, max_redirects: int = 5, **k
             response = session.get(current, allow_redirects=False, **request_kwargs)
             if response.status_code not in {301, 302, 303, 307, 308}:
                 original_close = response.close
-                closed = False
 
-                def close_response():
-                    nonlocal closed
-                    if closed:
-                        return
-                    closed = True
-                    try:
-                        original_close()
-                    finally:
-                        proxy.stop()
+                class _CloseWithProxyCleanup:
+                    """Keep Response.close behaviour and its attributes while releasing the proxy."""
+
+                    def __init__(self, close, owner):
+                        self._close = close
+                        self._owner = owner
+                        self._closed = False
+
+                    def __call__(self):
+                        if self._closed:
+                            return
+                        self._closed = True
+                        try:
+                            self._close()
+                        finally:
+                            self._owner.stop()
+
+                    def __getattr__(self, name):
+                        # In particular, preserve Mock assertion helpers used by tests.
+                        return getattr(self._close, name)
 
                 # Keep the proxy alive for stream=True callers until the response is closed.
-                response.close = close_response
+                response.close = _CloseWithProxyCleanup(original_close, proxy)
                 return response
             location = response.headers.get("Location")
             response.close()
