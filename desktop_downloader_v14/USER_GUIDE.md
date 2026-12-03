@@ -100,7 +100,7 @@ Limits, honestly:
 
 - It reads the HTML the site sends. Pages that load their content with JavaScript afterwards may give little; the app tells you when that happens.
 - It does not sign in, solve CAPTCHAs or get around blocks. If the site blocks automated readers you get a plain message instead.
-- It follows the site's `robots.txt`. If a page is disallowed, the app asks before reading it anyway.
+- It follows the site's `robots.txt`. If a page is disallowed, the app tells you and leaves it alone.
 - Between pages it waits a moment so it does not hammer the site (up to 200 pages).
 - Only collect data you are allowed to use; check the site's terms.
 
