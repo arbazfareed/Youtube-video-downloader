@@ -921,28 +921,68 @@ def _validate_public_url(url: str) -> str:
 
 
 def safe_get(session: requests.Session, url: str, *, max_redirects: int = 5, **kwargs):
-    """GET a public URL, validating every redirect before making the next request."""
+    """GET through the pinned-address proxy, validating every redirect before following it.
+
+    URL validation alone is not sufficient: requests resolves the hostname again when it opens
+    the socket. SafeProxy performs the final DNS lookup and connects to the exact public sockaddr
+    it checked, closing that DNS-rebinding window for ordinary HTTP fetches too.
+    """
+    import site_render_proxy
+
     current = _validate_public_url(url)
     original = urlsplit(current)
-    for hop in range(max_redirects + 1):
-        response = session.get(current, allow_redirects=False, **kwargs)
-        if response.status_code not in {301, 302, 303, 307, 308}:
-            return response
-        location = response.headers.get("Location")
-        response.close()
-        if not location:
-            raise ScrapeError("The site returned a redirect without a destination.", "redirect")
-        if hop >= max_redirects:
-            raise ScrapeError("The site redirected too many times.", "redirect")
-        target = urljoin(current, location)
-        _validate_public_url(target)
-        target_parts = urlsplit(target)
-        if (target_parts.scheme, target_parts.netloc) != (original.scheme, original.netloc):
-            # Never forward caller-supplied credentials across origins.
-            kwargs["headers"] = {**kwargs.get("headers", {}), "Authorization": None,
-                                  "Cookie": None, "Proxy-Authorization": None}
-        current = target
-    raise ScrapeError("The site redirected too many times.", "redirect")
+    proxy = site_render_proxy.SafeProxy()
+    port = proxy.start()
+    proxy_url = f"http://127.0.0.1:{port}"
+    request_kwargs = {**kwargs, "proxies": {"http": proxy_url, "https": proxy_url}}
+    try:
+        for hop in range(max_redirects + 1):
+            response = session.get(current, allow_redirects=False, **request_kwargs)
+            if response.status_code not in {301, 302, 303, 307, 308}:
+                original_close = response.close
+
+                class _CloseWithProxyCleanup:
+                    """Keep Response.close behaviour and its attributes while releasing the proxy."""
+
+                    def __init__(self, close, owner):
+                        self._close = close
+                        self._owner = owner
+                        self._closed = False
+
+                    def __call__(self):
+                        if self._closed:
+                            return
+                        self._closed = True
+                        try:
+                            self._close()
+                        finally:
+                            self._owner.stop()
+
+                    def __getattr__(self, name):
+                        # In particular, preserve Mock assertion helpers used by tests.
+                        return getattr(self._close, name)
+
+                # Keep the proxy alive for stream=True callers until the response is closed.
+                response.close = _CloseWithProxyCleanup(original_close, proxy)
+                return response
+            location = response.headers.get("Location")
+            response.close()
+            if not location:
+                raise ScrapeError("The site returned a redirect without a destination.", "redirect")
+            if hop >= max_redirects:
+                raise ScrapeError("The site redirected too many times.", "redirect")
+            target = urljoin(current, location)
+            _validate_public_url(target)
+            target_parts = urlsplit(target)
+            if (target_parts.scheme, target_parts.netloc) != (original.scheme, original.netloc):
+                # Never forward caller-supplied credentials across origins.
+                request_kwargs["headers"] = {**request_kwargs.get("headers", {}), "Authorization": None,
+                                             "Cookie": None, "Proxy-Authorization": None}
+            current = target
+        raise ScrapeError("The site redirected too many times.", "redirect")
+    except BaseException:
+        proxy.stop()
+        raise
 
 
 def render_with_browser(url: str, timeout: float = 45.0, wait_ms: int = 8000, browser: str | None = None,
@@ -1105,6 +1145,9 @@ class Fetcher:
         if origin not in self._robots:
             try:
                 response = self._get_with_retries(origin + "/robots.txt", timeout=8)
+                if response.headers.get("X-SafeProxy-Error") == "upstream-connect":
+                    response.close()
+                    raise ScrapeError("Could not reach the website while checking robots.txt.", "network")
                 if response.status_code == 200 and "html" not in response.headers.get("Content-Type", "").lower():
                     self._robots[origin] = site_robots.Robots(response.content[:site_robots.MAX_BYTES].decode("utf-8-sig", errors="replace"))
                 elif response.status_code >= 500:
@@ -1213,6 +1256,8 @@ class Fetcher:
         except LookupError:
             text = bytes(body).decode("utf-8", errors="replace")
         status = response.status_code
+        if status in (502, 504):
+            raise ScrapeError(f"The upstream site could not be reached (HTTP {status}).", "network")
         if status == 503 and not _looks_blocked(text):
             raise ScrapeError("The site is temporarily unavailable (HTTP 503). Try again later.", "http")
         if status in (401, 403, 429, 503) or (status >= 400 and _looks_blocked(text)):

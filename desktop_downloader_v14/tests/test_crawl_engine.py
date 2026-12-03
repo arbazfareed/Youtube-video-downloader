@@ -13,6 +13,19 @@ if str(BASE_DIR) not in sys.path:
     sys.path.insert(0, str(BASE_DIR))
 
 import site_scraper
+from site_test_support import allow_local_test_servers
+
+_proxy_allow_patch = None
+
+def setUpModule():
+    global _proxy_allow_patch
+    _proxy_allow_patch = allow_local_test_servers()
+    _proxy_allow_patch.start()
+
+def tearDownModule():
+    if _proxy_allow_patch is not None:
+        _proxy_allow_patch.stop()
+
 
 COUNT = 25
 STATE = {"robots": "", "throttle_first": False, "hits": {}}

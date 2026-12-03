@@ -13,7 +13,21 @@ if str(BASE_DIR) not in sys.path:
     sys.path.insert(0, str(BASE_DIR))
 
 import site_export
+import site_render_proxy
 import site_scraper
+from site_test_support import allow_local_test_servers
+
+_proxy_allow_patch = None
+
+def setUpModule():
+    global _proxy_allow_patch
+    _proxy_allow_patch = allow_local_test_servers()
+    _proxy_allow_patch.start()
+
+def tearDownModule():
+    if _proxy_allow_patch is not None:
+        _proxy_allow_patch.stop()
+
 from site_scraper import RobotsDisallowed, ScrapeError
 
 SHOP = """<!doctype html><html lang="en"><head><title>Demo Shop – Laptops</title>
@@ -164,6 +178,8 @@ class NetworkTests(unittest.TestCase):
         from unittest import mock
         cls._url_validation_patch = mock.patch.object(site_scraper, "_validate_public_url", side_effect=lambda url: url)
         cls._url_validation_patch.start()
+        cls._proxy_allow_patch = mock.patch.object(site_render_proxy, "is_allowed", return_value=True)
+        cls._proxy_allow_patch.start()
         cls.server = http.server.ThreadingHTTPServer(("127.0.0.1", 0), Handler)
         threading.Thread(target=cls.server.serve_forever, daemon=True).start()
         cls.base = f"http://127.0.0.1:{cls.server.server_address[1]}"
@@ -173,6 +189,7 @@ class NetworkTests(unittest.TestCase):
         cls.server.shutdown()
         cls.server.server_close()
         cls._url_validation_patch.stop()
+        cls._proxy_allow_patch.stop()
 
     def test_single_page(self):
         site = site_scraper.scrape(self.base + "/shop")
@@ -290,6 +307,54 @@ class NetworkTests(unittest.TestCase):
         with self.assertRaises(ScrapeError) as ctx:
             site_scraper.scrape("http://127.0.0.1:9/")
         self.assertEqual(ctx.exception.reason, "network")
+
+    def test_upstream_gateway_failure_is_classified_as_network(self):
+        from unittest import mock
+        from unittest.mock import Mock
+        fetcher = site_scraper.Fetcher(respect_robots=False)
+        response = Mock()
+        response.status_code = 502
+        response.headers = {"Content-Type": "text/plain"}
+        response.encoding = "utf-8"
+        response.url = "https://example.test/"
+        response.iter_content.return_value = iter(())
+        with mock.patch.object(site_scraper, "_validate_public_url", side_effect=lambda url: url), \
+             mock.patch.object(fetcher, "allowed", return_value=True), \
+             mock.patch.object(fetcher, "_get_with_retries", return_value=response):
+            with self.assertRaises(ScrapeError) as caught:
+                fetcher.get("https://example.test/")
+        self.assertEqual(caught.exception.reason, "network")
+        response.close.assert_called_once()
+
+    def test_proxy_upstream_failure_during_robots_check_is_network_error(self):
+        from unittest import mock
+        from unittest.mock import Mock
+
+        fetcher = site_scraper.Fetcher()
+        response = Mock()
+        response.status_code = 502
+        response.headers = {"X-SafeProxy-Error": "upstream-connect"}
+        response.close = Mock()
+        with (
+            mock.patch.object(site_scraper, "_validate_public_url", side_effect=lambda url: url),
+            mock.patch.object(fetcher, "_get_with_retries", return_value=response),
+        ):
+            with self.assertRaises(ScrapeError) as caught:
+                fetcher.get("https://example.test/")
+        self.assertEqual(caught.exception.reason, "network")
+        response.close.assert_called_once()
+
+    def test_real_origin_robots_server_error_remains_fail_closed(self):
+        from unittest import mock
+        from unittest.mock import Mock
+
+        fetcher = site_scraper.Fetcher()
+        response = Mock()
+        response.status_code = 503
+        response.headers = {"Content-Type": "text/plain"}
+        with mock.patch.object(fetcher, "_get_with_retries", return_value=response):
+            self.assertFalse(fetcher.allowed("https://example.test/"))
+        self.assertIs(fetcher._robots["https://example.test"], False)
 
     def test_json_and_csv_links_become_tables(self):
         site = site_scraper.scrape(self.base + "/api/items")
@@ -1202,3 +1267,53 @@ class URLSafetyTests(unittest.TestCase):
         with mock.patch.object(site_scraper.socket, "getaddrinfo", side_effect=self._public_dns):
             self.assertEqual(site_scraper._validate_public_url("https://public.example/"),
                              "https://public.example/")
+
+class SafeProxyConnectionTests(unittest.TestCase):
+    def test_connect_uses_the_exact_address_from_its_single_dns_lookup(self):
+        import socket
+        from unittest import mock
+
+        checked = ("203.0.113.17", 443)
+        records = [(socket.AF_INET, socket.SOCK_STREAM, 6, "", checked)]
+        upstream = mock.Mock()
+        with mock.patch.object(site_render_proxy.socket, "getaddrinfo", return_value=records) as resolve:
+            with mock.patch.object(site_render_proxy, "is_allowed", return_value=True):
+                with mock.patch.object(site_render_proxy.socket, "socket", return_value=upstream):
+                    result = site_render_proxy.SafeProxy()._connect("public.example", 443)
+        self.assertIs(result, upstream)
+        resolve.assert_called_once_with("public.example", 443, type=socket.SOCK_STREAM)
+        upstream.connect.assert_called_once_with(checked)
+
+    def test_private_dns_answer_is_rejected_before_socket_creation(self):
+        import socket
+        from unittest import mock
+
+        records = [(socket.AF_INET, socket.SOCK_STREAM, 6, "", ("127.0.0.1", 443))]
+        with mock.patch.object(site_render_proxy.socket, "getaddrinfo", return_value=records):
+            with mock.patch.object(site_render_proxy, "is_allowed", return_value=False):
+                with mock.patch.object(site_render_proxy.socket, "socket") as make_socket:
+                    with self.assertRaises(site_render_proxy._Blocked):
+                        site_render_proxy.SafeProxy()._connect("private.example", 443)
+        make_socket.assert_not_called()
+
+    def test_dns_lookup_failure_is_upstream_error_not_policy_block(self):
+        import socket
+        from unittest import mock
+
+        with mock.patch.object(site_render_proxy.socket, "getaddrinfo", side_effect=socket.gaierror("no answer")):
+            with self.assertRaises(site_render_proxy._UpstreamConnectError):
+                site_render_proxy.SafeProxy()._connect("missing.example", 443)
+
+    def test_failed_connect_to_permitted_address_is_upstream_error(self):
+        import socket
+        from unittest import mock
+
+        records = [(socket.AF_INET, socket.SOCK_STREAM, 6, "", ("203.0.113.18", 443))]
+        upstream = mock.Mock()
+        upstream.connect.side_effect = OSError("connection refused")
+        with mock.patch.object(site_render_proxy.socket, "getaddrinfo", return_value=records):
+            with mock.patch.object(site_render_proxy, "is_allowed", return_value=True):
+                with mock.patch.object(site_render_proxy.socket, "socket", return_value=upstream):
+                    with self.assertRaises(site_render_proxy._UpstreamConnectError):
+                        site_render_proxy.SafeProxy()._connect("public.example", 443)
+        upstream.close.assert_called_once()

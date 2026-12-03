@@ -12,6 +12,7 @@ if str(BASE_DIR) not in sys.path:
     sys.path.insert(0, str(BASE_DIR))
 
 import site_assets
+import site_render_proxy
 import site_scraper
 
 FILES = {"/a.png": b"\x89PNG-A" * 50, "/a-copy.png": b"\x89PNG-A" * 50, "/b.png": b"\x89PNG-B" * 50,
@@ -44,10 +45,13 @@ class AssetTests(unittest.TestCase):
         cls.base = f"http://127.0.0.1:{cls.server.server_address[1]}"
         cls.patch = mock.patch.object(site_scraper, "_validate_public_url", side_effect=lambda u: u)
         cls.patch.start()
+        cls.proxy_patch = mock.patch.object(site_render_proxy, "is_allowed", return_value=True)
+        cls.proxy_patch.start()
 
     @classmethod
     def tearDownClass(cls):
         cls.patch.stop()
+        cls.proxy_patch.stop()
         cls.server.shutdown()
         cls.server.server_close()
 

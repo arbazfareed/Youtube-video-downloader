@@ -40,6 +40,11 @@ class _Blocked(Exception):
     pass
 
 
+class _UpstreamConnectError(Exception):
+    """A permitted public destination could not accept a TCP connection."""
+    pass
+
+
 class SafeProxy:
     """Start with :meth:`start` (returns the port), stop with :meth:`stop`; usable as a context manager."""
 
@@ -118,12 +123,15 @@ class SafeProxy:
         try:
             records = socket.getaddrinfo(host, port, type=socket.SOCK_STREAM)
         except (socket.gaierror, UnicodeError):
-            raise _Blocked("name not found") from None
+            raise _UpstreamConnectError("DNS resolution failed") from None
         addresses = [record[4][0] for record in records]
-        if not addresses or not all(is_allowed(address, port) for address in addresses):
+        if not addresses:
+            raise _UpstreamConnectError("DNS returned no addresses")
+        if not all(is_allowed(address, port) for address in addresses):
             raise _Blocked("private or local address")
         last: Exception | None = None
         for family, kind, proto, _canon, sockaddr in records:
+            upstream = None
             try:
                 upstream = socket.socket(family, kind, proto)
                 upstream.settimeout(CONNECT_TIMEOUT)
@@ -132,7 +140,12 @@ class SafeProxy:
                 return upstream
             except OSError as error:
                 last = error
-        raise _Blocked(f"could not connect: {last}")
+                if upstream is not None:
+                    try:
+                        upstream.close()
+                    except OSError:
+                        pass
+        raise _UpstreamConnectError(f"public destination connection failed: {last}")
 
     def _serve(self, client: socket.socket) -> None:
         client.settimeout(30)
@@ -158,6 +171,11 @@ class SafeProxy:
                                           b"Connection: close"]) + b"\r\n\r\n"
             try:
                 upstream = self._connect(*destination)
+            except _UpstreamConnectError:
+                # The destination passed the address policy; this is an upstream transport
+                # failure, not a security-policy block. Keep the distinction visible to callers.
+                client.sendall(b"HTTP/1.1 502 Bad Gateway\r\nX-SafeProxy-Error: upstream-connect\r\nContent-Length: 0\r\nConnection: close\r\n\r\n")
+                return
             except _Blocked as error:
                 self._block(f"{label} ({error})")
                 client.sendall(b"HTTP/1.1 403 Blocked by safe-network mode\r\nContent-Length: 0\r\nConnection: close\r\n\r\n")
