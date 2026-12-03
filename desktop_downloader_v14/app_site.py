@@ -365,12 +365,11 @@ class SiteDataMixin:
             return
         if isinstance(outcome, RobotsDisallowed):
             self.progress_summary.set(self._t("The site's robots.txt asks tools not to read this page."))
-            if messagebox.askyesno(
-                    self._t("The site asks not to be read automatically"),
-                    self._t("This site's robots.txt asks automated tools not to read this page.\n\n"
-                            "Read it anyway? Only do this if you are allowed to use the data."),
-                    parent=self.root):
-                self._run_site_scrape({**settings, "respect_robots": False})
+            messagebox.showinfo(
+                self._t("The site asks not to be read automatically"),
+                self._t("This site's robots.txt asks automated tools not to read this page, so it was left alone.\n\n"
+                        "Try another page of the site, or ask the site owner for permission or for an official data export."),
+                parent=self.root)
             return
         if isinstance(outcome, ScrapeError):
             self.progress_summary.set(self._t("Could not read the page."))
