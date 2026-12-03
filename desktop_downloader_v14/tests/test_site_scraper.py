@@ -15,6 +15,19 @@ if str(BASE_DIR) not in sys.path:
 import site_export
 import site_render_proxy
 import site_scraper
+from site_test_support import allow_local_test_servers
+
+_proxy_allow_patch = None
+
+def setUpModule():
+    global _proxy_allow_patch
+    _proxy_allow_patch = allow_local_test_servers()
+    _proxy_allow_patch.start()
+
+def tearDownModule():
+    if _proxy_allow_patch is not None:
+        _proxy_allow_patch.stop()
+
 from site_scraper import RobotsDisallowed, ScrapeError
 
 SHOP = """<!doctype html><html lang="en"><head><title>Demo Shop – Laptops</title>
