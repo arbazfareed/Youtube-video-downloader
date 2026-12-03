@@ -278,5 +278,64 @@ class LiveBehaviourTests(unittest.TestCase):
         self.assertIn("could not be loaded", str(caught.exception))
 
 
+class ScaleTests(unittest.TestCase):
+    def test_many_sites_finishing_together_never_share_a_folder(self):
+        import tempfile
+        from concurrent.futures import ThreadPoolExecutor
+        with tempfile.TemporaryDirectory() as tmp:
+            def one(i):
+                ds = site_scraper.Dataset("T", "table", ["A"], [[str(i)]])
+                site = site_scraper.SiteData("http://127.0.0.1:1/", datasets=[ds])
+                return site_export.export_site(site, Path(tmp), ["json"])[0]
+            with ThreadPoolExecutor(16) as pool:
+                folders = list(pool.map(one, range(60)))
+            self.assertEqual(len({str(f) for f in folders}), 60)
+
+    def test_page_limit_allows_big_sites(self):
+        self.assertGreaterEqual(site_scraper.MAX_SITE_PAGES, 5000)
+
+    def test_resumed_job_drops_the_old_cancelled_note_and_keeps_every_page(self):
+        import tempfile
+        calls = {"n": 0}
+        def cancel():
+            calls["n"] += 1
+            return calls["n"] > 3
+        with mock.patch.object(site_scraper, "_validate_public_url", side_effect=lambda u: u):
+            server = http.server.ThreadingHTTPServer(("127.0.0.1", 0), ChainHandler)
+            threading.Thread(target=server.serve_forever, daemon=True).start()
+            try:
+                base = f"http://127.0.0.1:{server.server_address[1]}/"
+                with tempfile.TemporaryDirectory() as tmp:
+                    ck = str(Path(tmp) / "job.ckpt")
+                    first = site_scraper.scrape(base, follow="site", max_pages=12, fetcher=site_scraper.Fetcher(),
+                                                delay=0, use_sitemap=False, cancelled=cancel, checkpoint_path=ck)
+                    self.assertLess(len(first.pages), 12)
+                    second = site_scraper.scrape(base, follow="site", max_pages=12, fetcher=site_scraper.Fetcher(),
+                                                 delay=0, use_sitemap=False, checkpoint_path=ck)
+                    urls = [p.final_url for p in second.pages]
+                    self.assertEqual(len(urls), 12)
+                    self.assertEqual(len(set(urls)), 12)
+                    self.assertFalse([n for n in second.notes if "cancelled" in n])
+            finally:
+                server.shutdown()
+                server.server_close()
+
+
+class ChainHandler(http.server.BaseHTTPRequestHandler):
+    def log_message(self, *a):
+        pass
+
+    def do_GET(self):
+        import re
+        m = re.fullmatch(r"/p(\d+)", self.path.partition("?")[0])
+        i = int(m.group(1)) if m else 0
+        if self.path.startswith("/robots") or (self.path != "/" and not m) or i >= 12:
+            self.send_response(404); self.send_header("Content-Length", "0"); self.end_headers(); return
+        body = (f"<html><head><title>P{i}</title></head><body><main><h1>Page {i}</h1><p>{'words ' * 60}</p>"
+                f'<a href="/p{i + 1}">next</a></main></body></html>').encode()
+        self.send_response(200); self.send_header("Content-Type", "text/html")
+        self.send_header("Content-Length", str(len(body))); self.end_headers(); self.wfile.write(body)
+
+
 if __name__ == "__main__":
     unittest.main()
