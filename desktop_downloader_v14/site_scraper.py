@@ -57,9 +57,9 @@ MAX_TEXT_CHARS = 200_000
 MAX_LINKS = 2000
 MAX_IMAGES = 1000
 MAX_ROWS = 50_000
-MAX_SITE_PAGES = 1000
+MAX_SITE_PAGES = 10000
 CRAWL_SECONDS_PER_PAGE = 2.5                 # time budget grows with the page limit
-MAX_CRAWL_SECONDS_LARGE = 1800.0
+MAX_CRAWL_SECONDS_LARGE = 10800.0
 CHECKPOINT_EVERY_PAGES = 10
 CHECKPOINT_EVERY_SECONDS = 15.0
 MAX_ROBOTS_CRAWL_DELAY = 30.0
@@ -1363,7 +1363,8 @@ def _load_checkpoint(path: str, url: str, config: dict) -> tuple[SiteData, deque
                 or not isinstance(seen_items, list) or not all(isinstance(item, str) for item in seen_items)
                 or len(pages) > MAX_SITE_PAGES):
             return None
-        site = SiteData(url, pages=pages, notes=list(payload.get("notes", [])),
+        notes = [n for n in payload.get("notes", []) if not str(n).startswith("Scraping was cancelled")]
+        site = SiteData(url, pages=pages, notes=notes,
                         fetched_at=str(payload.get("fetched_at") or ""))
         return site, deque(queue_items), set(seen_items)
     except (OSError, ValueError, TypeError, KeyError, AttributeError):
@@ -1492,7 +1493,7 @@ def scrape(
                 for address in listed:
                     enqueue(address)
                 site.notes.extend(sitemap_notes)
-        if checkpoint_path and (len(site.pages) - last_checkpoint["pages"] >= CHECKPOINT_EVERY_PAGES
+        if checkpoint_path and (len(site.pages) - last_checkpoint["pages"] >= max(CHECKPOINT_EVERY_PAGES, len(site.pages) // 10)
                                 or time.monotonic() - last_checkpoint["at"] >= CHECKPOINT_EVERY_SECONDS
                                 or len(site.pages) <= 1):
             _write_checkpoint(checkpoint_path, site, queue, seen, checkpoint_config)

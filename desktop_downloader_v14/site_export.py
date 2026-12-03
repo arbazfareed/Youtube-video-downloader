@@ -283,8 +283,15 @@ def export_site(site: SiteData, base_folder: Path, formats: tuple[str, ...] | li
     chosen = [f for f in FORMATS if f in set(formats)]
     if not chosen:
         raise ValueError("Choose at least one file format.")
-    folder = output_folder(Path(base_folder), site)
-    folder.mkdir(parents=True, exist_ok=False)
+    for _attempt in range(200):                 # several sites can finish in the same second: never reuse a folder
+        folder = output_folder(Path(base_folder), site)
+        try:
+            folder.mkdir(parents=True, exist_ok=False)
+            break
+        except FileExistsError:
+            continue
+    else:
+        raise OSError("Could not find a free folder name for the results.")
     files: list[Path] = []
     stem = slug((urlsplit(site.start_url).hostname or "site").removeprefix("www."), "site")
     if "xlsx" in chosen:
