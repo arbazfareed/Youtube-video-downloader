@@ -17,7 +17,7 @@ PLACEHOLDERS = {"n/a", "na", "null", "none", "nil", "-", "--", "—", "–", "un
 _INVISIBLE = re.compile("[​-‏⁠﻿­]")
 _ENTITY = re.compile(r"&(#\d+|#x[0-9a-fA-F]+|[A-Za-z][A-Za-z0-9]{1,8});")
 _CURRENCY_SYMBOLS = "$€£¥₹₨₩₽₺฿₫₪₦₱"
-_CURRENCY_WORDS = r"(?:USD|EUR|GBP|PKR|INR|AED|SAR|CAD|AUD|JPY|CNY|CHF|SEK|NOK|DKK|TRY|BDT|LKR|NPR|Rs\.?|PRs\.?)"
+_CURRENCY_WORDS = r"(?:US\$|CA\$|A\$|NZ\$|HK\$|USD|EUR|GBP|PKR|INR|AED|SAR|CAD|AUD|JPY|CNY|CHF|SEK|NOK|DKK|TRY|BDT|LKR|NPR|Rs\.?|PRs\.?)"
 _CURRENCY = re.compile(rf"^(?P<pre>[{_CURRENCY_SYMBOLS}]|{_CURRENCY_WORDS})?\s*(?P<num>[^A-Za-z{_CURRENCY_SYMBOLS}]*?)\s*(?P<post>[{_CURRENCY_SYMBOLS}]|{_CURRENCY_WORDS})?$", re.I)
 _NUMBER = re.compile(r"^[+-]?(?:\d{1,3}(?:,\d{3})+|\d{1,3}(?:\.\d{3})+|\d+)(?:[.,]\d+)?$")
 _ID_HEADER = re.compile(r"\b(id|code|zip|postal|postcode|phone|tel|mobile|sku|isbn|upc|ean|barcode|pin|ref|reference|serial|year)\b", re.I)
@@ -48,11 +48,15 @@ def parse_number(text: str) -> tuple[Decimal, str] | None:
     if text.startswith("(") and text.endswith(")"):
         negative, text = True, text[1:-1].strip()
     text = text.replace("−", "-").replace("–", "-")
+    text = re.sub(r"\s*(?:/-|/=|-/|\*+|†|‡)$", "", text)           # "Rs. 1,299/-", "$19.99*" (footnote marks)
+    lead = ""
+    if text[:1] in "+-" and len(text) > 1 and not text[1].isdigit():       # "-$5.00": the sign comes before the symbol
+        lead, text = text[0], text[1:].lstrip()
     match = _CURRENCY.match(text)
     if not match or not match.group("num").strip():
         return None
     currency = (match.group("pre") or match.group("post") or "").strip()
-    number = match.group("num").strip()
+    number = lead + match.group("num").strip()
     if re.search(r"\d\s+\d", number):                       # "92 300 1234567" is a phone number, not a quantity
         return None
     if number.endswith("-") and not number.startswith("-"):
@@ -215,6 +219,9 @@ def clean_dataset(dataset: Dataset, *, dedupe: bool = True) -> tuple[Dataset, li
             types[index] = "datetime" if has_time else "date"
             done.append(f"'{header}' became {'date-times' if has_time else 'dates'} (YYYY-MM-DD)")
     for name, cells in helpers:
+        base, n = name, 2
+        while name.casefold() in {h.casefold() for h in headers}:      # never create a second "Price currency"
+            name, n = f"{base} ({n})", n + 1
         headers.append(name)
         types.append("text")
         for r, cell in zip(rows, cells):

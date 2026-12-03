@@ -20,7 +20,7 @@ from site_scraper import RobotsDisallowed, ScrapeError
 
 MAX_BATCH_SITES = 500
 MAX_WORKERS = 6
-_DOMAIN_LIKE = re.compile(r"^(?:[a-z0-9](?:[a-z0-9-]*[a-z0-9])?\.)+[a-z]{2,}(?::\d+)?(?:[/?#].*)?$", re.I)
+_DOMAIN_LIKE = re.compile(r"^(?:[^\W_](?:[^\W_]|-)*\.)+[^\W\d_]{2,}(?::\d+)?(?:[/?#].*)?$")
 
 
 @dataclass
@@ -38,6 +38,47 @@ class SiteResult:
     changes: str = ""
 
 
+_WRAP = "\"'<>()[]{}"
+_TRAIL = ".,;:!?"
+
+
+def _clean_token(token: str) -> str:
+    """Lift a link out of the punctuation people paste it with: <url>, (url), "url", "url."."""
+    previous = None
+    while token and token != previous:
+        previous = token
+        token = token.strip().strip(_WRAP).rstrip(_TRAIL)
+    return token
+
+
+def _split_tokens(line: str) -> list[str]:
+    tokens = []
+    for chunk in re.split(r"[\s;]+", line):
+        chunk = _clean_token(chunk)
+        # A comma separates links only when every piece looks like a link / domain ("a.com,b.com");
+        # otherwise it belongs to the address (".../items?ids=1,2").
+        pieces = [_clean_token(p) for p in chunk.split(",")] if "," in chunk else [chunk]
+        if len(pieces) > 1 and all(re.match(r"^(?:https?://)?[^\s/:@]+\.[^\s/:@]{2,}", p) for p in pieces if p):
+            tokens.extend(p for p in pieces if p)
+        else:
+            tokens.append(chunk)
+    return tokens
+
+
+def _ascii_host(url: str) -> str:
+    """Accept internationalised domain names (bücher.de) by converting the host to its ASCII form."""
+    parts = urlsplit(url)
+    host = parts.hostname or ""
+    if host and not host.isascii():
+        try:
+            ascii_host = host.encode("idna").decode("ascii")
+        except UnicodeError:
+            return url
+        netloc = parts.netloc.replace(host, ascii_host, 1) if host in parts.netloc else ascii_host
+        return parts._replace(netloc=netloc).geturl()
+    return url
+
+
 def parse_site_list(text: str) -> tuple[list[str], list[str]]:
     """Links from pasted text or a file: one per line, or separated by spaces/commas/semicolons.
 
@@ -51,8 +92,7 @@ def parse_site_list(text: str) -> tuple[list[str], list[str]]:
         line = line.strip()
         if not line or line.startswith("#"):
             continue
-        for token in re.split(r"[\s,;]+", line):
-            token = token.strip().strip("\"'<>")
+        for token in _split_tokens(line):
             if not token:
                 continue
             if "://" not in token:
@@ -60,6 +100,7 @@ def parse_site_list(text: str) -> tuple[list[str], list[str]]:
                     problems.append(f"Not a web address: {token[:80]}")
                     continue
                 token = "https://" + token
+            token = _ascii_host(token)
             parts = urlsplit(token)
             if parts.scheme.lower() not in {"http", "https"} or not parts.hostname:
                 problems.append(f"Not a web address: {token[:80]}")
