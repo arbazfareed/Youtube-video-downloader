@@ -945,26 +945,66 @@ def safe_get(session: requests.Session, url: str, *, max_redirects: int = 5, **k
     raise ScrapeError("The site redirected too many times.", "redirect")
 
 
-def render_with_browser(url: str, timeout: float = 45.0, wait_ms: int = 8000, browser: str | None = None) -> str:
-    """The page's HTML after its JavaScript has run, using the installed browser headlessly."""
+def render_with_browser(url: str, timeout: float = 45.0, wait_ms: int = 8000, browser: str | None = None,
+                        cancelled: Callable[[], bool] | None = None, blocked: list[str] | None = None) -> str:
+    """The page's HTML after its JavaScript has run, using the installed browser headlessly.
+
+    Safe-network mode: the browser can only reach the internet through :mod:`site_render_proxy`, which
+    refuses every private, local or reserved destination (for the page itself, its scripts and images, its
+    fetch/XHR calls and its redirects).  Anything refused is added to ``blocked`` when a list is passed.
+    """
+    import site_render_proxy
     browser = browser or find_browser()
     if not browser:
         raise ScrapeError(
             "JavaScript mode needs Microsoft Edge or Google Chrome installed on this computer, and none was found.",
             "no_browser")
-    with tempfile.TemporaryDirectory(prefix="sd-render-") as profile:
+    _validate_public_url(url)
+    with site_render_proxy.SafeProxy(deadline_seconds=timeout + 15) as proxy, \
+            tempfile.TemporaryDirectory(prefix="sd-render-", ignore_cleanup_errors=True) as profile:
+        port = proxy._server.server_address[1]
         command = [
             browser, "--headless=new", "--disable-gpu", "--no-sandbox", "--hide-scrollbars", "--mute-audio",
             "--no-first-run", "--disable-extensions", f"--user-data-dir={profile}",
+            # Every request goes through our checking proxy - even ones to this computer (<-loopback>) - and the
+            # browser may not look names up by itself, so there is no way around the check.
+            f"--proxy-server=http://127.0.0.1:{port}", "--proxy-bypass-list=<-loopback>",
+            "--host-resolver-rules=MAP * ~NOTFOUND , EXCLUDE 127.0.0.1",
+            "--force-webrtc-ip-handling-policy=disable_non_proxied_udp", "--webrtc-ip-handling-policy=disable_non_proxied_udp",
+            "--disable-background-networking", "--disable-component-update", "--disable-sync", "--no-pings",
+            "--disable-default-apps", "--disable-domain-reliability", "--disable-breakpad",
+            "--disable-features=OptimizationHints,Translate,MediaRouter,NetworkPrediction",
             f"--virtual-time-budget={wait_ms}", f"--user-agent={BROWSER_UA}", "--dump-dom", url,
         ]
         try:
-            done = subprocess.run(command, capture_output=True, timeout=timeout, check=False)
-        except subprocess.TimeoutExpired as error:
-            raise ScrapeError("The browser took too long to load the page.", "network") from error
+            process = subprocess.Popen(command, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, stdin=subprocess.DEVNULL)
         except OSError as error:
             raise ScrapeError(f"The browser could not be started: {error}", "no_browser") from error
-    html = done.stdout.decode("utf-8", errors="replace")
+        deadline = time.monotonic() + timeout
+        output = b""
+        try:
+            while True:
+                try:
+                    output, _ = process.communicate(timeout=0.3)
+                    break
+                except subprocess.TimeoutExpired:
+                    if cancelled and cancelled():
+                        raise ScrapeError("The website scraping operation was cancelled.", "cancelled") from None
+                    if time.monotonic() > deadline:
+                        raise ScrapeError("The browser took too long to load the page.", "network") from None
+        finally:
+            if process.poll() is None:
+                process.kill()
+                try:
+                    process.communicate(timeout=5)
+                except (subprocess.TimeoutExpired, OSError):
+                    pass
+        if blocked is not None:
+            blocked.extend(proxy.blocked)
+        too_big = proxy.bytes > proxy.max_bytes
+    if too_big:
+        raise ScrapeError("The page and everything it loaded were larger than the safety limit.", "size_limit")
+    html = output.decode("utf-8", errors="replace")
     if "<html" not in html.casefold():
         raise ScrapeError("The browser could not load the page (no content came back).", "network")
     return html
@@ -988,6 +1028,7 @@ class Fetcher:
         self.cancelled = cancelled or (lambda: False)
         self._robots: dict[str, "site_robots.Robots | None | bool"] = {}
         self.bytes_read = 0
+        self.blocked_requests: list[str] = []      # destinations the browser tried to reach that safe-network mode refused
         self.throttled = 0              # times the site asked us to slow down (429 / 503)
         self.last_seconds = 0.0         # how long the last page took to arrive
 
@@ -1114,13 +1155,10 @@ class Fetcher:
         if not self.allowed(url):
             raise RobotsDisallowed(url, unreachable=self._robots.get(self._origin(url)) is False)
         if self.render:
-            if not find_browser():
-                raise ScrapeError(
-                    "JavaScript mode needs Microsoft Edge or Google Chrome installed on this computer, and none was found.",
-                    "no_browser")
-            raise ScrapeError(
-                "JavaScript rendering is temporarily disabled in safe-network mode because the browser cannot yet enforce destination checks for every subresource. Use normal HTML mode for now.",
-                "browser_network_isolation")
+            html = render_with_browser(url, cancelled=self.cancelled, blocked=self.blocked_requests)
+            if len(html.encode("utf-8", errors="ignore")) > MAX_PAGE_BYTES:
+                raise ScrapeError(f"This page is larger than the {MAX_PAGE_BYTES // (1024 * 1024)} MB per-page limit.", "size_limit")
+            return url, 200, "text/html", html
         try:
             response = self._get_with_retries(url, stream=True)
         except requests.exceptions.SSLError as error:
@@ -1557,6 +1595,10 @@ def scrape(
         seen.discard(address)
     deferred.clear()
     publish_stats()
+    if getattr(fetcher, "blocked_requests", None):
+        site.notes.append(
+            f"JavaScript mode refused {len(fetcher.blocked_requests)} request(s) from the page(s) to private, local or "
+            f"reserved addresses (for example {fetcher.blocked_requests[0]}).")
     if follow == "next" and queue and len(site.pages) >= max_pages:
         site.notes.append(f"Stopped after {max_pages} pages; there are more.")
     if follow == "site" and len(site.pages) >= max_pages and queue:

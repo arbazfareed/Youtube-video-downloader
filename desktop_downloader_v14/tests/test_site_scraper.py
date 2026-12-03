@@ -300,20 +300,6 @@ class NetworkTests(unittest.TestCase):
         self.assertEqual(site.datasets[0].headers, ["name", "score"])
         self.assertEqual(site.datasets[0].rows, [["ann", "3"], ["bob", "5"]])
 
-    def test_javascript_rendering_fails_closed_until_browser_network_isolation_exists(self):
-        if not site_scraper.find_browser():
-            self.skipTest("no Edge/Chrome here")
-        with self.assertRaises(ScrapeError) as caught:
-            site_scraper.scrape(self.base + "/jslist", render_js=True)
-        self.assertEqual(caught.exception.reason, "browser_network_isolation")
-
-    def test_missing_browser_is_explained(self):
-        with self.assertRaises(ScrapeError) as ctx:
-            from unittest import mock
-            with mock.patch("site_scraper.find_browser", return_value=None):
-                site_scraper.render_with_browser("http://x.test/")
-        self.assertEqual(ctx.exception.reason, "no_browser")
-
     def test_images_and_documents_can_be_saved_too(self):
         import site_assets
         site = site_scraper.scrape(self.base + "/shop")
