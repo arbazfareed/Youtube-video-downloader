@@ -335,8 +335,10 @@ class NetworkTests(unittest.TestCase):
         response.status_code = 502
         response.headers = {"X-SafeProxy-Error": "upstream-connect"}
         response.close = Mock()
-        with mock.patch.object(site_scraper, "_validate_public_url", side_effect=lambda url: url), \\
-             mock.patch.object(fetcher, "_get_with_retries", return_value=response):
+        with (
+            mock.patch.object(site_scraper, "_validate_public_url", side_effect=lambda url: url),
+            mock.patch.object(fetcher, "_get_with_retries", return_value=response),
+        ):
             with self.assertRaises(ScrapeError) as caught:
                 fetcher.get("https://example.test/")
         self.assertEqual(caught.exception.reason, "network")
