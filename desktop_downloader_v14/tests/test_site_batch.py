@@ -25,7 +25,6 @@ def setUpModule():
 def tearDownModule():
     if _proxy_allow_patch is not None:
         _proxy_allow_patch.stop()
-
 from site_scraper import RobotsDisallowed, ScrapeError
 
 PAGE = """<html><head><title>Shop</title></head><body><main><h1>Shop</h1>
@@ -90,23 +89,33 @@ class RunBatchTests(unittest.TestCase):
     def test_different_sites_run_in_parallel_but_one_site_is_never_hammered(self):
         active, peak = {}, {}
         lock = threading.Lock()
+        first_a_active = threading.Event()
+        b_started = threading.Event()
+        observed_overlap = []
 
         def scrape(url, **kw):
             host = url.split("/")[2]
             with lock:
                 active[host] = active.get(host, 0) + 1
                 peak[host] = max(peak.get(host, 0), active[host])
-            time.sleep(0.3)
+
+            if host == "a.test" and url.endswith("/1"):
+                first_a_active.set()
+                if not b_started.wait(5):
+                    raise AssertionError("different host never started while a.test was active")
+            elif host == "b.test":
+                observed_overlap.append(first_a_active.is_set())
+                b_started.set()
+
             with lock:
                 active[host] -= 1
             return fake_site(url)
 
-        started = time.monotonic()
-        self.run_batch(["https://a.test/1", "https://a.test/2", "https://b.test/1", "https://c.test/1"], scrape, workers=3)
-        elapsed = time.monotonic() - started
-        self.assertEqual(peak["a.test"], 1)                      # same host: one at a time
-        self.assertLess(elapsed, 0.85)                           # others overlapped (serial would be 1.2 s)
-        self.assertGreaterEqual(elapsed, 0.55)                   # a.test needed two turns
+        self.run_batch(
+            ["https://a.test/1", "https://a.test/2", "https://b.test/1", "https://c.test/1"],
+            scrape, workers=3)
+        self.assertEqual(peak["a.test"], 1)  # same host: never concurrent
+        self.assertEqual(observed_overlap, [True])  # different hosts: concurrent
 
     def test_cancel_stops_what_has_not_started(self):
         stop = threading.Event()

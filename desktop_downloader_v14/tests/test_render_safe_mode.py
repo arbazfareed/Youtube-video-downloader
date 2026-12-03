@@ -95,6 +95,24 @@ class ProxyRuleTests(unittest.TestCase):
             self.assertIn(b"200 Connection Established", tunnel)
         self.assertEqual(self.proxy.blocked, [])
 
+    def test_allowed_public_destination_connection_failure_returns_502_not_403(self):
+        record = (socket.AF_INET, socket.SOCK_STREAM, 6, "", ("93.184.216.34", 80))
+        upstream = mock.Mock()
+        upstream.connect.side_effect = ConnectionRefusedError("connection refused")
+        with mock.patch.object(site_render_proxy.socket, "getaddrinfo", return_value=[record]), \
+             mock.patch.object(site_render_proxy, "is_allowed", return_value=True), \
+             mock.patch.object(site_render_proxy.socket, "socket", return_value=upstream):
+            with self.assertRaises(site_render_proxy._UpstreamConnectError):
+                self.proxy._connect("public.example", 80)
+        upstream.close.assert_called_once()
+
+    def test_upstream_connection_failure_is_not_recorded_as_a_security_block(self):
+        with mock.patch.object(self.proxy, "_connect",
+                               side_effect=site_render_proxy._UpstreamConnectError("connection refused")):
+            reply = talk(self.port, b"GET http://public.example/ HTTP/1.1\\r\\nHost: public.example\\r\\n\\r\\n")
+        self.assertIn(b"502 Bad Gateway", reply.split(b"\\r\\n")[0])
+        self.assertEqual(self.proxy.blocked, [])
+
     def test_garbage_and_https_without_connect_are_rejected_without_crashing(self):
         for payload in (b"\x00\x01garbage\r\n\r\n", b"GET https://example.com/ HTTP/1.1\r\n\r\n", b"CONNECT nonsense HTTP/1.1\r\n\r\n"):
             talk(self.port, payload, read_timeout=1.0)

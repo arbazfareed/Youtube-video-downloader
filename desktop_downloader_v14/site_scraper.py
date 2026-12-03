@@ -1253,6 +1253,8 @@ class Fetcher:
         except LookupError:
             text = bytes(body).decode("utf-8", errors="replace")
         status = response.status_code
+        if status in (502, 504):
+            raise ScrapeError(f"The upstream site could not be reached (HTTP {status}).", "network")
         if status == 503 and not _looks_blocked(text):
             raise ScrapeError("The site is temporarily unavailable (HTTP 503). Try again later.", "http")
         if status in (401, 403, 429, 503) or (status >= 400 and _looks_blocked(text)):
