@@ -1237,3 +1237,45 @@ class URLSafetyTests(unittest.TestCase):
         with mock.patch.object(site_scraper.socket, "getaddrinfo", side_effect=self._public_dns):
             self.assertEqual(site_scraper._validate_public_url("https://public.example/"),
                              "https://public.example/")
+
+class SafeProxyConnectionTests(unittest.TestCase):
+    def test_connect_uses_the_exact_address_from_its_single_dns_lookup(self):
+        import socket
+        from unittest import mock
+
+        checked = ("203.0.113.17", 443)
+        records = [(socket.AF_INET, socket.SOCK_STREAM, 6, "", checked)]
+        upstream = mock.Mock()
+        with mock.patch.object(site_render_proxy.socket, "getaddrinfo", return_value=records) as resolve:
+            with mock.patch.object(site_render_proxy, "is_allowed", return_value=True):
+                with mock.patch.object(site_render_proxy.socket, "socket", return_value=upstream):
+                    result = site_render_proxy.SafeProxy()._connect("public.example", 443)
+        self.assertIs(result, upstream)
+        resolve.assert_called_once_with("public.example", 443, type=socket.SOCK_STREAM)
+        upstream.connect.assert_called_once_with(checked)
+
+    def test_private_dns_answer_is_rejected_before_socket_creation(self):
+        import socket
+        from unittest import mock
+
+        records = [(socket.AF_INET, socket.SOCK_STREAM, 6, "", ("127.0.0.1", 443))]
+        with mock.patch.object(site_render_proxy.socket, "getaddrinfo", return_value=records):
+            with mock.patch.object(site_render_proxy, "is_allowed", return_value=False):
+                with mock.patch.object(site_render_proxy.socket, "socket") as make_socket:
+                    with self.assertRaises(site_render_proxy._Blocked):
+                        site_render_proxy.SafeProxy()._connect("private.example", 443)
+        make_socket.assert_not_called()
+
+    def test_failed_connect_to_permitted_address_is_upstream_error(self):
+        import socket
+        from unittest import mock
+
+        records = [(socket.AF_INET, socket.SOCK_STREAM, 6, "", ("203.0.113.18", 443))]
+        upstream = mock.Mock()
+        upstream.connect.side_effect = OSError("connection refused")
+        with mock.patch.object(site_render_proxy.socket, "getaddrinfo", return_value=records):
+            with mock.patch.object(site_render_proxy, "is_allowed", return_value=True):
+                with mock.patch.object(site_render_proxy.socket, "socket", return_value=upstream):
+                    with self.assertRaises(site_render_proxy._UpstreamConnectError):
+                        site_render_proxy.SafeProxy()._connect("public.example", 443)
+        upstream.close.assert_called_once()
