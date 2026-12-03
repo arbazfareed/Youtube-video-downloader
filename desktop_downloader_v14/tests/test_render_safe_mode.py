@@ -61,8 +61,12 @@ class ProxyRuleTests(unittest.TestCase):
         rebinding = [(socket.AF_INET, socket.SOCK_STREAM, 6, "", ("10.0.0.5", 80))]
         mixed = [(socket.AF_INET, socket.SOCK_STREAM, 6, "", ("93.184.216.34", 80)),
                  (socket.AF_INET, socket.SOCK_STREAM, 6, "", ("127.0.0.1", 80))]
+        real = socket.getaddrinfo
         for answer in (rebinding, mixed):
-            with mock.patch("site_render_proxy.socket.getaddrinfo", return_value=answer):
+            def lookup(host, *args, _answer=answer, **kwargs):
+                return _answer if host == "rebind.test" else real(host, *args, **kwargs)     # only the fake name is faked
+
+            with mock.patch("site_render_proxy.socket.getaddrinfo", side_effect=lookup):
                 reply = talk(self.port, b"CONNECT rebind.test:80 HTTP/1.1\r\nHost: x\r\n\r\n")
             self.assertIn(b"403", reply.split(b"\r\n")[0])
 
