@@ -13,6 +13,7 @@ if str(BASE_DIR) not in sys.path:
     sys.path.insert(0, str(BASE_DIR))
 
 import site_export
+import site_render_proxy
 import site_scraper
 from site_scraper import RobotsDisallowed, ScrapeError
 
@@ -164,6 +165,8 @@ class NetworkTests(unittest.TestCase):
         from unittest import mock
         cls._url_validation_patch = mock.patch.object(site_scraper, "_validate_public_url", side_effect=lambda url: url)
         cls._url_validation_patch.start()
+        cls._proxy_allow_patch = mock.patch.object(site_render_proxy, "is_allowed", return_value=True)
+        cls._proxy_allow_patch.start()
         cls.server = http.server.ThreadingHTTPServer(("127.0.0.1", 0), Handler)
         threading.Thread(target=cls.server.serve_forever, daemon=True).start()
         cls.base = f"http://127.0.0.1:{cls.server.server_address[1]}"
@@ -173,6 +176,7 @@ class NetworkTests(unittest.TestCase):
         cls.server.shutdown()
         cls.server.server_close()
         cls._url_validation_patch.stop()
+        cls._proxy_allow_patch.stop()
 
     def test_single_page(self):
         site = site_scraper.scrape(self.base + "/shop")
@@ -513,6 +517,8 @@ class SiteCrawlDiscoveryTests(unittest.TestCase):
         from unittest import mock
         cls._url_validation_patch = mock.patch.object(site_scraper, "_validate_public_url", side_effect=lambda url: url)
         cls._url_validation_patch.start()
+        cls._proxy_allow_patch = mock.patch.object(site_render_proxy, "is_allowed", return_value=True)
+        cls._proxy_allow_patch.start()
         cls.server = http.server.ThreadingHTTPServer(("127.0.0.1", 0), H)
         threading.Thread(target=cls.server.serve_forever, daemon=True).start()
         cls.base = f"http://127.0.0.1:{cls.server.server_address[1]}"
@@ -522,6 +528,7 @@ class SiteCrawlDiscoveryTests(unittest.TestCase):
         cls.server.shutdown()
         cls.server.server_close()
         cls._url_validation_patch.stop()
+        cls._proxy_allow_patch.stop()
 
     def crawl(self, **kwargs):
         self.requested.clear()
@@ -593,6 +600,8 @@ class AppFlowTests(unittest.TestCase):
         from unittest import mock
         cls._url_validation_patch = mock.patch.object(site_scraper, "_validate_public_url", side_effect=lambda url: url)
         cls._url_validation_patch.start()
+        cls._proxy_allow_patch = mock.patch.object(site_render_proxy, "is_allowed", return_value=True)
+        cls._proxy_allow_patch.start()
         cls.server = http.server.ThreadingHTTPServer(("127.0.0.1", 0), Handler)
         threading.Thread(target=cls.server.serve_forever, daemon=True).start()
         cls.base = f"http://127.0.0.1:{cls.server.server_address[1]}"
@@ -602,6 +611,7 @@ class AppFlowTests(unittest.TestCase):
         cls.server.shutdown()
         cls.server.server_close()
         cls._url_validation_patch.stop()
+        cls._proxy_allow_patch.stop()
 
     def setUp(self):
         import os
