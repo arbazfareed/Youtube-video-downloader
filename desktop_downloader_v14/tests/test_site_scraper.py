@@ -1194,6 +1194,33 @@ class URLSafetyTests(unittest.TestCase):
             self.assertEqual(site_scraper._validate_public_url("https://public.example/"),
                              "https://public.example/")
 
+    def test_safe_get_uses_pinned_proxy_and_keeps_it_alive_for_streaming(self):
+        from unittest import mock
+
+        class FakeProxy:
+            def __init__(self):
+                self.stopped = False
+
+            def start(self):
+                return 43123
+
+            def stop(self):
+                self.stopped = True
+
+        proxy = FakeProxy()
+        response = mock.Mock()
+        response.status_code = 200
+        session = mock.Mock()
+        session.get.return_value = response
+        with mock.patch.object(site_scraper, "_validate_public_url", side_effect=lambda url: url), \
+             mock.patch.object(site_render_proxy, "SafeProxy", return_value=proxy):
+            result = site_scraper.safe_get(session, "https://public.example/", stream=True)
+            self.assertEqual(session.get.call_args.kwargs["proxies"], {
+                "http": "http://127.0.0.1:43123", "https": "http://127.0.0.1:43123"})
+            self.assertFalse(proxy.stopped)
+            result.close()
+        self.assertTrue(proxy.stopped)
+
     def test_redirect_destination_is_validated_before_following(self):
         from unittest import mock
         import requests
