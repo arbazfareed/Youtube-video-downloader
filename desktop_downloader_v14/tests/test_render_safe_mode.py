@@ -109,8 +109,8 @@ class ProxyRuleTests(unittest.TestCase):
     def test_upstream_connection_failure_is_not_recorded_as_a_security_block(self):
         with mock.patch.object(self.proxy, "_connect",
                                side_effect=site_render_proxy._UpstreamConnectError("connection refused")):
-            reply = talk(self.port, b"GET http://public.example/ HTTP/1.1\\r\\nHost: public.example\\r\\n\\r\\n")
-        self.assertIn(b"502 Bad Gateway", reply.split(b"\\r\\n")[0])
+            reply = talk(self.port, b"GET http://public.example/ HTTP/1.1\r\nHost: public.example\r\n\r\n")
+        self.assertIn(b"502 Bad Gateway", reply.split(b"\r\n")[0])
         self.assertEqual(self.proxy.blocked, [])
 
     def test_garbage_and_https_without_connect_are_rejected_without_crashing(self):
