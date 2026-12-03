@@ -713,18 +713,16 @@ class AppFlowTests(unittest.TestCase):
         self.assertEqual(len(got), 1)
         self.assertEqual(len(got[0]), len(site.datasets))
 
-    def test_robots_refusal_asks_before_reading_anyway(self):
+    def test_robots_refusal_is_respected_and_never_offers_to_override(self):
         from unittest import mock
-        asked = []
         settings = {"url": self.base + "/private/secret", "folder": self.out, "formats": ["json"],
                     "follow": "none", "max_pages": 1, "respect_robots": True}
-        answers = iter([True, False])
-        with mock.patch("app_site.messagebox.askyesno", side_effect=lambda *a, **k: asked.append(a[0]) or next(answers)):
+        with mock.patch("app_site.messagebox.askyesno") as asked, mock.patch("app_site.messagebox.showinfo") as told:
             self.app._run_site_scrape(settings)
-            self._pump(5)
-        self.assertGreaterEqual(len(asked), 2)
-        self.assertIn("asks not to be read", asked[0])
-        self.assertTrue(any(p.is_dir() for p in self.out.iterdir()))
+            self._pump(4)
+        asked.assert_not_called()
+        self.assertIn("asks not to be read", told.call_args[0][0])
+        self.assertEqual(list(self.out.iterdir()), [])
 
     def test_a_blocked_site_shows_a_plain_message(self):
         from unittest import mock
