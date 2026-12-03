@@ -1266,6 +1266,14 @@ class SafeProxyConnectionTests(unittest.TestCase):
                         site_render_proxy.SafeProxy()._connect("private.example", 443)
         make_socket.assert_not_called()
 
+    def test_dns_lookup_failure_is_upstream_error_not_policy_block(self):
+        import socket
+        from unittest import mock
+
+        with mock.patch.object(site_render_proxy.socket, "getaddrinfo", side_effect=socket.gaierror("no answer")):
+            with self.assertRaises(site_render_proxy._UpstreamConnectError):
+                site_render_proxy.SafeProxy()._connect("missing.example", 443)
+
     def test_failed_connect_to_permitted_address_is_upstream_error(self):
         import socket
         from unittest import mock
