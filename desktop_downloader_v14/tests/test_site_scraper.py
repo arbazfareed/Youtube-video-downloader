@@ -326,6 +326,34 @@ class NetworkTests(unittest.TestCase):
         self.assertEqual(caught.exception.reason, "network")
         response.close.assert_called_once()
 
+    def test_proxy_upstream_failure_during_robots_check_is_network_error(self):
+        from unittest import mock
+        from unittest.mock import Mock
+
+        fetcher = site_scraper.Fetcher()
+        response = Mock()
+        response.status_code = 502
+        response.headers = {"X-SafeProxy-Error": "upstream-connect"}
+        response.close = Mock()
+        with mock.patch.object(site_scraper, "_validate_public_url", side_effect=lambda url: url), \\
+             mock.patch.object(fetcher, "_get_with_retries", return_value=response):
+            with self.assertRaises(ScrapeError) as caught:
+                fetcher.get("https://example.test/")
+        self.assertEqual(caught.exception.reason, "network")
+        response.close.assert_called_once()
+
+    def test_real_origin_robots_server_error_remains_fail_closed(self):
+        from unittest import mock
+        from unittest.mock import Mock
+
+        fetcher = site_scraper.Fetcher()
+        response = Mock()
+        response.status_code = 503
+        response.headers = {"Content-Type": "text/plain"}
+        with mock.patch.object(fetcher, "_get_with_retries", return_value=response):
+            self.assertFalse(fetcher.allowed("https://example.test/"))
+        self.assertIs(fetcher._robots["https://example.test"], False)
+
     def test_json_and_csv_links_become_tables(self):
         site = site_scraper.scrape(self.base + "/api/items")
         table = site.datasets[0]
