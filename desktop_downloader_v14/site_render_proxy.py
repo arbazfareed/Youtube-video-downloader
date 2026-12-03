@@ -123,9 +123,11 @@ class SafeProxy:
         try:
             records = socket.getaddrinfo(host, port, type=socket.SOCK_STREAM)
         except (socket.gaierror, UnicodeError):
-            raise _Blocked("name not found") from None
+            raise _UpstreamConnectError("DNS resolution failed") from None
         addresses = [record[4][0] for record in records]
-        if not addresses or not all(is_allowed(address, port) for address in addresses):
+        if not addresses:
+            raise _UpstreamConnectError("DNS returned no addresses")
+        if not all(is_allowed(address, port) for address in addresses):
             raise _Blocked("private or local address")
         last: Exception | None = None
         for family, kind, proto, _canon, sockaddr in records:
@@ -139,7 +141,10 @@ class SafeProxy:
             except OSError as error:
                 last = error
                 if upstream is not None:
-                    upstream.close()
+                    try:
+                        upstream.close()
+                    except OSError:
+                        pass
         raise _UpstreamConnectError(f"public destination connection failed: {last}")
 
     def _serve(self, client: socket.socket) -> None:
