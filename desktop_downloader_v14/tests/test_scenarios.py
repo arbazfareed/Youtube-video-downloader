@@ -18,6 +18,19 @@ import site_export
 import site_platforms
 import site_robots
 import site_scraper
+from site_test_support import allow_local_test_servers
+
+_proxy_allow_patch = None
+
+def setUpModule():
+    global _proxy_allow_patch
+    _proxy_allow_patch = allow_local_test_servers()
+    _proxy_allow_patch.start()
+
+def tearDownModule():
+    if _proxy_allow_patch is not None:
+        _proxy_allow_patch.stop()
+
 
 
 class OldHtmlTests(unittest.TestCase):
