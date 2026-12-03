@@ -174,7 +174,7 @@ class SafeProxy:
             except _UpstreamConnectError:
                 # The destination passed the address policy; this is an upstream transport
                 # failure, not a security-policy block. Keep the distinction visible to callers.
-                client.sendall(b"HTTP/1.1 502 Bad Gateway\r\nContent-Length: 0\r\nConnection: close\r\n\r\n")
+                client.sendall(b"HTTP/1.1 502 Bad Gateway\r\nX-SafeProxy-Error: upstream-connect\r\nContent-Length: 0\r\nConnection: close\r\n\r\n")
                 return
             except _Blocked as error:
                 self._block(f"{label} ({error})")
