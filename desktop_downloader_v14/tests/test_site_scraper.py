@@ -1095,11 +1095,12 @@ class ScheduledRunFlowTests(AppFlowTests):
         self.assertEqual(len(schedules), 1)
         self.assertEqual(schedules[0].every_minutes, 1440)
         ROUTES["/shop"] = (original[0], original[1].replace("$799.00", "$699.00").replace("Delta 17", "Omega 19").replace("/p/4", "/p/9"))
+        initial_last_run = schedules[0].last_run
         schedules[0].next_run = 0
         self.app._site_schedules_save(schedules)
         self.app._site_schedule_tick()
         self._pump_until(lambda: bool(self.app._site_schedules()) and
-                         bool(self.app._site_schedules()[0].last_result),
+                         self.app._site_schedules()[0].last_run > initial_last_run,
                          message="scheduled follow-up scrape did not finish")
         done = self.app._site_schedules()[0]
         self.assertIn("1 new, 1 gone, 1 changed", done.last_result)
