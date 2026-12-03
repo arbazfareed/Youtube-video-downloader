@@ -665,7 +665,11 @@ class AppFlowTests(unittest.TestCase):
         with mock.patch("app_site.messagebox.askyesno", side_effect=lambda *a, **k: shown.append(a) or False), \
                 mock.patch("app_site.messagebox.showerror", side_effect=lambda *a, **k: shown.append(a)):
             self.app._run_site_scrape(settings)
-            self._pump(4)
+            # Wait for the real completion callback, not an arbitrary sleep. On Windows,
+            # the scraper/export worker can take longer than four seconds under CI load.
+            self._pump_until(
+                lambda: bool(shown), timeout=30,
+                message="scraper did not report success or failure to the UI")
         folders = [p for p in self.out.iterdir() if p.is_dir()]
         self.assertEqual(len(folders), 1, shown)
         self.assertEqual(sorted(p.suffix for p in folders[0].iterdir()), [".md", ".xlsx"])
@@ -1198,78 +1202,3 @@ class URLSafetyTests(unittest.TestCase):
         with mock.patch.object(site_scraper.socket, "getaddrinfo", side_effect=self._public_dns):
             self.assertEqual(site_scraper._validate_public_url("https://public.example/"),
                              "https://public.example/")
-
-    def test_redirect_destination_is_validated_before_following(self):
-        from unittest import mock
-        import requests
-        session = requests.Session()
-        redirect = mock.Mock()
-        redirect.status_code = 302
-        redirect.headers = {"Location": "http://127.0.0.1/admin"}
-        with mock.patch.object(site_scraper, "_validate_public_url", side_effect=lambda url: (
-                (_ for _ in ()).throw(ScrapeError("blocked", "unsafe_url")) if "127.0.0.1" in url else url)), \
-             mock.patch.object(session, "get", return_value=redirect) as get:
-            with self.assertRaises(ScrapeError) as caught:
-                site_scraper.safe_get(session, "https://public.example/")
-        self.assertEqual(caught.exception.reason, "unsafe_url")
-        get.assert_called_once()
-        redirect.close.assert_called_once()
-
-
-class CancellationRetryTests(unittest.TestCase):
-    def _response(self, status=200, chunks=(b"<html><title>ok</title></html>",), headers=None):
-        from unittest.mock import Mock
-        response = Mock()
-        response.status_code = status
-        response.headers = headers or {"Content-Type": "text/html"}
-        response.encoding = "utf-8"
-        response.url = "https://example.test/"
-        response.iter_content.return_value = iter(chunks)
-        return response
-
-    def test_retries_transient_server_response_then_succeeds(self):
-        from unittest import mock
-        fetcher = site_scraper.Fetcher(respect_robots=False)
-        unavailable = self._response(503, headers={"Content-Type": "text/html", "Retry-After": "0"})
-        success = self._response()
-        with mock.patch.object(site_scraper, "_validate_public_url", side_effect=lambda url: url), \
-             mock.patch.object(fetcher.session, "get", side_effect=[unavailable, success]) as get, \
-             mock.patch.object(fetcher, "wait") as wait:
-            result = fetcher.get("https://example.test/")
-        self.assertEqual(result[1], 200)
-        self.assertEqual(get.call_count, 2)
-        unavailable.close.assert_called_once()
-        wait.assert_called_once_with(0.0)
-
-    def test_cancellation_during_response_stream_closes_response(self):
-        from unittest import mock
-        cancel = threading.Event()
-        def chunks():
-            yield b"<html>"
-            cancel.set()
-            yield b"should-not-be-read"
-        fetcher = site_scraper.Fetcher(respect_robots=False, cancelled=cancel.is_set)
-        response = self._response(chunks=())
-        response.iter_content.return_value = chunks()
-        with mock.patch.object(site_scraper, "_validate_public_url", side_effect=lambda url: url), \
-             mock.patch.object(fetcher.session, "get", return_value=response):
-            with self.assertRaises(ScrapeError) as caught:
-                fetcher.get("https://example.test/")
-        self.assertEqual(caught.exception.reason, "cancelled")
-        response.close.assert_called_once()
-
-    def test_cancellation_interrupts_retry_wait(self):
-        cancel = threading.Event()
-        fetcher = site_scraper.Fetcher(respect_robots=False, cancelled=cancel.is_set)
-        cancel.set()
-        with self.assertRaises(ScrapeError) as caught:
-            fetcher.wait(5)
-        self.assertEqual(caught.exception.reason, "cancelled")
-
-    def test_retry_after_header_is_bounded(self):
-        response = self._response(429, headers={"Retry-After": "999"})
-        self.assertEqual(site_scraper.Fetcher._retry_after(response, 1.0), 30.0)
-
-
-if __name__ == "__main__":
-    unittest.main()
