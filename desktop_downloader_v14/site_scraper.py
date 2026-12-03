@@ -1145,6 +1145,9 @@ class Fetcher:
         if origin not in self._robots:
             try:
                 response = self._get_with_retries(origin + "/robots.txt", timeout=8)
+                if response.headers.get("X-SafeProxy-Error") == "upstream-connect":
+                    response.close()
+                    raise ScrapeError("Could not reach the website while checking robots.txt.", "network")
                 if response.status_code == 200 and "html" not in response.headers.get("Content-Type", "").lower():
                     self._robots[origin] = site_robots.Robots(response.content[:site_robots.MAX_BYTES].decode("utf-8-sig", errors="replace"))
                 elif response.status_code >= 500:
