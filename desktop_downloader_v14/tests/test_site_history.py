@@ -107,6 +107,12 @@ class HistoryTests(unittest.TestCase):
         self.assertIn("Pen", text)
         self.assertIn("Cap", text)
 
+    def test_run_is_still_remembered_when_the_report_cannot_be_written(self):
+        site_history.compare_and_record(self.db, "k", "http://x/", snapshot([("Pen", "10")]))
+        text = site_history.compare_and_record(self.db, "k", "http://x/", snapshot([("Pen", "11")]), Path(self.tmp.name) / "missing" / "changes.md")
+        self.assertIn("1 changed", text)
+        self.assertEqual(len(site_history.list_runs(self.db, "k")), 2)
+
     def test_different_settings_are_not_compared_with_each_other(self):
         a = site_history.config_key("http://x/", "none", 1, "", False, False)
         b = site_history.config_key("http://x/", "none", 1, "", False, True)
@@ -129,6 +135,74 @@ class HistoryTests(unittest.TestCase):
         blocked = Path(self.tmp.name) / "file.txt"
         blocked.write_text("x")
         self.assertIsInstance(site_history.compare_and_record(blocked / "sub" / "h.sqlite", "k", "u", snapshot([])), str)
+
+
+class DashboardTests(unittest.TestCase):
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(self.tmp.cleanup)
+        self.base = Path(self.tmp.name)
+        self.db = self.base / site_history.DB_NAME
+        self.key = site_history.config_key("http://shop.test/", "site", 5)
+        runs = ([("Pen", "10"), ("Ink", "30")], [("Pen", "12"), ("Ink", "30"), ("Cap", "5")], [("Pen", "12"), ("Cap", "5")])
+        for index, rows in enumerate(runs):
+            folder = self.base / f"run{index}"
+            folder.mkdir()
+            site_history.compare_and_record(self.db, self.key, "http://shop.test/", snapshot(rows), folder / "changes.md")
+        site_history.compare_and_record(self.db, "other", "http://<b>evil</b>.test/", snapshot([("A", "1")]), self.base / "x" / "changes.md")
+
+    def test_sites_and_runs_are_listed_newest_first_with_trend(self):
+        sites = site_history.list_sites(self.db)
+        self.assertEqual([s["url"] for s in sites], ["http://<b>evil</b>.test/", "http://shop.test/"])
+        shop = sites[1]
+        self.assertEqual((shop["runs"], shop["rows"], shop["tables"], shop["trend"]), (3, 2, 1, [2, 3, 2]))
+        self.assertIn("1 gone", shop["changes"])
+        runs = site_history.list_runs(self.db, self.key)
+        self.assertEqual([r["rows"] for r in runs], [2, 3, 2])
+        self.assertTrue(runs[0]["folder"].endswith("run2"))
+
+    def test_changes_between_a_run_and_the_one_before(self):
+        runs = site_history.list_runs(self.db, self.key)
+        latest = site_history.changes_for_run(self.db, runs[0]["id"])
+        self.assertEqual(len(latest[0]["removed"]), 1)             # Ink gone
+        self.assertIsNone(site_history.changes_for_run(self.db, runs[-1]["id"]))   # first run
+        self.assertIsNone(site_history.changes_for_run(self.db, 99999))
+
+    def test_older_databases_are_upgraded_in_place(self):
+        old = self.base / "old.sqlite"
+        with closing(sqlite3.connect(old)) as conn:
+            conn.execute("CREATE TABLE runs (id INTEGER PRIMARY KEY AUTOINCREMENT, key TEXT NOT NULL, url TEXT NOT NULL,"
+                         " taken_at TEXT NOT NULL, summary TEXT, snapshot BLOB NOT NULL)")
+            import gzip, json
+            conn.execute("INSERT INTO runs(key,url,taken_at,summary,snapshot) VALUES ('k','http://old/','2026-01-01T00:00:00','',?)",
+                         (gzip.compress(json.dumps(snapshot([("A", "1")])).encode()),))
+            conn.commit()
+        self.assertEqual(site_history.list_sites(old)[0]["url"], "http://old/")
+        self.assertTrue(site_history.record_run(old, "k", "http://old/", snapshot([("A", "1"), ("B", "2")])))
+        self.assertEqual(site_history.list_sites(old)[0]["rows"], 2)
+
+    def test_forget_removes_only_that_site(self):
+        self.assertEqual(site_history.forget_site(self.db, self.key), 3)
+        self.assertEqual([s["key"] for s in site_history.list_sites(self.db)], ["other"])
+
+    def test_html_overview_is_self_contained_and_escapes_everything(self):
+        path = site_history.write_dashboard_html(self.db, self.base / "o.html")
+        text = path.read_text(encoding="utf-8")
+        self.assertIn("2 websites tracked", text.replace("<b>2</b><span>websites tracked", "2 websites tracked"))
+        self.assertIn("<svg", text)
+        self.assertIn("1 gone", text)
+        self.assertNotIn("<b>evil</b>", text)                      # the hostile address is escaped
+        self.assertIn("&lt;b&gt;evil&lt;/b&gt;", text)
+        self.assertNotIn("src=", text)                             # no external resources
+        self.assertNotIn("<script", text)
+
+    def test_empty_history_still_makes_a_page_and_never_raises(self):
+        empty = self.base / "none.sqlite"
+        self.assertEqual(site_history.list_sites(empty), [])
+        self.assertIn("No runs saved yet", site_history.write_dashboard_html(empty, self.base / "e.html").read_text(encoding="utf-8"))
+        self.db.write_bytes(b"garbage")
+        self.assertEqual(site_history.list_sites(self.db), [])
+        self.assertEqual(site_history.list_runs(self.db, "x"), [])
 
 
 class RealRunTests(unittest.TestCase):

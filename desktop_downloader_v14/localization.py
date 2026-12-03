@@ -888,6 +888,28 @@ TRANSLATIONS.update({
 })
 
 
+TRANSLATIONS.update({
+    'History…': {'es': 'Historial…', 'ur': 'تاریخچہ…', 'ar': 'السجل…', 'hi': 'इतिहास…', 'bn': 'ইতিহাস…'},
+    'Website history': {'es': 'Historial de sitios web', 'ur': 'ویب سائٹ کی تاریخچہ', 'ar': 'سجل المواقع', 'hi': 'वेबसाइट इतिहास', 'bn': 'ওয়েবসাইট ইতিহাস'},
+    'Open overview page': {'es': 'Abrir página de resumen', 'ur': 'خلاصہ صفحہ کھولیں', 'ar': 'فتح صفحة الملخص', 'hi': 'सारांश पेज खोलें', 'bn': 'সারসংক্ষেপ পৃষ্ঠা খুলুন'},
+    "Open that run's folder": {'es': 'Abrir la carpeta de esa ejecución', 'ur': 'اس رن کا فولڈر کھولیں', 'ar': 'فتح مجلد ذلك التشغيل', 'hi': 'उस रन का फ़ोल्डर खोलें', 'bn': 'সেই রানের ফোল্ডার খুলুন'},
+    'Forget this website': {'es': 'Olvidar este sitio', 'ur': 'اس ویب سائٹ کو بھول جائیں', 'ar': 'نسيان هذا الموقع', 'hi': 'इस वेबसाइट को भूलें', 'bn': 'এই ওয়েবসাইট ভুলে যান'},
+    'Forget this website?': {'es': '¿Olvidar este sitio?', 'ur': 'کیا اس ویب سائٹ کو بھول جائیں؟', 'ar': 'هل تنسى هذا الموقع؟', 'hi': 'क्या इस वेबसाइट को भूलें?', 'bn': 'এই ওয়েবসাইট ভুলে যাবেন?'},
+    'Latest change': {'es': 'Último cambio', 'ur': 'تازہ ترین تبدیلی', 'ar': 'آخر تغيير', 'hi': 'नवीनतम बदलाव', 'bn': 'সর্বশেষ পরিবর্তন'},
+    'Last run (UTC)': {'es': 'Última ejecución (UTC)', 'ur': 'آخری رن (UTC)', 'ar': 'آخر تشغيل (UTC)', 'hi': 'आख़िरी रन (UTC)', 'bn': 'শেষ রান (UTC)'},
+    'When (UTC)': {'es': 'Cuándo (UTC)', 'ur': 'کب (UTC)', 'ar': 'متى (UTC)', 'hi': 'कब (UTC)', 'bn': 'কখন (UTC)'},
+    'What changed': {'es': 'Qué cambió', 'ur': 'کیا بدلا', 'ar': 'ما الذي تغيّر', 'hi': 'क्या बदला', 'bn': 'কী বদলেছে'},
+    'Runs': {'es': 'Ejecuciones', 'ur': 'رنز', 'ar': 'التشغيلات', 'hi': 'रन', 'bn': 'রান'},
+    'runs': {'es': 'ejecuciones', 'ur': 'رنز', 'ar': 'تشغيلات', 'hi': 'रन', 'bn': 'রান'},
+    'websites': {'es': 'sitios web', 'ur': 'ویب سائٹس', 'ar': 'مواقع', 'hi': 'वेबसाइटें', 'bn': 'ওয়েবসাইট'},
+    'Tables': {'es': 'Tablas', 'ur': 'جدول', 'ar': 'الجداول', 'hi': 'तालिकाएँ', 'bn': 'টেবিল'},
+    'No runs saved yet. Get data from a website and it will appear here.': {'es': 'Aún no hay ejecuciones guardadas. Obtén datos de un sitio y aparecerá aquí.', 'ur': 'ابھی کوئی رن محفوظ نہیں۔ کسی ویب سائٹ سے ڈیٹا لیں تو یہاں نظر آئے گا۔', 'ar': 'لا توجد تشغيلات محفوظة بعد. احصل على بيانات من موقع وستظهر هنا.', 'hi': 'अभी कोई रन सहेजा नहीं गया। किसी वेबसाइट से डेटा लें, वह यहाँ दिखेगा।', 'bn': 'এখনও কোনো রান সংরক্ষিত নেই। কোনো ওয়েবসাইট থেকে ডেটা নিলে এখানে দেখা যাবে।'},
+    'This is the first saved run for these settings, so there is nothing to compare with.': {'es': 'Es la primera ejecución guardada con estos ajustes, no hay nada con qué comparar.', 'ur': 'ان سیٹنگز کا یہ پہلا رن ہے، موازنے کے لیے کچھ نہیں۔', 'ar': 'هذا أول تشغيل محفوظ بهذه الإعدادات، فلا شيء للمقارنة.', 'hi': 'इन सेटिंग्स का यह पहला रन है, तुलना के लिए कुछ नहीं।', 'bn': 'এই সেটিংসের এটি প্রথম রান, তুলনার কিছু নেই।'},
+    'The files of that run are no longer there.': {'es': 'Los archivos de esa ejecución ya no están.', 'ur': 'اس رن کی فائلیں اب موجود نہیں۔', 'ar': 'ملفات ذلك التشغيل لم تعد موجودة.', 'hi': 'उस रन की फ़ाइलें अब नहीं हैं।', 'bn': 'সেই রানের ফাইলগুলো আর নেই।'},
+    'Its history is removed. Your saved files are not touched.': {'es': 'Se borra su historial. Tus archivos guardados no se tocan.', 'ur': 'اس کی تاریخچہ ہٹ جائے گی۔ آپ کی محفوظ فائلیں متاثر نہیں ہوں گی۔', 'ar': 'سيُحذف سجله. ملفاتك المحفوظة لن تُمس.', 'hi': 'इसका इतिहास हटेगा। आपकी सहेजी फ़ाइलें नहीं छुई जाएँगी।', 'bn': 'এর ইতিহাস মুছে যাবে। আপনার সংরক্ষিত ফাইল অক্ষত থাকবে।'},
+})
+
+
 def translate(text: str, language: str = "en") -> str:
     language_code = LANGUAGES.get(language, language)
     return TRANSLATIONS.get(text, {}).get(language_code, text)

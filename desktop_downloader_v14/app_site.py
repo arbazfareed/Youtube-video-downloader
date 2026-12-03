@@ -140,6 +140,7 @@ class SiteDataMixin:
         buttons.grid(row=21, column=0, sticky="e", pady=(14, 0))
         ttk.Button(buttons, text=self._t("Custom rules…"), command=lambda: self._site_rules_dialog(
             dialog, rules_state["text"], rules_state["only"], url, set_rules)).pack(side="left", padx=(0, 8))
+        ttk.Button(buttons, text=self._t("History…"), command=lambda: self._site_history_window(folder)).pack(side="left", padx=(0, 8))
         ttk.Button(buttons, text=self._t("Scheduled…"), command=self._site_schedule_window).pack(side="left", padx=(0, 8))
 
         def many() -> None:
