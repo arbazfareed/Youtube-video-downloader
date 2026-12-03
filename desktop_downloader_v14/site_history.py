@@ -12,7 +12,7 @@ from pathlib import Path
 import site_schedule
 
 DB_NAME = ".website-history.sqlite"
-KEEP_RUNS = 10                      # per website and settings
+KEEP_RUNS = 30                      # per website and settings
 
 
 def config_key(url: str, follow: str, max_pages: int, rules_signature: str = "", rules_only: bool = False,
@@ -30,6 +30,11 @@ def _connect(path: Path) -> sqlite3.Connection:
             "CREATE TABLE IF NOT EXISTS runs (id INTEGER PRIMARY KEY AUTOINCREMENT, key TEXT NOT NULL, url TEXT NOT NULL,"
             " taken_at TEXT NOT NULL, summary TEXT, snapshot BLOB NOT NULL)")
         conn.execute("CREATE INDEX IF NOT EXISTS runs_key ON runs(key, id)")
+        have = {row[1] for row in conn.execute("PRAGMA table_info(runs)")}
+        for column, kind in (("rows", "INTEGER"), ("tables", "INTEGER"), ("folder", "TEXT"), ("changes", "TEXT")):
+            if column not in have:                       # databases made by the first version
+                conn.execute(f"ALTER TABLE runs ADD COLUMN {column} {kind}")
+        conn.commit()
     except sqlite3.Error:
         conn.close()                    # a corrupt file must not stay open (Windows would lock it)
         raise
@@ -54,16 +59,23 @@ def last_run(db_path: Path, key: str) -> tuple[dict, str] | None:
         return None
 
 
-def record_run(db_path: Path, key: str, url: str, current: dict) -> bool:
+def _count_rows(current: dict) -> tuple[int, int]:
+    tables = [t for t in current.get("tables", []) if t.get("kind") != "pages"]
+    return sum(len(t.get("rows", [])) for t in tables), len(tables)
+
+
+def record_run(db_path: Path, key: str, url: str, current: dict, folder: str = "", changes: str = "") -> bool:
     """Save this run (keeping the newest ``KEEP_RUNS``).  False if the database could not be written."""
     blob = gzip.compress(json.dumps(_slim(current), ensure_ascii=False).encode("utf-8"))
     try:
         conn = _connect(Path(db_path))
         try:
             with conn:
-                conn.execute("INSERT INTO runs(key, url, taken_at, summary, snapshot) VALUES (?,?,?,?,?)",
+                rows, tables = _count_rows(current)
+                conn.execute("INSERT INTO runs(key, url, taken_at, summary, snapshot, rows, tables, folder, changes)"
+                             " VALUES (?,?,?,?,?,?,?,?,?)",
                              (key, url, datetime.now(timezone.utc).isoformat(timespec="seconds"),
-                              current.get("summary", ""), blob))
+                              current.get("summary", ""), blob, rows, tables, folder, changes))
                 conn.execute("DELETE FROM runs WHERE key=? AND id NOT IN "
                              "(SELECT id FROM runs WHERE key=? ORDER BY id DESC LIMIT ?)", (key, key, KEEP_RUNS))
         finally:
@@ -88,9 +100,126 @@ def compare_and_record(db_path: Path, key: str, url: str, current: dict, report_
             changes = site_schedule.diff_tables(old, current)
             text = f"Since {when[:16].replace('T', ' ')} UTC: {site_schedule.summarize(changes)}"
             if report_path is not None:
-                site_schedule.write_change_report(changes, Path(report_path), when[:16].replace("T", " ") + " UTC")
-        if not record_run(db_path, key, url, current):
+                try:
+                    site_schedule.write_change_report(changes, Path(report_path), when[:16].replace("T", " ") + " UTC")
+                except OSError:
+                    pass                                # a report that cannot be written must not lose the history entry
+        folder = str(Path(report_path).parent) if report_path is not None else ""
+        if not record_run(db_path, key, url, current, folder, text):
             text += " (could not save this run to the history)"
         return text
     except Exception as error:          # noqa: BLE001 - never break the scrape
         return f"Comparison skipped ({error.__class__.__name__})"
+
+
+# ----------------------------------------------------------------- dashboard
+def list_sites(db_path: Path) -> list[dict]:
+    """One entry per tracked website + settings, newest activity first."""
+    try:
+        with closing(_connect(Path(db_path))) as conn:
+            keys = conn.execute("SELECT key, MAX(id) FROM runs GROUP BY key ORDER BY MAX(id) DESC").fetchall()
+            sites = []
+            for key, last_id in keys:
+                rows = conn.execute("SELECT id, url, taken_at, rows, tables, changes FROM runs WHERE key=? ORDER BY id", (key,)).fetchall()
+                last = rows[-1]
+                sites.append({"key": key, "url": last[1], "runs": len(rows), "first": rows[0][2], "last": last[2],
+                              "rows": last[3] or 0, "tables": last[4] or 0, "changes": last[5] or "",
+                              "trend": [r[3] or 0 for r in rows]})
+            return sites
+    except (sqlite3.Error, OSError):
+        return []
+
+
+def list_runs(db_path: Path, key: str) -> list[dict]:
+    """Runs of one site, newest first."""
+    try:
+        with closing(_connect(Path(db_path))) as conn:
+            return [{"id": r[0], "taken_at": r[1], "rows": r[2] or 0, "tables": r[3] or 0, "changes": r[4] or "", "folder": r[5] or ""}
+                    for r in conn.execute("SELECT id, taken_at, rows, tables, changes, folder FROM runs WHERE key=? ORDER BY id DESC", (key,))]
+    except (sqlite3.Error, OSError):
+        return []
+
+
+def _snapshot(conn: sqlite3.Connection, run_id: int) -> dict | None:
+    row = conn.execute("SELECT snapshot FROM runs WHERE id=?", (run_id,)).fetchone()
+    return json.loads(gzip.decompress(row[0]).decode("utf-8")) if row else None
+
+
+def changes_for_run(db_path: Path, run_id: int) -> list[dict] | None:
+    """Changes between this run and the run before it (same site and settings); None for the first run."""
+    try:
+        with closing(_connect(Path(db_path))) as conn:
+            row = conn.execute("SELECT key FROM runs WHERE id=?", (run_id,)).fetchone()
+            if not row:
+                return None
+            before = conn.execute("SELECT id FROM runs WHERE key=? AND id<? ORDER BY id DESC LIMIT 1", (row[0], run_id)).fetchone()
+            if not before:
+                return None
+            return site_schedule.diff_tables(_snapshot(conn, before[0]), _snapshot(conn, run_id))
+    except (sqlite3.Error, OSError, ValueError, EOFError):
+        return None
+
+
+def forget_site(db_path: Path, key: str) -> int:
+    """Delete one site's history (not its saved files); returns how many runs were removed."""
+    try:
+        conn = _connect(Path(db_path))
+        try:
+            with conn:
+                return conn.execute("DELETE FROM runs WHERE key=?", (key,)).rowcount
+        finally:
+            conn.close()
+    except (sqlite3.Error, OSError):
+        return 0
+
+
+def _sparkline(values: list[int], width: int = 140, height: int = 34) -> str:
+    if len(values) < 2:
+        return ""
+    low, high = min(values), max(values)
+    span = (high - low) or 1
+    step = width / (len(values) - 1)
+    points = " ".join(f"{i * step:.1f},{height - 3 - (v - low) / span * (height - 6):.1f}" for i, v in enumerate(values))
+    return (f'<svg viewBox="0 0 {width} {height}" width="{width}" height="{height}" role="img" aria-label="Rows over time">'
+            f'<polyline fill="none" stroke="var(--line)" stroke-width="2" points="{points}"/></svg>')
+
+
+def write_dashboard_html(db_path: Path, path: Path) -> Path:
+    """A single self-contained web page: every tracked site, its row count trend and its latest changes."""
+    from html import escape
+    sites = list_sites(db_path)
+    now = datetime.now().strftime("%Y-%m-%d %H:%M")
+    total_runs = sum(s["runs"] for s in sites)
+    cards = "".join(
+        f'<div class="card"><b>{value}</b><span>{label}</span></div>'
+        for value, label in ((len(sites), "websites tracked"), (total_runs, "runs saved"),
+                             (sum(s["rows"] for s in sites), "rows in the latest runs")))
+    body = []
+    for site in sites:
+        runs = list_runs(db_path, site["key"])
+        folder = runs[0]["folder"] if runs and runs[0]["folder"] else ""
+        link = f' · <a href="{escape(Path(folder).as_uri())}">open files</a>' if folder else ""
+        history = "".join(
+            f"<tr><td>{escape(r['taken_at'][:16].replace('T', ' '))}</td><td>{r['rows']}</td><td>{r['tables']}</td><td>{escape(r['changes'])}</td></tr>"
+            for r in runs[:10])
+        body.append(
+            f'<section><h2><a href="{escape(site["url"])}" rel="noopener noreferrer">{escape(site["url"])}</a></h2>'
+            f'<p class="muted">{site["runs"]} run(s), last {escape(site["last"][:16].replace("T", " "))} UTC{link}</p>'
+            f'<div class="row">{_sparkline(site["trend"])}<p>{escape(site["changes"])}</p></div>'
+            f'<table><tr><th>When (UTC)</th><th>Rows</th><th>Tables</th><th>What changed</th></tr>{history}</table></section>')
+    if not body:
+        body.append("<p>No runs saved yet. Get data from a website and it will appear here.</p>")
+    page = f"""<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Website data history</title><style>
+:root{{--bg:#fff;--fg:#1d2330;--muted:#5d667a;--card:#f3f5f9;--line:#2f5597;--rule:#dde2ec}}
+@media (prefers-color-scheme:dark){{:root{{--bg:#12151c;--fg:#e6e9f0;--muted:#9aa3b5;--card:#1b2030;--line:#7aa2f7;--rule:#2a3045}}}}
+body{{background:var(--bg);color:var(--fg);font:15px/1.5 system-ui,Segoe UI,sans-serif;margin:0 auto;max-width:980px;padding:24px 16px}}
+h1{{margin:0 0 4px}}h2{{font-size:17px;margin:0;word-break:break-all}}a{{color:var(--line)}}.muted{{color:var(--muted);margin:2px 0 8px}}
+.cards{{display:flex;gap:12px;flex-wrap:wrap;margin:16px 0}}.card{{background:var(--card);border-radius:10px;padding:12px 18px;min-width:140px}}
+.card b{{display:block;font-size:26px}}.card span{{color:var(--muted)}}section{{border-top:1px solid var(--rule);padding:16px 0}}
+.row{{display:flex;gap:16px;align-items:center;flex-wrap:wrap}}table{{border-collapse:collapse;width:100%;margin-top:8px;font-size:14px}}
+th,td{{text-align:left;padding:5px 8px;border-bottom:1px solid var(--rule)}}th{{color:var(--muted);font-weight:600}}
+</style></head><body><h1>Website data history</h1><p class="muted">Made {escape(now)} from the app's run history.</p>
+<div class="cards">{cards}</div>{"".join(body)}</body></html>"""
+    Path(path).write_text(page, encoding="utf-8")
+    return Path(path)

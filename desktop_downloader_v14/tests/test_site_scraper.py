@@ -571,7 +571,7 @@ class TranslationTests(unittest.TestCase):
         from localization import LANGUAGES, translate
         for text in ("Website data", "Get data", "How much to read", "Repeat", "Run now", "Scheduled…",
                      "Stop repeating", "Website data saved", "Open the folder now?", "Also save the images",
-                     "Many websites…", "Use the site's public data feed when it has one (Shopify, WooCommerce, WordPress)", "SQLite database (.sqlite)", "Clean the data (tidy spaces, real numbers and dates, merge repeated rows)", "Custom rules…", "Test on this page", "Use these rules", "Confidence", "Insert example", "Load from a file…", "Getting website data", "Open folder", "Saved", "Failed"):
+                     "Many websites…", "History…", "Website history", "Open overview page", "Forget this website", "Use the site's public data feed when it has one (Shopify, WooCommerce, WordPress)", "SQLite database (.sqlite)", "Clean the data (tidy spaces, real numbers and dates, merge repeated rows)", "Custom rules…", "Test on this page", "Use these rules", "Confidence", "Insert example", "Load from a file…", "Getting website data", "Open folder", "Saved", "Failed"):
             for language in LANGUAGES:
                 if language != "English":
                     self.assertNotEqual(translate(text, language), text, (text, language))
@@ -882,6 +882,47 @@ class AppFlowTests(unittest.TestCase):
         self.assertFalse((folders[0] / "changes.md").exists())
         self.assertIn("Cup", (folders[1] / "changes.md").read_text(encoding="utf-8"))
         self.assertTrue(any(f.suffix == ".sqlite" for f in folders[1].iterdir()))
+
+    def test_history_window_lists_runs_shows_changes_and_forgets(self):
+        from unittest import mock
+        import site_history
+        key = site_history.config_key("http://shop.test/", "none", 1)
+        db = self.out / site_history.DB_NAME
+
+        def snap(rows):
+            return {"address": "x", "read_on": "t", "summary": "s", "tables": [
+                {"name": "T", "kind": "table", "source": "", "columns": ["Item", "Price"],
+                 "rows": [{"Item": i, "Price": p} for i, p in rows]}]}
+
+        site_history.compare_and_record(db, key, "http://shop.test/", snap([("Pen", "10"), ("Ink", "30")]), self.out / "r1" / "changes.md")
+        site_history.compare_and_record(db, key, "http://shop.test/", snap([("Pen", "12"), ("Cap", "5")]), self.out / "r2" / "changes.md")
+        self.app._site_history_window(self.out)
+        window = [w for w in self.root.winfo_children() if w.winfo_class() == "Toplevel"][-1]
+        self._pump(0.4)
+
+        def walk(widget):
+            yield widget
+            for child in widget.winfo_children():
+                yield from walk(child)
+
+        trees = [w for w in walk(window) if w.winfo_class() == "Treeview"]
+        sites_tree, runs_tree = trees[0], trees[1]
+        self.assertEqual(sites_tree.item("0", "values")[0], "http://shop.test/")
+        self.assertEqual(len(runs_tree.get_children()), 2)
+        text = [w for w in walk(window) if w.winfo_class() == "Text"][-1]
+        self.assertIn("1 new, 1 gone, 1 changed", text.get("1.0", "end"))
+        def button(label):
+            return [w for w in walk(window) if w.winfo_class() == "TButton" and str(w.cget("text")) == label][0]
+        opened = []
+        with mock.patch.object(self.app, "_open_path", side_effect=opened.append):
+            button("Open overview page").invoke()
+        self.assertTrue((self.out / "website-history.html").is_file())
+        self.assertEqual(opened[0].name, "website-history.html")
+        with mock.patch("app_site_history.messagebox.askyesno", return_value=True):
+            button("Forget this website").invoke()
+        self._pump(0.2)
+        self.assertEqual(site_history.list_sites(db), [])
+        self.assertEqual(len(sites_tree.get_children()), 0)
 
     def test_bad_link_is_refused_before_anything_happens(self):
         from unittest import mock
