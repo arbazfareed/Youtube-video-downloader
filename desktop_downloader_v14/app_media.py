@@ -1052,7 +1052,7 @@ class MediaMixin:
             player.audio_set_mute(False)
             player.audio_set_volume(self.preview_player_volume.get())
             if player.play() == -1:
-                raise RuntimeError(self._t("VLC could not start playback."))
+                raise RuntimeError("VLC could not start playback.")
             rate = float(self._preview_playback_rate.get().removesuffix("x"))
             if rate != 1.0 and player.set_rate(rate) == -1:
                 self._preview_playback_rate.set("1.0x")
@@ -2678,7 +2678,10 @@ class MediaMixin:
                         instance.release()
                     except Exception:
                         pass
-                self._stop_in_app_watch_server()
+                try:
+                    self._stop_in_app_watch_server()
+                except Exception:
+                    pass
                 startup_result.set_exception(error)
 
         def finish_native_startup() -> None:
