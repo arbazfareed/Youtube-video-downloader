@@ -1268,6 +1268,41 @@ class Fetcher:
             pause += min(5.0, self.last_seconds / 2)
         return pause
 
+    def get_bytes(self, url: str) -> tuple[str, int, str, bytes]:
+        """Fetch bounded raw bytes through URL, robots and proxy safety checks."""
+        self._check_cancelled()
+        _validate_public_url(url)
+        if not self.allowed(url):
+            raise RobotsDisallowed(url, unreachable=self._robots.get(self._origin(url)) is False)
+        response = self._get_with_retries(url, stream=True)
+        try:
+            declared = response.headers.get("Content-Length", "").strip()
+            if declared.isdigit() and int(declared) > MAX_PAGE_BYTES:
+                raise ScrapeError("This sitemap is larger than the per-page download limit.", "size_limit")
+            body = bytearray()
+            started = time.monotonic()
+            for chunk in iter_arrived(response, 65536):
+                self._check_cancelled()
+                if time.monotonic() - started > MAX_PAGE_SECONDS:
+                    raise ScrapeError("The sitemap response took too long.", "network")
+                if not chunk:
+                    continue
+                if len(body) + len(chunk) > MAX_PAGE_BYTES:
+                    raise ScrapeError("The sitemap is larger than the per-page download limit.", "size_limit")
+                if self.bytes_read + len(chunk) > self.byte_limit:
+                    raise ScrapeError("This crawl reached its total download limit.", "crawl_budget")
+                body.extend(chunk)
+                self.bytes_read += len(chunk)
+            status, final_url = response.status_code, response.url
+            content_type = response.headers.get("Content-Type", "").split(";")[0].strip().casefold()
+        except requests.RequestException as error:
+            raise ScrapeError(f"The sitemap response was interrupted: {error}", "network") from error
+        finally:
+            response.close()
+        if status >= 400:
+            raise ScrapeError(f"The sitemap server answered with HTTP {status}.", "http")
+        return final_url, status, content_type, bytes(body)
+
     def get(self, url: str) -> tuple[str, int, str, str]:
         """Return (final_url, status, content_type, text)."""
         started = time.monotonic()
@@ -1749,7 +1784,8 @@ def scrape(
                 sitemap_done = True
                 report("Looking for the site's sitemap…")
                 listed, sitemap_notes = site_discovery.discover_sitemap_urls(
-                    lambda address: fetcher.get(address)[3], url, _same_site)
+                    lambda address: fetcher.get(address)[3], url, _same_site,
+                    fetch_bytes=lambda address: fetcher.get_bytes(address)[3])
                 for address in listed:
                     enqueue(address)
                 site.notes.extend(sitemap_notes)
