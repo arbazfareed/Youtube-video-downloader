@@ -1205,7 +1205,14 @@ class MediaMixin:
         server = getattr(self, "_watch_server", None)
         self._watch_server = None
         if server is not None:
-            server.stop()
+            try:
+                threading.Thread(
+                    target=server.stop,
+                    name="preview-watch-server-stop",
+                    daemon=True,
+                ).start()
+            except RuntimeError:
+                server.stop()
 
     def _schedule_video_preview_poll(self) -> None:
         root = getattr(self, "root", None)
@@ -2249,7 +2256,14 @@ class MediaMixin:
         server = getattr(self, "_in_app_watch_server", None)
         self._in_app_watch_server = None
         if server is not None:
-            server.stop()
+            try:
+                threading.Thread(
+                    target=server.stop,
+                    name="smart-vlc-watch-server-stop",
+                    daemon=True,
+                ).start()
+            except RuntimeError:
+                server.stop()
 
     def _play_media_in_app(self, path: Path) -> None:
         import importlib
