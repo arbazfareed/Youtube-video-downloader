@@ -33,6 +33,7 @@ import subprocess
 import sys
 import tempfile
 import time
+import weakref
 from collections import Counter, deque
 from dataclasses import asdict, dataclass, field
 from datetime import datetime, timezone
@@ -928,7 +929,7 @@ def _validate_public_url(url: str) -> str:
         raise ScrapeError(f"Unsafe or invalid website address: {error}", "unsafe_url") from error
 
 
-def safe_get(session: requests.Session, url: str, *, max_redirects: int = 5, **kwargs):
+def safe_get(session: requests.Session, url: str, *, max_redirects: int = 5, proxy=None, **kwargs):
     """GET through the pinned-address proxy, validating every redirect before following it.
 
     URL validation alone is not sufficient: requests resolves the hostname again when it opens
@@ -939,9 +940,11 @@ def safe_get(session: requests.Session, url: str, *, max_redirects: int = 5, **k
 
     current = _validate_public_url(url)
     original = urlsplit(current)
-    proxy = site_render_proxy.SafeProxy()
-    port = proxy.start()
-    proxy_url = f"http://127.0.0.1:{port}"
+    owned = proxy is None               # a caller that makes many requests passes one shared proxy (starting one costs ~20 ms)
+    if owned:
+        proxy = site_render_proxy.SafeProxy(max_bytes=None, deadline_seconds=None)
+        proxy.start()
+    proxy_url = f"http://127.0.0.1:{proxy.port}"
     request_kwargs = {**kwargs, "proxies": {"http": proxy_url, "https": proxy_url}}
     try:
         for hop in range(max_redirects + 1):
@@ -970,8 +973,8 @@ def safe_get(session: requests.Session, url: str, *, max_redirects: int = 5, **k
                         # In particular, preserve Mock assertion helpers used by tests.
                         return getattr(self._close, name)
 
-                # Keep the proxy alive for stream=True callers until the response is closed.
-                response.close = _CloseWithProxyCleanup(original_close, proxy)
+                if owned:        # keep the proxy alive for stream=True callers until the response is closed
+                    response.close = _CloseWithProxyCleanup(original_close, proxy)
                 return response
             location = response.headers.get("Location")
             response.close()
@@ -989,7 +992,8 @@ def safe_get(session: requests.Session, url: str, *, max_redirects: int = 5, **k
             current = target
         raise ScrapeError("The site redirected too many times.", "redirect")
     except BaseException:
-        proxy.stop()
+        if owned:
+            proxy.stop()
         raise
 
 
@@ -1010,7 +1014,7 @@ def render_with_browser(url: str, timeout: float = 45.0, wait_ms: int = 8000, br
     _validate_public_url(url)
     with site_render_proxy.SafeProxy(deadline_seconds=timeout + 15) as proxy, \
             tempfile.TemporaryDirectory(prefix="sd-render-", ignore_cleanup_errors=True) as profile:
-        port = proxy._server.server_address[1]
+        port = proxy.port
         command = [
             browser, "--headless=new", "--disable-gpu", "--no-sandbox", "--hide-scrollbars", "--mute-audio",
             "--no-first-run", "--disable-extensions", f"--user-data-dir={profile}",
@@ -1077,6 +1081,7 @@ class Fetcher:
         self._robots: dict[str, "site_robots.Robots | None | bool"] = {}
         self.bytes_read = 0
         self.byte_limit = MAX_CRAWL_BYTES
+        self._proxy = None                         # the checking proxy for this crawl, started on first use
         self.blocked_requests: list[str] = []      # destinations the browser tried to reach that safe-network mode refused
         self.throttled = 0              # times the site asked us to slow down (429 / 503)
         self.last_seconds = 0.0         # how long the last page took to arrive
@@ -1118,7 +1123,7 @@ class Fetcher:
             self._check_cancelled()
             try:
                 response = safe_get(
-                    self.session, url,
+                    self.session, url, proxy=self._fetch_proxy(),
                     timeout=(min(10.0, self.timeout), min(5.0, self.timeout)) if timeout is None else timeout,
                     stream=stream)
             except requests.exceptions.SSLError:
@@ -1139,6 +1144,22 @@ class Fetcher:
         if last_error:
             raise last_error
         raise ScrapeError("The request could not be completed.", "network")
+
+    def _fetch_proxy(self):
+        """One checking proxy for the whole crawl (a fresh one per request cost about 0.1 s each)."""
+        if self._proxy is None:
+            import site_render_proxy
+            proxy = site_render_proxy.SafeProxy(max_bytes=None, deadline_seconds=None)
+            proxy.start()
+            self._proxy = proxy
+            weakref.finalize(self, proxy.stop)         # also stopped if nobody calls close()
+        return self._proxy
+
+    def close(self) -> None:
+        """Stop the checking proxy.  Safe to call more than once; a later request starts a new one."""
+        proxy, self._proxy = self._proxy, None
+        if proxy is not None:
+            proxy.stop()
 
     @staticmethod
     def _origin(url: str) -> str:
@@ -1523,6 +1544,7 @@ def scrape(
         raise ScrapeError("Enter a full web address that starts with http:// or https://", "invalid")
     _validate_public_url(url.strip())
     max_pages = max(1, min(int(max_pages), MAX_SITE_PAGES))
+    owns_fetcher = fetcher is None
     fetcher = fetcher or Fetcher(headers, respect_robots, render=render_js, cancelled=cancelled)
     if hasattr(fetcher, "byte_limit"):
         fetcher.byte_limit = max(fetcher.byte_limit, crawl_byte_limit(max_pages))
@@ -1717,4 +1739,6 @@ def scrape(
     if len(site.pages) > 1:
         for page in site.pages[1:]:
             site.notes.extend(f"{page.final_url}: {n}" for n in page.notes)
+    if owns_fetcher:
+        fetcher.close()
     return site
