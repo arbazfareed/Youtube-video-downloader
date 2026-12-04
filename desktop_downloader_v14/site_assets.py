@@ -12,6 +12,7 @@ from urllib.parse import unquote, urlsplit
 
 import requests
 
+import site_render_proxy
 from site_scraper import BROWSER_UA, SiteData, ScrapeError, safe_get
 
 DOC_EXT = {".pdf", ".doc", ".docx", ".xls", ".xlsx", ".csv", ".ppt", ".pptx", ".zip", ".txt", ".epub"}
@@ -60,6 +61,7 @@ def save_assets(
     referer = site.start_url
     budget = {"used": 0}
     lock = threading.Lock()
+    proxy_ref: dict = {"proxy": None}                    # one checking proxy shared by the four download threads
     info: dict[Path, tuple[str, str, int, str]] = {}      # file -> (url, kind, bytes, sha256)
 
     def fetch(item: tuple[int, tuple[str, str]]):
@@ -69,7 +71,8 @@ def save_assets(
         if budget["used"] >= MAX_TOTAL_BYTES:
             return f"{url}: skipped, the {MAX_TOTAL_BYTES // 2**20} MB total limit was reached"
         try:
-            with safe_get(session, url, stream=True, timeout=25, headers={"Referer": referer}) as response:
+            with safe_get(session, url, stream=True, timeout=25, headers={"Referer": referer},
+                          proxy=proxy_ref["proxy"]) as response:
                 if response.status_code >= 400:
                     return f"{url}: HTTP {response.status_code}"
                 content_type = response.headers.get("Content-Type", "").split(";")[0].strip().casefold()
@@ -105,7 +108,8 @@ def save_assets(
             return f"{url}: {error}"
 
     done = 0
-    with ThreadPoolExecutor(max_workers=4) as pool:
+    with ThreadPoolExecutor(max_workers=4) as pool, site_render_proxy.SafeProxy(max_bytes=None, deadline_seconds=None) as proxy:
+        proxy_ref["proxy"] = proxy
         for result in pool.map(fetch, enumerate(jobs, start=1)):
             done += 1
             if progress:
