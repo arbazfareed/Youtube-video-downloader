@@ -1221,7 +1221,10 @@ class Fetcher:
                 finally:
                     response.close()
             except requests.RequestException:
-                self._robots[origin] = None
+                # A network failure is not evidence that the site has no robots.txt.
+                # Fail closed so temporary DNS, TLS, timeout or connection failures
+                # cannot silently turn into permission to crawl.
+                self._robots[origin] = False
             except _RobotsTooSlow:
                 self._robots[origin] = False                   # could not be read in time: be polite, do not crawl
         parser = self._robots[origin]
