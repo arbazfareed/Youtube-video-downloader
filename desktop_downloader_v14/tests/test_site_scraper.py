@@ -1042,6 +1042,28 @@ class AppFlowTests(unittest.TestCase):
         self.assertTrue(captured[0]["clean"])
         self.assertTrue(captured[0]["use_feeds"])
 
+    def test_sample_box_limits_the_run_to_ten_pages_and_does_not_repeat(self):
+        from unittest import mock
+        captured = []
+        self.app._site_options_dialog(self.base + "/shop", self.out)
+        dialog = [w for w in self.root.winfo_children() if w.winfo_class() == "Toplevel"][-1]
+        self._pump(0.2)
+
+        def walk(widget):
+            yield widget
+            for child in widget.winfo_children():
+                yield from walk(child)
+
+        boxes = [w for w in walk(dialog) if w.winfo_class() == "TCheckbutton" and "small sample" in str(w.cget("text"))]
+        self.assertEqual(len(boxes), 1)
+        boxes[0].invoke()
+        go = [w for w in walk(dialog) if w.winfo_class() == "TButton" and str(w.cget("text")) == "Get data"][0]
+        with mock.patch.object(self.app, "_run_site_scrape", side_effect=captured.append):
+            go.invoke()
+        self.assertTrue(captured[0]["sample"])
+        self.assertLessEqual(captured[0]["max_pages"], 10)
+        self.assertEqual(captured[0]["repeat"], "Don't repeat")
+
     def test_second_run_says_what_changed_and_writes_changes_md(self):
         from unittest import mock
 
