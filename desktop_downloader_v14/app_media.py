@@ -4396,6 +4396,10 @@ class MediaMixin:
 
     def _close_in_app_player(self) -> None:
         self._cleanup_in_app_settings_menu()
+        startup_cancel = getattr(self, "_in_app_start_cancel", None)
+        if startup_cancel is not None:
+            startup_cancel.set()
+        self._in_app_start_cancel = None
         window = getattr(self, "_in_app_player_window", None)
         if window is not None:
             if getattr(self, "_in_app_fullscreen", False):
