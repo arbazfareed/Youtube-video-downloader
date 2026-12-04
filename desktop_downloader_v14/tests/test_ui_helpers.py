@@ -253,6 +253,7 @@ class UiStartupWiringTests(unittest.TestCase):
         self.assertEqual(app._toggle_in_app_playback_from_key(frame_event), "break")
         app._toggle_in_app_playback.assert_called_once_with()
         self.assertIsNone(app._toggle_in_app_playback_from_key(button_event))
+        app._toggle_in_app_playback.assert_called_once_with()
 
     def test_url_field_paste_replaces_selection_and_keeps_focus(self):
         app = DownloaderApp.__new__(DownloaderApp)
@@ -273,7 +274,6 @@ class UiStartupWiringTests(unittest.TestCase):
             4 + len("https://www.tiktok.com/@creator/video/123")
         )
         app.url_entry.focus_set.assert_called_once_with()
-        app._toggle_in_app_playback.assert_called_once_with()
 
     def test_space_on_queue_pauses_download_when_smart_vlc_is_closed(self):
         app = DownloaderApp.__new__(DownloaderApp)
