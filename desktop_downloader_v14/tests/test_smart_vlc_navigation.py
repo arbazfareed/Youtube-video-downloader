@@ -78,6 +78,19 @@ class SmartVlcNavigationTests(unittest.TestCase):
         self.assertIsNone(self.player._in_app_player)
         self.assertIsNone(self.player._in_app_vlc_instance)
 
+    def test_watch_server_shutdown_is_dispatched_off_the_ui_thread(self):
+        server = MagicMock()
+        self.player._in_app_watch_server = server
+
+        with patch("app_media.threading.Thread") as thread:
+            self.player._stop_in_app_watch_server()
+
+        thread.assert_called_once()
+        server.stop.assert_not_called()
+        thread.call_args.kwargs["target"]()
+        server.stop.assert_called_once_with()
+        self.assertIsNone(self.player._in_app_watch_server)
+
 
 if __name__ == "__main__":
     unittest.main()
