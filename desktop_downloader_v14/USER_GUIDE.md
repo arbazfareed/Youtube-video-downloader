@@ -142,6 +142,8 @@ In **Website data**, paste several links (or leave the box empty), or click **Ma
 - A website that fails, is blocked, or asks not to be read (robots.txt) never stops the others. Press **Stop** to finish early; sites already saved are kept.
 - Up to 500 links per batch. The same limits apply as for one site: no sign-in, no CAPTCHA solving, no getting around blocks.
 
+If a run is stopped, the app is closed, or the computer shuts down part way, start the same list again with the same options: the app offers to **carry on with the unfinished run**. Sites that were already saved are not read again (they keep their files and appear in the summary as saved earlier); sites that failed or were never reached are tried again. Changing the list or any option starts a fresh run instead.
+
 ### Saved images and documents
 
 Besides the files, the app writes `assets.csv` listing each saved file, where it came from, its size and a fingerprint. The same file found under different addresses is saved once. Every download address is checked as public before it is fetched (also after redirects), each file is limited to 50 MB, and one site's images and documents to 1 GB in total.
