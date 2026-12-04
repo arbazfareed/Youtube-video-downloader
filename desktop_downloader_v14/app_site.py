@@ -232,7 +232,8 @@ class SiteDataMixin:
                     import site_history
                     key = site_history.config_key(
                         settings["url"], settings["follow"], settings["max_pages"],
-                        site_custom.signature(rules), bool(settings.get("rules_only")), bool(settings.get("clean")))
+                        site_custom.signature(rules), bool(settings.get("rules_only")), bool(settings.get("clean")),
+                        bool(settings.get("render_js")), bool(settings.get("use_feeds")))
                     change_text = site_history.compare_and_record(
                         Path(settings["folder"]) / site_history.DB_NAME, key, settings["url"],
                         site_export.site_to_dict(site), folder / "changes.md")
