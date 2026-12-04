@@ -52,7 +52,14 @@ BROWSER_UA = (
     "(KHTML, like Gecko) Chrome/126.0.0.0 Safari/537.36"
 )
 MAX_PAGE_BYTES = 8 * 1024 * 1024
-MAX_CRAWL_BYTES = 200 * 1024 * 1024
+MAX_CRAWL_BYTES = 200 * 1024 * 1024            # smallest total-download allowance for one crawl
+CRAWL_BYTES_PER_PAGE = 2 * 1024 * 1024          # the allowance grows with the page limit (real pages are 100 KB to 1 MB of HTML)
+MAX_CHECKPOINT_BYTES = 400 * 1024 * 1024         # a saved-progress file larger than this is ignored
+
+
+def crawl_byte_limit(max_pages: int) -> int:
+    """Total bytes one crawl may download: never less than 200 MB, and 2 MB per allowed page for big jobs."""
+    return max(MAX_CRAWL_BYTES, int(max_pages) * CRAWL_BYTES_PER_PAGE)
 MAX_CRAWL_SECONDS = 300.0
 MAX_QUEUED_URLS = 5000
 MAX_TEXT_CHARS = 200_000
@@ -1073,6 +1080,7 @@ class Fetcher:
         self.cancelled = cancelled or (lambda: False)
         self._robots: dict[str, "site_robots.Robots | None | bool"] = {}
         self.bytes_read = 0
+        self.byte_limit = MAX_CRAWL_BYTES
         self._proxy = None                         # the checking proxy for this crawl, started on first use
         self.blocked_requests: list[str] = []      # destinations the browser tried to reach that safe-network mode refused
         self.throttled = 0              # times the site asked us to slow down (429 / 503)
@@ -1246,9 +1254,9 @@ class Fetcher:
                         f"This page exceeded the {MAX_PAGE_BYTES // (1024 * 1024)} MB per-page limit; "
                         "the response was stopped rather than silently parsing incomplete data.",
                         "size_limit")
-                if self.bytes_read + len(chunk) > MAX_CRAWL_BYTES:
+                if self.bytes_read + len(chunk) > self.byte_limit:
                     raise ScrapeError(
-                        f"This crawl reached its {MAX_CRAWL_BYTES // (1024 * 1024)} MB total response limit.",
+                        f"This crawl reached its {self.byte_limit // (1024 * 1024)} MB total download limit.",
                         "crawl_budget")
                 body.extend(chunk)
                 self.bytes_read += len(chunk)
@@ -1481,7 +1489,7 @@ def _save_checkpoint(path: str | None, site: SiteData, queue: deque[str], seen: 
 
 def _load_checkpoint(path: str, url: str, config: dict) -> tuple[SiteData, deque[str], set[str]] | None:
     try:
-        if os.path.getsize(path) > MAX_CRAWL_BYTES * 2:
+        if os.path.getsize(path) > MAX_CHECKPOINT_BYTES:
             return None
         with open(path, "r", encoding="utf-8") as handle:
             payload = json.load(handle)
@@ -1538,6 +1546,8 @@ def scrape(
     max_pages = max(1, min(int(max_pages), MAX_SITE_PAGES))
     owns_fetcher = fetcher is None
     fetcher = fetcher or Fetcher(headers, respect_robots, render=render_js, cancelled=cancelled)
+    if hasattr(fetcher, "byte_limit"):
+        fetcher.byte_limit = max(fetcher.byte_limit, crawl_byte_limit(max_pages))
     if cancelled is not None:
         fetcher.cancelled = cancelled
     checkpoint_config = _checkpoint_config(
@@ -1633,6 +1643,14 @@ def scrape(
                 seen.discard(current)              # not read yet: a resumed crawl must fetch it
                 site.notes.append("Scraping was cancelled. Results already collected were kept; no incomplete page was added.")
                 _save_checkpoint(checkpoint_path, site, queue, seen, checkpoint_config)
+                break
+            if error.reason == "crawl_budget" and site.pages:
+                queue.appendleft(current)           # not read: one clear stop instead of a failure for every page left
+                seen.discard(current)
+                site.notes.append(
+                    f"Stopped after {len(site.pages)} pages: the crawl reached its "
+                    f"{getattr(fetcher, 'byte_limit', MAX_CRAWL_BYTES) // (1024 * 1024)} MB total download limit with "
+                    f"{len(queue) + len(deferred)} page(s) still waiting. Run it again to carry on where it stopped.")
                 break
             if not site.pages and not deferred and not retried:
                 raise
