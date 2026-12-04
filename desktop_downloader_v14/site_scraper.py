@@ -1227,11 +1227,19 @@ class Fetcher:
         _validate_public_url(url)
         if not self.allowed(url):
             raise RobotsDisallowed(url, unreachable=self._robots.get(self._origin(url)) is False)
-        if self.render:
-            html = render_with_browser(url, cancelled=self.cancelled, blocked=self.blocked_requests)
-            if len(html.encode("utf-8", errors="ignore")) > MAX_PAGE_BYTES:
-                raise ScrapeError(f"This page is larger than the {MAX_PAGE_BYTES // (1024 * 1024)} MB per-page limit.", "size_limit")
-            return url, 200, "text/html", html
+        final_url, status, content_type, text = self._get_plain(url)
+        if not self.render or (content_type and "html" not in content_type):
+            return final_url, status, content_type, text      # JSON, CSV, PDF and so on are never opened in the browser
+        # JavaScript mode: the plain request above already answered the questions a browser cannot - the real
+        # status (a 404, a block or a login page raises exactly as in normal mode) and the address after redirects.
+        # Only a page that is really there is then opened in the browser to let its scripts build the content.
+        html = render_with_browser(final_url, cancelled=self.cancelled, blocked=self.blocked_requests)
+        if len(html.encode("utf-8", errors="ignore")) > MAX_PAGE_BYTES:
+            raise ScrapeError(f"This page is larger than the {MAX_PAGE_BYTES // (1024 * 1024)} MB per-page limit.", "size_limit")
+        return final_url, status, "text/html", html
+
+    def _get_plain(self, url: str) -> tuple[str, int, str, str]:
+        """One validated request without a browser: (final address, status, content type, text)."""
         try:
             response = self._get_with_retries(url, stream=True)
         except requests.exceptions.SSLError as error:
