@@ -86,19 +86,27 @@ def save_assets(
                 size = 0
                 digest = hashlib.sha256()
                 started = time.monotonic()
-                with target.open("wb") as handle:
-                    for chunk in iter_arrived(response, 65536):
-                        if time.monotonic() - started > MAX_FILE_SECONDS:
-                            handle.close()
-                            target.unlink(missing_ok=True)
-                            return f"{url}: sent too slowly (more than {int(MAX_FILE_SECONDS)} seconds), skipped"
-                        size += len(chunk)
-                        digest.update(chunk)
-                        if size > MAX_FILE_BYTES or budget["used"] + size > MAX_TOTAL_BYTES:
-                            handle.close()
-                            target.unlink(missing_ok=True)
-                            return f"{url}: too large, skipped (50 MB per file, 1 GB in total)"
-                        handle.write(chunk)
+                complete = False
+                try:
+                    with target.open("wb") as handle:
+                        for chunk in iter_arrived(response, 65536):
+                            if cancelled and cancelled():
+                                return f"{url}: cancelled while downloading"
+                            if time.monotonic() - started > MAX_FILE_SECONDS:
+                                return f"{url}: sent too slowly (more than {int(MAX_FILE_SECONDS)} seconds), skipped"
+                            size += len(chunk)
+                            digest.update(chunk)
+                            if size > MAX_FILE_BYTES or budget["used"] + size > MAX_TOTAL_BYTES:
+                                return f"{url}: too large, skipped (50 MB per file, 1 GB in total)"
+                            handle.write(chunk)
+                    if cancelled and cancelled():
+                        return f"{url}: cancelled while downloading"
+                    complete = True
+                finally:
+                    # Never leave a partial asset behind after cancellation, stream errors,
+                    # time limits, or size-limit rejection.
+                    if not complete:
+                        target.unlink(missing_ok=True)
                 if size == 0:
                     target.unlink(missing_ok=True)
                     return f"{url}: empty"

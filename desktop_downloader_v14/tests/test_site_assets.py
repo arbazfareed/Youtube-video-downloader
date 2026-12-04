@@ -79,6 +79,23 @@ class AssetTests(unittest.TestCase):
             self.assertLessEqual(total, 5200)
             self.assertTrue(any("too large" in p or "limit" in p for p in problems))
 
+    def test_cancellation_during_stream_removes_partial_asset(self):
+        calls = {"count": 0}
+
+        def cancel_after_first_chunk():
+            calls["count"] += 1
+            return calls["count"] >= 2
+
+        with tempfile.TemporaryDirectory() as tmp:
+            saved, problems = site_assets.save_assets(
+                self.site(["/a.png"]), Path(tmp), images=True, cancelled=cancel_after_first_chunk)
+            self.assertEqual(saved, [])
+            self.assertTrue(any("cancelled while downloading" in problem for problem in problems))
+            image_dir = Path(tmp) / "images"
+            self.assertTrue(image_dir.is_dir())
+            self.assertEqual(list(image_dir.iterdir()), [])
+            self.assertFalse((Path(tmp) / "assets.csv").exists())
+
     def test_unsafe_addresses_are_refused_not_fetched(self):
         with tempfile.TemporaryDirectory() as tmp, mock.patch.object(site_scraper, "_validate_public_url", wraps=None) as v:
             v.side_effect = lambda u: (_ for _ in ()).throw(site_scraper.ScrapeError("Unsafe or invalid website address: private", "unsafe_url"))
