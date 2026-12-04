@@ -32,6 +32,22 @@ from app_support import (
 )
 from link_compatibility import normalize_link_text, split_pasted_links
 
+
+def _resolve_cloud_destination(
+    cloud_provider: str,
+    provider_label: str,
+    configured: bool,
+) -> tuple[str, str, str]:
+    """Keep an unconfigured cloud account from blocking a normal local download."""
+    if cloud_provider == "local" or configured:
+        return cloud_provider, provider_label, ""
+    return (
+        "local",
+        "Local folder",
+        f"{provider_label} is not configured; downloading to the selected local folder instead.",
+    )
+
+
 class DownloadsMixin:
     @staticmethod
     def _parse_scheduled_start(value: str) -> float | None:
@@ -253,15 +269,22 @@ class DownloadsMixin:
         if cloud_provider == "local" and not self.destination.get().strip():
             messagebox.showerror("Choose a folder", "Select where downloaded files should be saved.")
             return
+        cloud_fallback_message = ""
         if cloud_provider != "local":
             try:
-                if not is_configured(cloud_provider):
-                    raise RuntimeError(
-                        f"Set up your {provider_label} account before adding this download."
-                    )
-            except (OSError, RuntimeError, ValueError) as error:
-                messagebox.showerror("Cloud account not ready", str(error))
-                return
+                cloud_configured = is_configured(cloud_provider)
+            except (OSError, RuntimeError, ValueError):
+                cloud_configured = False
+            cloud_provider, provider_label, cloud_fallback_message = (
+                _resolve_cloud_destination(
+                    cloud_provider, provider_label, cloud_configured
+                )
+            )
+            if cloud_provider == "local":
+                # Do not let an optional cloud integration prevent a standard
+                # video download. The local destination remains the user's
+                # selected Downloads folder; cloud upload is simply skipped.
+                cloud_folder = ""
 
         try:
             start_at = self._parse_scheduled_start(self.scheduled_start.get())
@@ -373,6 +396,7 @@ class DownloadsMixin:
             f"Added to download history and queue: {url}\n"
             f"Status: {status}. Watch this task's row for live progress; "
             "select the completed task to play it in preview or Smart VLC."
+            + (f"\n{cloud_fallback_message}" if cloud_fallback_message else "")
         )
         if start_at is None:
             self.overall_progress.configure(mode="indeterminate", value=0)
