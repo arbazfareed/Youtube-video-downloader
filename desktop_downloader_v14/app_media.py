@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import threading
 import time
 
 from app_support import (
@@ -1204,7 +1205,14 @@ class MediaMixin:
         server = getattr(self, "_watch_server", None)
         self._watch_server = None
         if server is not None:
-            server.stop()
+            try:
+                threading.Thread(
+                    target=server.stop,
+                    name="preview-watch-server-stop",
+                    daemon=True,
+                ).start()
+            except RuntimeError:
+                server.stop()
 
     def _schedule_video_preview_poll(self) -> None:
         root = getattr(self, "root", None)
@@ -2039,34 +2047,37 @@ class MediaMixin:
         self._preview_subtitle_tracks = {}
         self._cancel_watch_retry()
         player = getattr(self, "_preview_vlc_player", None)
-        cleanup_failed = False
-        if player is not None:
-            # One failing native call must not prevent later resources from
-            # being released or the preview controls from being reset.
-            try:
-                player.stop()
-            except Exception:
-                cleanup_failed = True
-            try:
-                player.release()
-            except Exception:
-                cleanup_failed = True
         instance = getattr(self, "_preview_vlc_instance", None)
-        if instance is not None:
-            try:
-                instance.release()
-            except Exception:
-                cleanup_failed = True
         self._preview_vlc_player = None
         self._preview_vlc_instance = None
         self._preview_vlc = None
+
+        def release_preview_resources() -> None:
+            if player is not None:
+                for cleanup in (player.stop, player.release):
+                    try:
+                        cleanup()
+                    except Exception:
+                        pass
+            if instance is not None:
+                try:
+                    instance.release()
+                except Exception:
+                    pass
+
+        if player is not None or instance is not None:
+            try:
+                threading.Thread(
+                    target=release_preview_resources,
+                    name="preview-vlc-release",
+                    daemon=True,
+                ).start()
+            except RuntimeError:
+                release_preview_resources()
         self._stop_watch_server()
         status = getattr(self, "preview_video_status", None)
         if status is not None:
-            status.set(
-                self._t("Preview cleanup encountered a VLC error; resources were reset")
-                if cleanup_failed else ""
-            )
+            status.set("")
         button = getattr(self, "preview_player_play_button", None)
         if button is not None:
             button.configure(text="▶")
@@ -2245,7 +2256,14 @@ class MediaMixin:
         server = getattr(self, "_in_app_watch_server", None)
         self._in_app_watch_server = None
         if server is not None:
-            server.stop()
+            try:
+                threading.Thread(
+                    target=server.stop,
+                    name="smart-vlc-watch-server-stop",
+                    daemon=True,
+                ).start()
+            except RuntimeError:
+                server.stop()
 
     def _play_media_in_app(self, path: Path) -> None:
         import importlib
@@ -2625,38 +2643,124 @@ class MediaMixin:
             )
 
         window.update_idletasks()
+        # Capture Tk-owned values before starting native VLC work. Creating a
+        # libVLC instance, opening media, and starting a decoder can block on
+        # Windows device/plugin initialization, so none of those calls may run
+        # on the Tk event-loop thread.
+        native_handle = video_surface.winfo_id()
+        initial_volume = volume.get()
+        startup_cancelled = threading.Event()
+        startup_result = Future()
+        self._in_app_start_cancel = startup_cancelled
+        self._in_app_start_future = startup_result
+        self._in_app_player_status.set(self._t("Starting playback…"))
 
-        try:
-            vlc_args = [
-                "--no-video-title-show",
-                "--vout=direct3d9",
-                "--avcodec-hw=none",
-            ] if sys.platform == "win32" else ["--no-video-title-show"]
-            instance = vlc.Instance(vlc_args)
+        def initialize_native_player() -> None:
+            instance = None
+            player = None
+            try:
+                vlc_args = [
+                    "--no-video-title-show",
+                    "--vout=direct3d9",
+                    "--avcodec-hw=none",
+                ] if sys.platform == "win32" else ["--no-video-title-show"]
+                instance = vlc.Instance(vlc_args)
+                player = instance.media_player_new()
+                player.set_media(self._in_app_media_for(instance, path))
+                if sys.platform == "win32":
+                    player.set_hwnd(native_handle)
+                elif sys.platform == "darwin":
+                    player.set_nsobject(native_handle)
+                else:
+                    player.set_xwindow(native_handle)
+                player.audio_set_mute(False)
+                player.audio_set_volume(initial_volume)
+                if player.play() == -1:
+                    raise RuntimeError("VLC could not start playback.")
+                if startup_cancelled.is_set():
+                    raise RuntimeError("Smart Player was closed during startup.")
+                startup_result.set_result((instance, player))
+            except BaseException as error:
+                if player is not None:
+                    for cleanup in (player.stop, player.release):
+                        try:
+                            cleanup()
+                        except Exception:
+                            pass
+                if instance is not None:
+                    try:
+                        instance.release()
+                    except Exception:
+                        pass
+                try:
+                    self._stop_in_app_watch_server()
+                except Exception:
+                    pass
+                startup_result.set_exception(error)
+
+        def finish_native_startup() -> None:
+            if not startup_result.done():
+                if self._in_app_player_window is window:
+                    self.root.after(50, finish_native_startup)
+                return
+            try:
+                instance, player = startup_result.result()
+            except Exception as error:
+                if self._in_app_player_window is window:
+                    self._close_in_app_player()
+                    messagebox.showerror(
+                        self._t("Could not start Smart Player"),
+                        str(error),
+                        parent=self.root,
+                    )
+                return
+
+            if self._in_app_player_window is not window or startup_cancelled.is_set():
+                # The user closed the player while VLC was initializing.
+                def release_late_player() -> None:
+                    for cleanup in (player.stop, player.release):
+                        try:
+                            cleanup()
+                        except Exception:
+                            pass
+                    try:
+                        instance.release()
+                    except Exception:
+                        pass
+                threading.Thread(
+                    target=release_late_player,
+                    name="smart-vlc-late-release",
+                    daemon=True,
+                ).start()
+                self._stop_in_app_watch_server()
+                return
+
             self._in_app_vlc_instance = instance
-            player = instance.media_player_new()
             self._in_app_player = player
-            player.set_media(self._in_app_media_for(instance, path))
-            self._set_in_app_video_target(video_surface)
             window.lift()
             window.focus_set()
-            player.audio_set_mute(False)
-            player.audio_set_volume(volume.get())
-            if player.play() == -1:
-                raise RuntimeError(self._t("VLC could not start playback."))
+            self._in_app_player_status.set(self._t("Playback started"))
             self._set_in_app_launcher_buttons(True)
-        except Exception:
-            self._close_in_app_player()
-            raise
-        self._refresh_in_app_audio_tracks()
-        self._refresh_in_app_subtitle_tracks()
-        self._draw_in_app_timeline()
-        self._poll_in_app_playback()
+            self._refresh_in_app_audio_tracks()
+            self._refresh_in_app_subtitle_tracks()
+            self._draw_in_app_timeline()
+            self._poll_in_app_playback()
+            self._show_in_app_controls()
+            self._in_app_pointer_after = self.root.after(
+                150,
+                self._poll_in_app_pointer,
+            )
+
+        # Show the player controls immediately while VLC initializes in
+        # the background. This also positions the overlay using the current
+        # video-surface geometry instead of leaving the startup window bare.
         self._show_in_app_controls()
-        self._in_app_pointer_after = self.root.after(
-            150,
-            self._poll_in_app_pointer,
-        )
+        threading.Thread(
+            target=initialize_native_player,
+            name="smart-vlc-startup",
+            daemon=True,
+        ).start()
+        self.root.after(50, finish_native_startup)
 
     def _prepare_bundled_vlc_runtime(self) -> None:
         global _VLC_DLL_DIRECTORY
@@ -4316,6 +4420,10 @@ class MediaMixin:
 
     def _close_in_app_player(self) -> None:
         self._cleanup_in_app_settings_menu()
+        startup_cancel = getattr(self, "_in_app_start_cancel", None)
+        if startup_cancel is not None:
+            startup_cancel.set()
+        self._in_app_start_cancel = None
         window = getattr(self, "_in_app_player_window", None)
         if window is not None:
             if getattr(self, "_in_app_fullscreen", False):
@@ -4342,23 +4450,38 @@ class MediaMixin:
         self._in_app_audio_switch = None
         self._resume_save_now()
         player = getattr(self, "_in_app_player", None)
-        if player is not None:
-            # Native VLC teardown may raise during a device/stream transition.
-            # Attempt each release independently so the Tk window and Python
-            # state are still cleaned up even when stop() fails.
-            for cleanup in (player.stop, player.release):
-                try:
-                    cleanup()
-                except Exception:
-                    pass
         instance = getattr(self, "_in_app_vlc_instance", None)
-        if instance is not None:
-            try:
-                instance.release()
-            except Exception:
-                pass
+        # VLC stop/release are native calls and can block while a decoder,
+        # device, or network stream is shutting down. Detach the player from
+        # the UI immediately, then release native resources on a daemon thread
+        # so closing Smart Player never freezes the Tk event loop.
         self._in_app_player = None
         self._in_app_vlc_instance = None
+
+        def release_native_resources() -> None:
+            if player is not None:
+                for cleanup in (player.stop, player.release):
+                    try:
+                        cleanup()
+                    except Exception:
+                        pass
+            if instance is not None:
+                try:
+                    instance.release()
+                except Exception:
+                    pass
+
+        if player is not None or instance is not None:
+            try:
+                threading.Thread(
+                    target=release_native_resources,
+                    name="smart-vlc-release",
+                    daemon=True,
+                ).start()
+            except RuntimeError:
+                # Thread creation can fail during interpreter shutdown; make
+                # one best-effort synchronous cleanup rather than leak VLC.
+                release_native_resources()
         self._in_app_player_window = None
         self._in_app_media_path = None
         self._stop_in_app_watch_server()

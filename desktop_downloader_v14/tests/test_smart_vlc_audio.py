@@ -1634,14 +1634,17 @@ class SmartVlcAudioTrackTest(unittest.TestCase):
         self.mixin.preview_video_status = _FakeTkVar("")
         self.mixin.preview_player_play_button = MagicMock()
 
-        self.mixin._stop_video_preview()
+        with patch("app_media.threading.Thread") as thread:
+            self.mixin._stop_video_preview()
 
+        thread.assert_called_once()
+        thread.call_args.kwargs["target"]()
         player.release.assert_called_once_with()
         instance.release.assert_called_once_with()
         self.assertIsNone(self.mixin._preview_vlc_player)
         self.assertIsNone(self.mixin._preview_vlc_instance)
         self.assertIsNone(self.mixin._preview_vlc)
-        self.assertIn("cleanup encountered", self.mixin.preview_video_status.get())
+        self.assertEqual(self.mixin.preview_video_status.get(), "")
         self.mixin.preview_player_play_button.configure.assert_called_once_with(
             text="▶"
         )
@@ -1653,8 +1656,11 @@ class SmartVlcAudioTrackTest(unittest.TestCase):
         self.mixin._preview_vlc_player = player
         self.mixin._preview_vlc_instance = instance
 
-        self.mixin._stop_video_preview()
+        with patch("app_media.threading.Thread") as thread:
+            self.mixin._stop_video_preview()
 
+        thread.assert_called_once()
+        thread.call_args.kwargs["target"]()
         instance.release.assert_called_once_with()
         self.assertIsNone(self.mixin._preview_vlc_player)
         self.assertIsNone(self.mixin._preview_vlc_instance)

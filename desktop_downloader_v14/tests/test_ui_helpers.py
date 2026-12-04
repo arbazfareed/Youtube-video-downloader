@@ -255,6 +255,39 @@ class UiStartupWiringTests(unittest.TestCase):
         self.assertIsNone(app._toggle_in_app_playback_from_key(button_event))
         app._toggle_in_app_playback.assert_called_once_with()
 
+    def test_manual_url_typing_is_reflected_in_full_link_preview(self):
+        app = DownloaderApp.__new__(DownloaderApp)
+        app.url_text = Mock()
+        app.url_text.get.return_value = "https://www.youtube.com/watch?v=sample123"
+        app.link_preview_var = Mock()
+        app._t = lambda value: value
+
+        app._update_link_preview()
+
+        app.link_preview_var.set.assert_called_once_with(
+            "Link preview: https://www.youtube.com/watch?v=sample123"
+        )
+
+    def test_url_field_paste_replaces_selection_and_keeps_focus(self):
+        app = DownloaderApp.__new__(DownloaderApp)
+        app.root = Mock()
+        app.root.clipboard_get.return_value = "https://www.tiktok.com/@creator/video/123"
+        app.url_entry = Mock()
+        app.url_entry.selection_present.return_value = True
+        app.url_entry.index.side_effect = (4, 9)
+        app.link_feedback_var = Mock()
+
+        self.assertEqual(app._paste_url_from_clipboard(), "break")
+
+        app.url_entry.delete.assert_called_once_with(4, 9)
+        app.url_entry.insert.assert_called_once_with(
+            4, "https://www.tiktok.com/@creator/video/123"
+        )
+        app.url_entry.icursor.assert_called_once_with(
+            4 + len("https://www.tiktok.com/@creator/video/123")
+        )
+        app.url_entry.focus_set.assert_called_once_with()
+
     def test_space_on_queue_pauses_download_when_smart_vlc_is_closed(self):
         app = DownloaderApp.__new__(DownloaderApp)
         app._in_app_player = None
