@@ -87,6 +87,7 @@ class DownloadScenarioRoutingTests(unittest.TestCase):
     def test_common_video_platform_scenarios_stay_on_ytdlp(self):
         urls = (
             "https://www.youtube.com/watch?v=example",
+            "https://www.youtube.com/watch?v=uf5sChompYo",
             "https://youtu.be/example",
             "https://www.tiktok.com/@creator/video/1234567890",
             "https://www.facebook.com/watch/?v=1234567890",
