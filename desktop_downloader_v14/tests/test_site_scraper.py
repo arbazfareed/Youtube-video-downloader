@@ -920,6 +920,37 @@ class AppFlowTests(unittest.TestCase):
         statuses = [tree.item(i, "values")[1] for i in tree.get_children()]
         self.assertEqual(statuses, ["Saved", "Failed"])
 
+    def test_an_unfinished_batch_can_be_continued_from_the_window(self):
+        from unittest import mock
+        import site_batch
+        settings = {"urls": [self.base + "/shop", self.base + "/blocked"], "folder": self.out, "formats": ["json"],
+                    "follow": "none", "max_pages": 1, "workers": 2, "respect_robots": True,
+                    "images": False, "documents": False}
+        with mock.patch("site_batch.time.sleep", lambda *_: None):
+            self.app._run_site_batch(settings)
+            self._pump(5)
+            folders = [p for p in self.out.iterdir() if p.name.startswith("website-batch-")]
+            self.assertEqual(len(folders), 1)
+            progress = folders[0] / site_batch.PROGRESS_NAME
+            data = json.loads(progress.read_text(encoding="utf-8"))
+            self.assertTrue(data["finished"])
+            data["finished"] = False                       # pretend the app was closed part way through
+            progress.write_text(json.dumps(data), encoding="utf-8")
+            with mock.patch("app_site_batch.messagebox.askyesno", return_value=True) as asked:
+                self.app._run_site_batch(settings)
+                self._pump(5)
+            self.assertEqual(asked.call_count, 1)
+            self.assertIn("1 sites are already saved", asked.call_args[0][1])
+            self.assertEqual(len([p for p in self.out.iterdir() if p.name.startswith("website-batch-")]), 1)
+            tree = self.app._site_batch_tree
+            self.assertEqual([tree.item(i, "values")[1] for i in tree.get_children()], ["Saved", "Failed"])
+            data["finished"] = False
+            progress.write_text(json.dumps(data), encoding="utf-8")
+            with mock.patch("app_site_batch.messagebox.askyesno", return_value=False):
+                self.app._run_site_batch(settings)             # "no": a fresh run in a new folder
+                self._pump(5)
+        self.assertEqual(len([p for p in self.out.iterdir() if p.name.startswith("website-batch-")]), 2)
+
     def test_custom_rules_end_up_in_the_saved_file_with_confidence(self):
         from unittest import mock
         settings = {"url": self.base + "/shop", "folder": self.out, "formats": ["json"], "follow": "none",
