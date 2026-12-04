@@ -224,7 +224,7 @@ def run_batch(
                 import site_history
                 key = site_history.config_key(
                     result.url, follow, max_pages, "" if not rules else __import__("site_custom").signature(rules),
-                    rules_only, clean)
+                    rules_only, clean, use_feeds=use_feeds)
                 result.changes = site_history.compare_and_record(
                     Path(history_db), key, result.url, site_export.site_to_dict(site), folder / "changes.md")
             result.status, result.message = "ok", ""
