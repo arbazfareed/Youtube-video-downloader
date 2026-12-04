@@ -56,6 +56,28 @@ class SmartVlcNavigationTests(unittest.TestCase):
         # The toolbar's Back action is wired to this player-only cleanup.
         self.assertTrue(callable(self.player._close_in_app_player))
 
+    def test_close_releases_native_vlc_resources_off_the_ui_thread(self):
+        player = MagicMock()
+        instance = MagicMock()
+        self.player._in_app_player = player
+        self.player._in_app_vlc_instance = instance
+        self.player._in_app_player_window = None
+        self.player._cleanup_in_app_settings_menu = MagicMock()
+        self.player._resume_save_now = MagicMock()
+        self.player._set_in_app_launcher_buttons = MagicMock()
+        self.player._stop_in_app_watch_server = MagicMock()
+
+        with patch("app_media.threading.Thread") as thread:
+            self.player._close_in_app_player()
+
+        thread.assert_called_once()
+        thread.call_args.kwargs["target"]()
+        player.stop.assert_called_once_with()
+        player.release.assert_called_once_with()
+        instance.release.assert_called_once_with()
+        self.assertIsNone(self.player._in_app_player)
+        self.assertIsNone(self.player._in_app_vlc_instance)
+
 
 if __name__ == "__main__":
     unittest.main()
