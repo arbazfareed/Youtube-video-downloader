@@ -31,6 +31,36 @@ class UiMixin:
             else self._t("Paste or type a link here.")
         )
 
+    def _paste_url_from_clipboard(self, _event=None) -> str:
+        """Paste clipboard text into the URL field without relying on platform bindings."""
+        try:
+            value = self.root.clipboard_get()
+        except (tk.TclError, OSError) as error:
+            feedback = getattr(self, "link_feedback_var", None)
+            if feedback is not None:
+                feedback.set(f"Clipboard unavailable: {error}")
+            return "break"
+
+        if not value:
+            return "break"
+
+        entry = self.url_entry
+        try:
+            if entry.selection_present():
+                start = entry.index("sel.first")
+                end = entry.index("sel.last")
+                entry.delete(start, end)
+            else:
+                start = entry.index("insert")
+            entry.insert(start, value.strip())
+            entry.icursor(start + len(value.strip()))
+            entry.focus_set()
+        except tk.TclError:
+            # A destroyed or unfocused entry should not turn a paste into an
+            # application-wide Tk callback failure.
+            return "break"
+        return "break"
+
     def _open_settings_shortcut(self, _event=None) -> str:
         self.open_download_settings()
         return "break"
@@ -343,7 +373,12 @@ class UiMixin:
         self.url_text = tk.StringVar(value="")
         self.link_preview_var = tk.StringVar(value=self._t("Paste or type a link here."))
         self.link_feedback_var = tk.StringVar(value="")
-        self.url_entry = ttk.Entry(add_card, textvariable=self.url_text)
+        self.url_entry = ttk.Entry(add_card, textvariable=self.url_text, state="normal")
+        # Use an explicit clipboard handler on Windows as well as the native
+        # Entry binding so pasted URLs reliably replace the current selection.
+        self.url_entry.bind("<Control-v>", self._paste_url_from_clipboard, add="+")
+        self.url_entry.bind("<Control-V>", self._paste_url_from_clipboard, add="+")
+        self.url_entry.bind("<Shift-Insert>", self._paste_url_from_clipboard, add="+")
         # Give the URL field the full card width. Keeping every action button
         # beside the entry forced Tk's grid geometry manager to shrink the
         # editable field on normal laptop/window widths.
