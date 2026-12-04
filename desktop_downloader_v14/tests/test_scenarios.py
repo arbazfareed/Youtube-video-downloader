@@ -352,3 +352,26 @@ class ChainHandler(http.server.BaseHTTPRequestHandler):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class RobotsNetworkFailurePolicyTests(unittest.TestCase):
+    def test_robots_transport_failures_fail_closed_and_are_cached(self):
+        failures = (
+            site_scraper.requests.exceptions.Timeout("robots timeout"),
+            site_scraper.requests.exceptions.ConnectionError("robots connection failed"),
+        )
+        for failure in failures:
+            with self.subTest(failure=type(failure).__name__):
+                fetcher = site_scraper.Fetcher(respect_robots=True)
+                self.addCleanup(fetcher.close)
+                with mock.patch.object(fetcher, "_get_with_retries", side_effect=failure):
+                    self.assertFalse(fetcher.allowed("https://example.test/private"))
+                    self.assertIs(fetcher._robots["https://example.test"], False)
+                    # A second URL on the same origin must not retry and then
+                    # accidentally interpret the unavailable robots file as absent.
+                    self.assertFalse(fetcher.allowed("https://example.test/another"))
+                    with mock.patch.object(site_scraper, "_validate_public_url", side_effect=lambda url: url):
+                        with self.assertRaises(site_scraper.RobotsDisallowed) as caught:
+                            fetcher._get("https://example.test/private")
+                    self.assertTrue(caught.exception.unreachable)
+
