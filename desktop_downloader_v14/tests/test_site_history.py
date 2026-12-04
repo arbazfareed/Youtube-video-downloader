@@ -133,6 +133,22 @@ class HistoryTests(unittest.TestCase):
         site_history.compare_and_record(self.db, a, "http://x/", snapshot([("Pen", "10")]))
         self.assertIn("First run", site_history.compare_and_record(self.db, b, "http://x/", snapshot([("Pen", "10")])))
 
+    def test_javascript_and_public_feed_modes_have_separate_history(self):
+        base = ("http://x/", "site", 5, "", False, False)
+        normal = site_history.config_key(*base)
+        javascript = site_history.config_key(*base, render_js=True)
+        feeds = site_history.config_key(*base, use_feeds=True)
+        both = site_history.config_key(*base, render_js=True, use_feeds=True)
+        self.assertEqual(len({normal, javascript, feeds, both}), 4)
+
+        site_history.compare_and_record(self.db, normal, "http://x/", snapshot([("Pen", "10")]))
+        for key in (javascript, feeds, both):
+            result = site_history.compare_and_record(self.db, key, "http://x/", snapshot([("Pen", "11")]))
+            self.assertIn("First run", result)
+        # A repeat in the same mode still compares normally.
+        result = site_history.compare_and_record(self.db, feeds, "http://x/", snapshot([("Pen", "12")]))
+        self.assertIn("1 changed", result)
+
     def test_only_the_newest_runs_are_kept(self):
         for i in range(site_history.KEEP_RUNS + 5):
             site_history.record_run(self.db, "k", "http://x/", snapshot([("Pen", str(i))]))
