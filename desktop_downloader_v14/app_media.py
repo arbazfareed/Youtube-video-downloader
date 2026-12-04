@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import threading
 import time
 
 from app_support import (
@@ -4342,23 +4343,38 @@ class MediaMixin:
         self._in_app_audio_switch = None
         self._resume_save_now()
         player = getattr(self, "_in_app_player", None)
-        if player is not None:
-            # Native VLC teardown may raise during a device/stream transition.
-            # Attempt each release independently so the Tk window and Python
-            # state are still cleaned up even when stop() fails.
-            for cleanup in (player.stop, player.release):
-                try:
-                    cleanup()
-                except Exception:
-                    pass
         instance = getattr(self, "_in_app_vlc_instance", None)
-        if instance is not None:
-            try:
-                instance.release()
-            except Exception:
-                pass
+        # VLC stop/release are native calls and can block while a decoder,
+        # device, or network stream is shutting down. Detach the player from
+        # the UI immediately, then release native resources on a daemon thread
+        # so closing Smart Player never freezes the Tk event loop.
         self._in_app_player = None
         self._in_app_vlc_instance = None
+
+        def release_native_resources() -> None:
+            if player is not None:
+                for cleanup in (player.stop, player.release):
+                    try:
+                        cleanup()
+                    except Exception:
+                        pass
+            if instance is not None:
+                try:
+                    instance.release()
+                except Exception:
+                    pass
+
+        if player is not None or instance is not None:
+            try:
+                threading.Thread(
+                    target=release_native_resources,
+                    name="smart-vlc-release",
+                    daemon=True,
+                ).start()
+            except RuntimeError:
+                # Thread creation can fail during interpreter shutdown; make
+                # one best-effort synchronous cleanup rather than leak VLC.
+                release_native_resources()
         self._in_app_player_window = None
         self._in_app_media_path = None
         self._stop_in_app_watch_server()
