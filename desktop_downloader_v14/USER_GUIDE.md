@@ -114,6 +114,10 @@ In the Website data window, set **Repeat** to every hour, day or week. After the
 
 Tick **Also save the images** and/or **Also save linked documents** in the Website data window. They are saved in `images` and `files` folders next to the data files (up to 300, each under 50 MB, four at a time). Anything that can't be fetched is skipped and counted in the notes. Only save what you are allowed to keep.
 
+### Try a small sample first
+
+Tick **Try a small sample first** to read only the first 10 pages. Use it to check your rules, formats and settings before a big run. A sample is never saved as a repeating job, keeps its own resume file, and is not compared with your full runs in the history, so it cannot get in the way of them.
+
 ### Preview before saving
 
 After the page is read, a **What was found** window lists every table with its rows and columns. Click a table to see its first rows, untick the ones you don't want, then **Save selected**. Cancel saves nothing. Repeating jobs skip the preview.

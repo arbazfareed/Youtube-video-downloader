@@ -15,6 +15,7 @@ import site_assets
 import site_batch
 import site_custom
 import site_export
+import site_sample
 import site_schedule
 import site_scraper
 from site_scraper import RobotsDisallowed, ScrapeError
@@ -111,6 +112,10 @@ class SiteDataMixin:
         ttk.Combobox(repeat_row, textvariable=repeat, state="readonly", width=16,
                      values=["Don't repeat", *site_schedule.EVERY]).pack(side="left", padx=6)
         ttk.Label(repeat_row, text=self._t("(only while this app is open)")).pack(side="left")
+        sample = tk.BooleanVar(value=False)
+        ttk.Checkbutton(
+            body, text=self._t("Try a small sample first (only the first 10 pages, nothing is repeated or compared)"),
+            variable=sample).grid(row=21, column=0, sticky="w", pady=(2, 0))
         render = tk.BooleanVar(value=False)
         ttk.Checkbutton(
             body, text=self._t("Page needs JavaScript (opens it in your Edge/Chrome, slower)"), variable=render).grid(
@@ -137,7 +142,7 @@ class SiteDataMixin:
             rules_label.set(self._t("Custom rules are on") if text else "")
 
         buttons = ttk.Frame(body)
-        buttons.grid(row=21, column=0, sticky="e", pady=(14, 0))
+        buttons.grid(row=22, column=0, sticky="e", pady=(14, 0))
         ttk.Button(buttons, text=self._t("Custom rules…"), command=lambda: self._site_rules_dialog(
             dialog, rules_state["text"], rules_state["only"], url, set_rules)).pack(side="left", padx=(0, 8))
         ttk.Button(buttons, text=self._t("History…"), command=lambda: self._site_history_window(folder)).pack(side="left", padx=(0, 8))
@@ -164,6 +169,8 @@ class SiteDataMixin:
                 "respect_robots": robots.get(), "render_js": render.get(), "repeat": repeat.get(), "images": get_images.get(), "documents": get_files.get(), "preview": True,
                 "rules_text": rules_state["text"], "rules_only": rules_state["only"], "clean": clean.get(), "use_feeds": feeds.get(),
             }
+            if sample.get():
+                settings = site_sample.apply_sample_mode(settings)
             dialog.destroy()
             self._run_site_scrape(settings)
 
@@ -203,7 +210,8 @@ class SiteDataMixin:
             try:
                 site = settings.get("_site")
                 if site is None:
-                    checkpoint_name = hashlib.sha256(settings["url"].encode("utf-8")).hexdigest()[:24] + ".json"
+                    checkpoint_name = site_sample.checkpoint_name(
+                        hashlib.sha256(settings["url"].encode("utf-8")).hexdigest()[:24], settings)
                     checkpoint = Path(settings["folder"]) / ".site_checkpoints" / checkpoint_name
                     site = site_scraper.scrape(
                         settings["url"], follow=settings["follow"], max_pages=settings["max_pages"],
