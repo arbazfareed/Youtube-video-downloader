@@ -253,6 +253,26 @@ class UiStartupWiringTests(unittest.TestCase):
         self.assertEqual(app._toggle_in_app_playback_from_key(frame_event), "break")
         app._toggle_in_app_playback.assert_called_once_with()
         self.assertIsNone(app._toggle_in_app_playback_from_key(button_event))
+
+    def test_url_field_paste_replaces_selection_and_keeps_focus(self):
+        app = DownloaderApp.__new__(DownloaderApp)
+        app.root = Mock()
+        app.root.clipboard_get.return_value = "https://www.tiktok.com/@creator/video/123"
+        app.url_entry = Mock()
+        app.url_entry.selection_present.return_value = True
+        app.url_entry.index.side_effect = (4, 9)
+        app.link_feedback_var = Mock()
+
+        self.assertEqual(app._paste_url_from_clipboard(), "break")
+
+        app.url_entry.delete.assert_called_once_with(4, 9)
+        app.url_entry.insert.assert_called_once_with(
+            4, "https://www.tiktok.com/@creator/video/123"
+        )
+        app.url_entry.icursor.assert_called_once_with(
+            4 + len("https://www.tiktok.com/@creator/video/123")
+        )
+        app.url_entry.focus_set.assert_called_once_with()
         app._toggle_in_app_playback.assert_called_once_with()
 
     def test_space_on_queue_pauses_download_when_smart_vlc_is_closed(self):
