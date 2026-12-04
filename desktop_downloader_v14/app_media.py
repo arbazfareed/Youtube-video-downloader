@@ -1052,7 +1052,7 @@ class MediaMixin:
             player.audio_set_mute(False)
             player.audio_set_volume(self.preview_player_volume.get())
             if player.play() == -1:
-                raise RuntimeError("VLC could not start playback.")
+                raise RuntimeError(self._t("VLC could not start playback."))
             rate = float(self._preview_playback_rate.get().removesuffix("x"))
             if rate != 1.0 and player.set_rate(rate) == -1:
                 self._preview_playback_rate.set("1.0x")
@@ -2662,7 +2662,7 @@ class MediaMixin:
                 player.audio_set_mute(False)
                 player.audio_set_volume(initial_volume)
                 if player.play() == -1:
-                    raise RuntimeError(self._t("VLC could not start playback."))
+                    raise RuntimeError("VLC could not start playback.")
                 if startup_cancelled.is_set():
                     raise RuntimeError("Smart Player was closed during startup.")
                 startup_result.set_result((instance, player))
