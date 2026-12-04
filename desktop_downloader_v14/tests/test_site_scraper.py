@@ -269,6 +269,50 @@ class NetworkTests(unittest.TestCase):
             self.assertEqual(calls, [self.base + "/page2"])        # the interrupted page was not skipped
             self.assertEqual(len(done.pages), 2)
 
+    def test_checkpoint_is_rejected_when_crawl_settings_or_headers_change(self):
+        from collections import deque
+
+        url = self.base + "/shop"
+        with tempfile.TemporaryDirectory() as tmp:
+            checkpoint = str(Path(tmp) / "crawl.json")
+            original_fetcher = site_scraper.Fetcher(
+                headers={"X-Crawl-Token": "private-original-token"}, respect_robots=True)
+            original_config = site_scraper._checkpoint_config(
+                follow="site", max_pages=10, render_js=False, fetcher=original_fetcher,
+                use_sitemap=True, use_feeds=False, rules=None, rules_only=False)
+            site_scraper._write_checkpoint(
+                checkpoint, site_scraper.SiteData(url), deque([url]), set(), original_config)
+
+            # The checkpoint remains resumable with the exact same effective settings.
+            self.assertIsNotNone(site_scraper._load_checkpoint(checkpoint, url, original_config))
+            saved_text = Path(checkpoint).read_text(encoding="utf-8")
+            self.assertNotIn("private-original-token", saved_text)
+
+            changed_cases = [
+                ("robots policy", site_scraper._checkpoint_config(
+                    follow="site", max_pages=10, render_js=False,
+                    fetcher=site_scraper.Fetcher(
+                        headers={"X-Crawl-Token": "private-original-token"}, respect_robots=False),
+                    use_sitemap=True, use_feeds=False, rules=None, rules_only=False)),
+                ("sitemap discovery", site_scraper._checkpoint_config(
+                    follow="site", max_pages=10, render_js=False, fetcher=original_fetcher,
+                    use_sitemap=False, use_feeds=False, rules=None, rules_only=False)),
+                ("feed discovery", site_scraper._checkpoint_config(
+                    follow="site", max_pages=10, render_js=False, fetcher=original_fetcher,
+                    use_sitemap=True, use_feeds=True, rules=None, rules_only=False)),
+                ("request headers", site_scraper._checkpoint_config(
+                    follow="site", max_pages=10, render_js=False,
+                    fetcher=site_scraper.Fetcher(
+                        headers={"X-Crawl-Token": "private-new-token"}, respect_robots=True),
+                    use_sitemap=True, use_feeds=False, rules=None, rules_only=False)),
+                ("rules-only mode", site_scraper._checkpoint_config(
+                    follow="site", max_pages=10, render_js=False, fetcher=original_fetcher,
+                    use_sitemap=True, use_feeds=False, rules=None, rules_only=True)),
+            ]
+            for label, changed_config in changed_cases:
+                with self.subTest(setting=label):
+                    self.assertIsNone(site_scraper._load_checkpoint(checkpoint, url, changed_config))
+
     def test_invalid_checkpoint_is_ignored_safely(self):
         with tempfile.TemporaryDirectory() as tmp:
             checkpoint = Path(tmp) / "bad.json"

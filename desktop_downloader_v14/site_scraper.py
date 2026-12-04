@@ -21,6 +21,7 @@ from __future__ import annotations
 import copy
 import csv
 import email.utils
+import hashlib
 import io
 import ipaddress
 import json
@@ -1377,6 +1378,35 @@ def pages_overview(pages: list[PageData]) -> Dataset:
           str(len(p.text.split())), str(len(p.datasets)), " ".join(p.notes)] for p in pages])
 
 
+def _checkpoint_headers_fingerprint(headers) -> str:
+    """Fingerprint request headers without writing credentials into checkpoint files."""
+    items = headers.items() if hasattr(headers, "items") else ()
+    normalized = sorted((str(name).strip().casefold(), str(value)) for name, value in items)
+    encoded = json.dumps(normalized, ensure_ascii=False, separators=(",", ":")).encode("utf-8")
+    return hashlib.sha256(encoded).hexdigest()
+
+
+def _checkpoint_config(*, follow: str, max_pages: int, render_js: bool, fetcher: Fetcher,
+                       use_sitemap: bool, use_feeds: bool, rules: list | None,
+                       rules_only: bool) -> dict:
+    """Return every setting that can change crawl access or collected results."""
+    import site_custom
+
+    session = getattr(fetcher, "session", None)
+    effective_headers = getattr(session, "headers", {})
+    return {
+        "follow": follow,
+        "max_pages": max_pages,
+        "render_js": bool(render_js),
+        "respect_robots": bool(getattr(fetcher, "respect_robots", True)),
+        "use_sitemap": bool(use_sitemap),
+        "use_feeds": bool(use_feeds),
+        "headers_sha256": _checkpoint_headers_fingerprint(effective_headers),
+        "rules": site_custom.signature(rules or []),
+        "rules_only": bool(rules_only),
+    }
+
+
 def _checkpoint_payload(site: SiteData, queue: deque[str], seen: set[str], config: dict) -> dict:
     return {
         "version": 1, "config": config, "start_url": site.start_url,
@@ -1488,10 +1518,10 @@ def scrape(
     fetcher = fetcher or Fetcher(headers, respect_robots, render=render_js, cancelled=cancelled)
     if cancelled is not None:
         fetcher.cancelled = cancelled
-    checkpoint_config = {"follow": follow, "max_pages": max_pages, "render_js": bool(render_js)}
-    if rules:
-        import site_custom
-        checkpoint_config.update(rules=site_custom.signature(rules), rules_only=bool(rules_only))
+    checkpoint_config = _checkpoint_config(
+        follow=follow, max_pages=max_pages, render_js=render_js, fetcher=fetcher,
+        use_sitemap=use_sitemap, use_feeds=use_feeds, rules=rules, rules_only=rules_only,
+    )
     restored = _load_checkpoint(checkpoint_path, url, checkpoint_config) if checkpoint_path else None
     if restored is None:
         site = SiteData(url, fetched_at=datetime.now(timezone.utc).isoformat(timespec="seconds"))
