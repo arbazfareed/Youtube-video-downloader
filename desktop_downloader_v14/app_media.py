@@ -2751,6 +2751,10 @@ class MediaMixin:
                 self._poll_in_app_pointer,
             )
 
+        # Show the player controls immediately while VLC initializes in
+        # the background. This also positions the overlay using the current
+        # video-surface geometry instead of leaving the startup window bare.
+        self._show_in_app_controls()
         threading.Thread(
             target=initialize_native_player,
             name="smart-vlc-startup",
