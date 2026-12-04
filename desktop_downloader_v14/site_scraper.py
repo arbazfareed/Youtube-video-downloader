@@ -42,6 +42,7 @@ from html import unescape
 from urllib.parse import urldefrag, urljoin, urlsplit
 
 import requests
+import urllib3
 import site_discovery
 import site_robots
 from bs4 import BeautifulSoup, Tag
@@ -52,6 +53,8 @@ BROWSER_UA = (
     "(KHTML, like Gecko) Chrome/126.0.0.0 Safari/537.36"
 )
 MAX_PAGE_BYTES = 8 * 1024 * 1024
+MAX_ROBOTS_SECONDS = 20.0         # robots.txt must arrive within this long, or the site is treated as "do not crawl"
+MAX_PAGE_SECONDS = 120.0           # one download may not take longer than this, however slowly the server drips it
 MAX_CRAWL_BYTES = 200 * 1024 * 1024            # smallest total-download allowance for one crawl
 CRAWL_BYTES_PER_PAGE = 2 * 1024 * 1024          # the allowance grows with the page limit (real pages are 100 KB to 1 MB of HTML)
 MAX_CHECKPOINT_BYTES = 400 * 1024 * 1024         # a saved-progress file larger than this is ignored
@@ -95,12 +98,43 @@ _FIELD_LABELS = (
 )
 
 
+def iter_arrived(response, size: int = 65536):
+    """Yield the bytes of a streamed response as they arrive.
+
+    ``iter_content(size)`` waits until a whole ``size`` block has come in, so a server that sends one byte every
+    few seconds would hold a time-limit check hostage for hours.  ``read1`` returns whatever has arrived, so the
+    caller's checks run after every packet.
+    """
+    raw = getattr(response, "raw", None)
+    if isinstance(raw, urllib3.response.HTTPResponse) and hasattr(raw, "read1"):
+        while True:
+            try:
+                chunk = raw.read1(size, decode_content=True)
+            except urllib3.exceptions.ProtocolError as error:       # same translations requests itself makes
+                raise requests.exceptions.ChunkedEncodingError(error) from error
+            except urllib3.exceptions.DecodeError as error:
+                raise requests.exceptions.ContentDecodingError(error) from error
+            except urllib3.exceptions.ReadTimeoutError as error:
+                raise requests.exceptions.ConnectionError(error) from error
+            except urllib3.exceptions.SSLError as error:
+                raise requests.exceptions.SSLError(error) from error
+            if not chunk:
+                return
+            yield chunk
+    else:
+        yield from response.iter_content(size)
+
+
 class ScrapeError(Exception):
     """A page could not be read.  ``reason`` is a short machine-readable cause."""
 
     def __init__(self, message: str, reason: str = "failed") -> None:
         super().__init__(message)
         self.reason = reason
+
+
+class _RobotsTooSlow(Exception):
+    """robots.txt was being sent too slowly to read."""
 
 
 class RobotsDisallowed(ScrapeError):
@@ -1174,24 +1208,41 @@ class Fetcher:
         origin = f"{parts.scheme}://{parts.netloc}"
         if origin not in self._robots:
             try:
-                response = self._get_with_retries(origin + "/robots.txt", timeout=8)
-                if response.headers.get("X-SafeProxy-Error") == "upstream-connect":
+                response = self._get_with_retries(origin + "/robots.txt", timeout=8, stream=True)
+                try:
+                    if response.headers.get("X-SafeProxy-Error") == "upstream-connect":
+                        raise ScrapeError("Could not reach the website while checking robots.txt.", "network")
+                    if response.status_code == 200 and "html" not in response.headers.get("Content-Type", "").lower():
+                        self._robots[origin] = site_robots.Robots(self._read_robots(response))
+                    elif response.status_code >= 500:
+                        self._robots[origin] = False           # RFC 9309: server error means "do not crawl"
+                    else:
+                        self._robots[origin] = None            # no robots.txt: everything allowed
+                finally:
                     response.close()
-                    raise ScrapeError("Could not reach the website while checking robots.txt.", "network")
-                if response.status_code == 200 and "html" not in response.headers.get("Content-Type", "").lower():
-                    self._robots[origin] = site_robots.Robots(response.content[:site_robots.MAX_BYTES].decode("utf-8-sig", errors="replace"))
-                elif response.status_code >= 500:
-                    self._robots[origin] = False           # RFC 9309: server error means "do not crawl"
-                else:
-                    self._robots[origin] = None            # no robots.txt: everything allowed
             except requests.RequestException:
                 self._robots[origin] = None
+            except _RobotsTooSlow:
+                self._robots[origin] = False                   # could not be read in time: be polite, do not crawl
         parser = self._robots[origin]
         if parser is False:
             return False
         if parser is None:
             return True
         return parser.allowed(USER_AGENT_TOKEN, url)
+
+    def _read_robots(self, response) -> str:
+        """Read at most the part of robots.txt that matters (512 KiB) and give up if it is dripped too slowly."""
+        started = time.monotonic()
+        body = bytearray()
+        for chunk in iter_arrived(response, 16384):
+            self._check_cancelled()
+            if time.monotonic() - started > MAX_ROBOTS_SECONDS:
+                raise _RobotsTooSlow()
+            body.extend(chunk)
+            if len(body) >= site_robots.MAX_BYTES:
+                break
+        return bytes(body[:site_robots.MAX_BYTES]).decode("utf-8-sig", errors="replace")
 
     def crawl_delay(self, url: str) -> float:
         """The site's own ``Crawl-delay`` (robots.txt), capped; 0 when none or not respecting robots."""
@@ -1253,8 +1304,13 @@ class Fetcher:
                     f"This page is larger than the {MAX_PAGE_BYTES // (1024 * 1024)} MB per-page limit.",
                     "size_limit")
             body = bytearray()
-            for chunk in response.iter_content(65536):
+            download_started = time.monotonic()
+            for chunk in iter_arrived(response, 65536):
                 self._check_cancelled()
+                if time.monotonic() - download_started > MAX_PAGE_SECONDS:
+                    raise ScrapeError(
+                        f"The site sent this page too slowly (more than {int(MAX_PAGE_SECONDS)} seconds), so it was skipped.",
+                        "network")
                 if not chunk:
                     continue
                 if len(body) + len(chunk) > MAX_PAGE_BYTES:
