@@ -1262,12 +1262,12 @@ class FetchBudgetTests(unittest.TestCase):
     def test_total_crawl_response_budget_is_enforced_across_pages(self):
         from unittest import mock
         fetcher = site_scraper.Fetcher(respect_robots=False)
+        fetcher.byte_limit = 6
         first = self._response([b"1234"])
         second = self._response([b"5678"])
         with mock.patch.object(site_scraper, "_validate_public_url", side_effect=lambda url: url), \
              mock.patch.object(fetcher.session, "get", side_effect=[first, second]), \
-             mock.patch.object(site_scraper, "MAX_PAGE_BYTES", 10), \
-             mock.patch.object(site_scraper, "MAX_CRAWL_BYTES", 6):
+             mock.patch.object(site_scraper, "MAX_PAGE_BYTES", 10):
             fetcher.get("https://example.test/one")
             with self.assertRaises(ScrapeError) as caught:
                 fetcher.get("https://example.test/two")

@@ -101,7 +101,7 @@ Limits, honestly:
 - It reads the HTML the site sends. Pages that load their content with JavaScript afterwards may give little; the app tells you when that happens.
 - It does not sign in, solve CAPTCHAs or get around blocks. If the site blocks automated readers you get a plain message instead.
 - It follows the site's `robots.txt`. If a page is disallowed, the app tells you and leaves it alone.
-- Between pages it waits a moment so it does not hammer the site (up to 200 pages).
+- Between pages it waits a moment so it does not hammer the site (up to 10,000 pages).
 - Only collect data you are allowed to use; check the site's terms.
 
 For pages that only show their content after JavaScript runs (many shops and dashboards), tick **Page needs JavaScript** in the Website data window. The page is then opened invisibly in the Microsoft Edge or Google Chrome already installed on your computer, and the finished page is read. Nothing extra is installed and the app does not grow; it is slower (several seconds per page). It still does not sign in or pass bot checks. For safety, everything the invisible browser loads goes through a checker built into the app: requests to private, local or reserved addresses (your own computer, your router, other devices on your network) are refused, even if the page tries to make them. If that happens the saved notes say how many requests were refused. The site's robots.txt is still respected, and the page keeps the same pauses between pages.
@@ -148,7 +148,7 @@ Besides the files, the app writes `assets.csv` listing each saved file, where it
 
 ### Bigger crawls, politely
 
-- Up to **10,000 pages** per website (the time allowance grows with the page limit, up to 3 hours). A stopped or interrupted big job can be resumed and carries on where it left off.
+- Up to **10,000 pages** per website (the time allowance grows with the page limit, up to 3 hours). A stopped or interrupted big job can be resumed and carries on where it left off. The total amount downloaded in one run is limited too (at least 200 MB, and 2 MB for every page you allow, so a 5,000-page run may download about 10 GB). If a run reaches that limit it stops once with a clear note, keeps everything read so far, and carries on from that point when you run it again.
 - While a many-page site is being read, a small window shows pages read, pages waiting and pages that could not be read, with **Pause** and **Stop**. Stopping keeps what was already read.
 - A page that fails for a passing reason (the site is busy or the connection drops) is tried once more at the end. Pages that still fail are listed in the saved files (a **Failed pages** sheet in Excel, `failed-pages.csv`, a section in the Markdown file, and `failed_pages` in the JSON file) with the reason.
 - If the site's `robots.txt` has a **Crawl-delay**, the app waits at least that long between pages (up to 30 s). If the site is slow or answers "too many requests", the app slows down by itself. A note in the results says when this happened.
