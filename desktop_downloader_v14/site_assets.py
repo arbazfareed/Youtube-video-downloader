@@ -5,6 +5,7 @@ import csv
 import hashlib
 import re
 import threading
+import time
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 from typing import Callable
@@ -13,12 +14,13 @@ from urllib.parse import unquote, urlsplit
 import requests
 
 import site_render_proxy
-from site_scraper import BROWSER_UA, SiteData, ScrapeError, safe_get
+from site_scraper import BROWSER_UA, SiteData, ScrapeError, iter_arrived, safe_get
 
 DOC_EXT = {".pdf", ".doc", ".docx", ".xls", ".xlsx", ".csv", ".ppt", ".pptx", ".zip", ".txt", ".epub"}
 IMAGE_TYPES = {"image/jpeg": ".jpg", "image/png": ".png", "image/gif": ".gif", "image/webp": ".webp",
                "image/svg+xml": ".svg", "image/avif": ".avif", "image/bmp": ".bmp"}
 MAX_FILE_BYTES = 50 * 1024 * 1024
+MAX_FILE_SECONDS = 300.0
 MAX_FILES = 300
 MAX_TOTAL_BYTES = 1024 * 1024 * 1024        # whole batch of assets from one site
 
@@ -83,8 +85,13 @@ def save_assets(
                 target = target_dir / _filename(url, index, content_type)
                 size = 0
                 digest = hashlib.sha256()
+                started = time.monotonic()
                 with target.open("wb") as handle:
-                    for chunk in response.iter_content(65536):
+                    for chunk in iter_arrived(response, 65536):
+                        if time.monotonic() - started > MAX_FILE_SECONDS:
+                            handle.close()
+                            target.unlink(missing_ok=True)
+                            return f"{url}: sent too slowly (more than {int(MAX_FILE_SECONDS)} seconds), skipped"
                         size += len(chunk)
                         digest.update(chunk)
                         if size > MAX_FILE_BYTES or budget["used"] + size > MAX_TOTAL_BYTES:
