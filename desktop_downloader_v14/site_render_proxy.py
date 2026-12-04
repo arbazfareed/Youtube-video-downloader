@@ -48,9 +48,12 @@ class _UpstreamConnectError(Exception):
 class SafeProxy:
     """Start with :meth:`start` (returns the port), stop with :meth:`stop`; usable as a context manager."""
 
-    def __init__(self, max_bytes: int = 60 * 1024 * 1024, deadline_seconds: float = 120.0) -> None:
+    def __init__(self, max_bytes: int | None = 60 * 1024 * 1024, deadline_seconds: float | None = 120.0) -> None:
+        """``max_bytes`` / ``deadline_seconds`` cap one browser page; pass ``None`` for a proxy that serves a whole
+        crawl (the crawler enforces its own size and time limits)."""
         self.max_bytes = max_bytes
-        self.deadline = time.monotonic() + deadline_seconds
+        self.deadline = None if deadline_seconds is None else time.monotonic() + deadline_seconds
+        self.port = 0
         self.blocked: list[str] = []
         self.bytes = 0
         self._lock = threading.Lock()
@@ -74,9 +77,10 @@ class SafeProxy:
             request_queue_size = 64
 
         self._server = Server(("127.0.0.1", 0), Handler)
-        self._thread = threading.Thread(target=self._server.serve_forever, kwargs={"poll_interval": 0.1}, daemon=True)
+        self._thread = threading.Thread(target=self._server.serve_forever, kwargs={"poll_interval": 0.02}, daemon=True)
         self._thread.start()
-        return self._server.server_address[1]
+        self.port = self._server.server_address[1]
+        return self.port
 
     def stop(self) -> None:
         if self._server is not None:
@@ -207,7 +211,8 @@ class SafeProxy:
     def _pipe(self, a: socket.socket, b: socket.socket) -> None:
         sockets = [a, b]
         while True:
-            if time.monotonic() > self.deadline or self.bytes > self.max_bytes:
+            if (self.deadline is not None and time.monotonic() > self.deadline) or \
+                    (self.max_bytes is not None and self.bytes > self.max_bytes):
                 return
             readable, _, broken = select.select(sockets, [], sockets, 0.5)
             if broken:
