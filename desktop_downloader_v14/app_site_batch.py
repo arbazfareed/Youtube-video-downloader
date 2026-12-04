@@ -146,7 +146,20 @@ class SiteBatchMixin:
             return
         cancel = threading.Event()
         self._site_batch_cancel = cancel
-        folder = site_batch.batch_folder(Path(settings["folder"]))
+        signature = site_batch.batch_signature(
+            settings["urls"], follow=settings["follow"], max_pages=settings["max_pages"],
+            formats=list(settings["formats"]), respect_robots=settings["respect_robots"], images=settings["images"],
+            documents=settings["documents"], clean=bool(settings.get("clean")), use_feeds=bool(settings.get("use_feeds")))
+        folder = None
+        unfinished = site_batch.find_unfinished(Path(settings["folder"]), signature)
+        if unfinished and messagebox.askyesno(
+                self._t("Carry on with the unfinished run?"),
+                self._t("An earlier run of this same list did not finish. {done} sites are already saved. "
+                        "Carry on with the rest instead of starting again?").format(done=unfinished[1]),
+                parent=self.root):
+            folder = unfinished[0]
+        if folder is None:
+            folder = site_batch.batch_folder(Path(settings["folder"]))
         # Translate on this (main) thread: Tk variables must not be read from the worker.
         labels = {key: self._t(text) for key, text in _STATUS_TEXT.items()}
         results: dict[str, site_batch.SiteResult] = {}
@@ -190,7 +203,8 @@ class SiteBatchMixin:
                     formats=settings["formats"], respect_robots=settings["respect_robots"], headers=headers,
                     images=settings["images"], documents=settings["documents"], workers=settings["workers"], clean=bool(settings.get("clean")), use_feeds=bool(settings.get("use_feeds")),
                     history_db=Path(settings["folder"]) / site_history.DB_NAME,
-                    cancelled=cancel.is_set, on_update=on_update)
+                    cancelled=cancel.is_set, on_update=on_update,
+                    progress_file=folder / site_batch.PROGRESS_NAME, signature=signature)
                 folder.mkdir(parents=True, exist_ok=True)
                 site_batch.write_summary(final, folder)
                 state["final"] = final

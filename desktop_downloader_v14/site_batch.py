@@ -2,11 +2,14 @@
 from __future__ import annotations
 
 import csv
+import hashlib
+import json
+import os
 import re
 import threading
 import time
 from concurrent.futures import ThreadPoolExecutor
-from dataclasses import dataclass, field
+from dataclasses import asdict, dataclass, field, fields
 from datetime import datetime
 from pathlib import Path
 from typing import Callable
@@ -143,6 +146,8 @@ def run_batch(
     cancelled: Callable[[], bool] | None = None,
     on_update: Callable[[SiteResult], None] | None = None,
     scrape_fn: Callable[..., site_scraper.SiteData] | None = None,
+    progress_file: Path | None = None,
+    signature: str = "",
 ) -> list[SiteResult]:
     """Run every link independently.  One failing site never stops the others.
 
@@ -156,12 +161,31 @@ def run_batch(
         groups.setdefault(urlsplit(result.url).netloc.casefold().removeprefix("www."), []).append(result)
     sites_folder = Path(base_folder) / "sites"
     stop = cancelled or (lambda: False)
+    # With ``progress_file`` the run records every saved site, so an interrupted job can be continued: sites saved
+    # earlier are not read again.
+    already = load_progress(progress_file, signature) if progress_file else {}
+    save_lock = threading.Lock()
+
+    def remember(finished: bool = False) -> None:
+        if progress_file:
+            with save_lock:
+                try:
+                    _save_progress(progress_file, signature, results, finished)
+                except OSError:
+                    pass                    # not being able to note progress must never stop the batch
 
     def notify(result: SiteResult) -> None:
         if on_update:
             on_update(result)
 
     def one(result: SiteResult) -> None:
+        if result.url in already:
+            previous = already[result.url]
+            for name in ("status", "pages", "tables", "rows", "folder", "seconds", "notes", "changes"):
+                setattr(result, name, getattr(previous, name))
+            result.message = "Saved earlier - not read again." if result.status == "ok" else result.message
+            notify(result)
+            return
         if stop():
             result.status, result.message = "cancelled", "Stopped before this site was read."
             notify(result)
@@ -212,16 +236,18 @@ def run_batch(
             result.message = "Stopped." if cancelled_now else _plain_error(error)
         result.seconds = round(time.monotonic() - started, 1)
         notify(result)
+        remember()
 
     def host_worker(group: list[SiteResult]) -> None:
         for index, result in enumerate(group):
             one(result)
-            if index < len(group) - 1 and not stop():
+            if index < len(group) - 1 and not stop() and result.url not in already:
                 time.sleep(gap)
 
     workers = max(1, min(int(workers), MAX_WORKERS))
     with ThreadPoolExecutor(max_workers=workers) as pool:
         list(pool.map(host_worker, groups.values()))
+    remember(finished=not stop())
     return results
 
 
@@ -293,6 +319,61 @@ def write_summary(results: list[SiteResult], folder: Path) -> list[Path]:
     md_path.write_text("\n".join(md) + "\n", encoding="utf-8")
     written.append(md_path)
     return written
+
+
+# ---------------------------------------------------------------------- carrying on
+PROGRESS_NAME = ".batch-progress.json"
+_REUSABLE = {"ok", "skipped"}            # failed or stopped sites are tried again when a run is continued
+
+
+def batch_signature(urls: list[str], **settings) -> str:
+    """Identifies "the same job": the same links and the same options.  Changed options must not reuse old results."""
+    payload = json.dumps({"urls": sorted(urls), "settings": {k: settings[k] for k in sorted(settings)}},
+                         sort_keys=True, default=str)
+    return hashlib.sha256(payload.encode("utf-8")).hexdigest()[:32]
+
+
+def _read_progress(path: Path) -> dict:
+    try:
+        data = json.loads(Path(path).read_text(encoding="utf-8"))
+        return data if isinstance(data, dict) else {}
+    except (OSError, ValueError):
+        return {}
+
+
+def load_progress(path: Path, signature: str) -> dict[str, SiteResult]:
+    """Sites already saved by an earlier, unfinished run of this same job (empty if the job differs)."""
+    data = _read_progress(path)
+    if data.get("signature") != signature:
+        return {}
+    names = {f.name for f in fields(SiteResult)}
+    done: dict[str, SiteResult] = {}
+    for url, raw in (data.get("results") or {}).items():
+        if isinstance(raw, dict) and raw.get("status") in _REUSABLE:
+            done[url] = SiteResult(**{k: v for k, v in raw.items() if k in names})
+    return done
+
+
+def _save_progress(path: Path, signature: str, results: list[SiteResult], finished: bool) -> None:
+    payload = {"signature": signature, "finished": finished,
+               "results": {r.url: asdict(r) for r in results if r.status in _REUSABLE}}
+    path = Path(path)
+    path.parent.mkdir(parents=True, exist_ok=True)
+    temporary = path.with_name(path.name + ".tmp")
+    temporary.write_text(json.dumps(payload, ensure_ascii=False), encoding="utf-8")
+    os.replace(temporary, path)
+
+
+def find_unfinished(base: Path, signature: str) -> tuple[Path, int] | None:
+    """The newest earlier batch folder of this same job that did not finish, with how many sites it already saved."""
+    folders = sorted((p for p in Path(base).glob("website-batch-*") if p.is_dir()), reverse=True)[:30]
+    for folder in folders:
+        data = _read_progress(folder / PROGRESS_NAME)
+        if data.get("signature") == signature and not data.get("finished"):
+            done = load_progress(folder / PROGRESS_NAME, signature)
+            if done:
+                return folder, len(done)
+    return None
 
 
 def batch_folder(base: Path, now: datetime | None = None) -> Path:
