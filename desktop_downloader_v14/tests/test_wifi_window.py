@@ -1,6 +1,8 @@
-"""The 'Saved Wi-Fi passwords' window: off Windows it explains itself; on Windows it lists and reveals."""
+"""The 'Saved Wi-Fi passwords' window: off Windows it explains itself; on Windows it lists and reveals
+without freezing the window while netsh runs."""
 import sys
 import tempfile
+import time
 import unittest
 from pathlib import Path
 from unittest import mock
@@ -42,11 +44,20 @@ class WifiWindowTests(unittest.TestCase):
             pass
 
     def _pump(self, seconds=0.3):
-        import time
         deadline = time.monotonic() + seconds
         while time.monotonic() < deadline:
             self.root.update()
             time.sleep(0.01)
+
+    def _pump_until(self, predicate, timeout=10, message="background wifi task did not finish"):
+        deadline = time.monotonic() + timeout
+        while time.monotonic() < deadline:
+            self.root.update()
+            if predicate():
+                return
+            time.sleep(0.01)
+        self.root.update()
+        self.assertTrue(predicate(), message)
 
     def _walk(self, widget):
         yield widget
@@ -66,21 +77,44 @@ class WifiWindowTests(unittest.TestCase):
                 mock.patch.object(site_wifi, "reveal_password",
                                   return_value=site_wifi.WifiNetwork("Home Network", "correct horse battery staple")):
             self.app.open_wifi_passwords()
-            self._pump(0.2)
             dialog = [w for w in self.root.winfo_children() if w.winfo_class() == "Toplevel"][-1]
             tree = [w for w in self._walk(dialog) if w.winfo_class() == "Treeview"][0]
+            self._pump_until(lambda: tree.get_children(), message="the network list never loaded")
             self.assertEqual(list(tree.get_children()), ["Home Network", "Office Guest"])
             self.assertNotIn("correct horse", tree.set("Home Network", "password"))
             tree.selection_set("Home Network")
             show = [w for w in self._walk(dialog) if w.winfo_class() == "TButton" and str(w.cget("text")) == "Show"][0]
             show.invoke()
-        self.assertEqual(tree.set("Home Network", "password"), "correct horse battery staple")
+            self._pump_until(lambda: tree.set("Home Network", "password") == "correct horse battery staple")
         self.assertIn("(click", tree.set("Office Guest", "password"))
+
+    def test_a_slow_netsh_call_does_not_freeze_the_window(self):
+        """netsh itself can take a few seconds; the window (and the rest of the app) must stay responsive."""
+        released = __import__("threading").Event()
+
+        def slow_list():
+            released.wait(timeout=5)
+            return ["Home Network"]
+
+        with mock.patch.object(site_wifi, "is_supported", return_value=True), \
+                mock.patch.object(site_wifi, "list_profile_names", side_effect=slow_list):
+            self.app.open_wifi_passwords()
+            dialog = [w for w in self.root.winfo_children() if w.winfo_class() == "Toplevel"][-1]
+            # While the background call is still running, the window keeps answering normal Tk events
+            # (an unresponsive window would not process this at all).
+            responded = []
+            dialog.after(10, lambda: responded.append(True))
+            self._pump_until(lambda: responded, timeout=3, message="the window stopped responding while netsh ran")
+            tree = [w for w in self._walk(dialog) if w.winfo_class() == "Treeview"][0]
+            self.assertEqual(list(tree.get_children()), [])        # not back yet
+            released.set()
+            self._pump_until(lambda: tree.get_children(), message="the network list never loaded")
 
     def test_a_netsh_failure_while_listing_is_reported_not_a_crash(self):
         with mock.patch.object(site_wifi, "is_supported", return_value=True), \
                 mock.patch.object(site_wifi, "list_profile_names", side_effect=site_wifi.WifiUnavailable("boom")):
             self.app.open_wifi_passwords()
+            self._pump_until(lambda: self.popups, message="the error was never reported")
         self.assertEqual(self.popups[0][0], "showerror")
 
 
