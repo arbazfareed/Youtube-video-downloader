@@ -81,10 +81,9 @@ class SiteBatchMixin:
         chosen = {f: tk.BooleanVar(value=f in {"xlsx", "json"}) for f in site_export.FORMATS}
         for fmt in site_export.FORMATS:
             ttk.Checkbutton(fmts, text=fmt.upper(), variable=chosen[fmt]).pack(side="left", padx=(0, 10))
-        robots = tk.BooleanVar(value=True)
         images = tk.BooleanVar(value=False)
         docs = tk.BooleanVar(value=False)
-        ttk.Checkbutton(body, text=self._t("Respect each site's robots.txt (recommended)"), variable=robots).grid(
+        ttk.Label(body, text=self._t("Each site's robots.txt is always respected."), style="Hint.TLabel").grid(
             row=11, column=0, sticky="w", pady=(8, 0))
         extras = ttk.Frame(body)
         extras.grid(row=12, column=0, sticky="w")
@@ -122,7 +121,7 @@ class SiteBatchMixin:
             settings = {
                 "urls": urls, "folder": folder, "formats": formats, "follow": scope.get(),
                 "max_pages": count if scope.get() != "none" else 1, "workers": workers,
-                "respect_robots": robots.get(), "images": images.get(), "documents": docs.get(), "clean": clean.get(), "use_feeds": feeds.get(),
+                "respect_robots": True, "images": images.get(), "documents": docs.get(), "clean": clean.get(), "use_feeds": feeds.get(),
             }
             dialog.destroy()
             self._run_site_batch(settings)
@@ -136,6 +135,7 @@ class SiteBatchMixin:
 
     # --------------------------------------------------------------- the work
     def _run_site_batch(self, settings: dict) -> None:
+        settings["respect_robots"] = True          # never switched off
         try:
             from app_support import parse_custom_headers
             headers = parse_custom_headers(

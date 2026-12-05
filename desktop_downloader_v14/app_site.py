@@ -95,9 +95,7 @@ class SiteDataMixin:
         for number, fmt in enumerate(site_export.FORMATS):
             ttk.Checkbutton(format_grid, text=self._t(site_export.FORMAT_LABELS[fmt]), variable=chosen[fmt]).grid(
                 row=number // 2, column=number % 2, sticky="w", padx=(0, 18))
-        robots = tk.BooleanVar(value=True)
-        ttk.Checkbutton(
-            body, text=self._t("Respect the site's robots.txt (recommended)"), variable=robots).grid(
+        ttk.Label(body, text=self._t("The site's robots.txt is always respected."), style="Hint.TLabel").grid(
             row=12, column=0, sticky="w", pady=(10, 0))
         extras = ttk.Frame(body)
         extras.grid(row=17, column=0, sticky="w", pady=(6, 0))
@@ -166,7 +164,7 @@ class SiteDataMixin:
             settings = {
                 "url": url, "folder": folder, "formats": formats,
                 "follow": scope.get(), "max_pages": count if scope.get() != "none" else 1,
-                "respect_robots": robots.get(), "render_js": render.get(), "repeat": repeat.get(), "images": get_images.get(), "documents": get_files.get(), "preview": True,
+                "respect_robots": True, "render_js": render.get(), "repeat": repeat.get(), "images": get_images.get(), "documents": get_files.get(), "preview": True,
                 "rules_text": rules_state["text"], "rules_only": rules_state["only"], "clean": clean.get(), "use_feeds": feeds.get(),
             }
             if sample.get():
@@ -182,6 +180,7 @@ class SiteDataMixin:
 
     # --------------------------------------------------------------- the work
     def _run_site_scrape(self, settings: dict) -> None:
+        settings["respect_robots"] = True          # never switched off, not even by an older saved schedule
         try:
             from app_support import parse_custom_headers
             headers = parse_custom_headers(
