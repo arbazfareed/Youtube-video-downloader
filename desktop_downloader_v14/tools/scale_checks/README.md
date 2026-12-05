@@ -10,3 +10,7 @@ Repeatable checks that run the real scraper against local test websites. Nothing
 Each prints one PASS/FAIL line with time, peak memory, threads and open files, and exits with 1 on failure.
 They are not part of the normal test run because they take longer than a unit test.
 See RESULTS.md for the numbers measured when these were written.
+
+## Real browser check
+
+`python tools/real_browser_check.py` opens a local page that is an empty JavaScript shell and loads its products after it opens, through the real Edge/Chrome, and checks all 8 products are read. Passed on Linux with Chrome (not run on Windows).
