@@ -898,11 +898,13 @@ class AppFlowTests(unittest.TestCase):
             for child in widget.winfo_children():
                 yield from walk(child)
 
+        self.assertEqual([w for w in walk(dialog) if w.winfo_class() == "TCheckbutton" and "robots" in str(w.cget("text")).lower()], [])
         go = [w for w in walk(dialog) if w.winfo_class() == "TButton" and str(w.cget("text")) == "Get data"][0]
         with mock.patch.object(self.app, "_run_site_batch", side_effect=started.append):
             go.invoke()
         self.assertEqual(started[0]["urls"], ["https://a.test/1", "https://b.test/2"])
         self.assertEqual(started[0]["formats"], ["xlsx", "json"])
+        self.assertTrue(started[0]["respect_robots"])
 
     def test_batch_run_shows_each_site_and_writes_a_summary(self):
         from unittest import mock
@@ -1041,6 +1043,34 @@ class AppFlowTests(unittest.TestCase):
             go.invoke()
         self.assertTrue(captured[0]["clean"])
         self.assertTrue(captured[0]["use_feeds"])
+
+    def test_there_is_no_way_to_switch_robots_txt_off(self):
+        from unittest import mock
+
+        def walk(widget):
+            yield widget
+            for child in widget.winfo_children():
+                yield from walk(child)
+
+        self.app._site_options_dialog(self.base + "/shop", self.out)
+        dialog = [w for w in self.root.winfo_children() if w.winfo_class() == "Toplevel"][-1]
+        self._pump(0.2)
+        self.assertEqual([w for w in walk(dialog) if w.winfo_class() == "TCheckbutton" and "robots" in str(w.cget("text")).lower()], [])
+        captured = []
+        go = [w for w in walk(dialog) if w.winfo_class() == "TButton" and str(w.cget("text")) == "Get data"][0]
+        with mock.patch.object(self.app, "_run_site_scrape", side_effect=captured.append):
+            go.invoke()
+        self.assertTrue(captured[0]["respect_robots"])
+
+    def test_an_old_saved_schedule_that_ignored_robots_now_respects_it(self):
+        from unittest import mock
+        seen = []
+        settings = {"url": self.base + "/shop", "folder": self.out, "formats": ["json"], "follow": "none",
+                    "max_pages": 1, "respect_robots": False, "_site": site_scraper.SiteData(self.base + "/shop")}
+        with mock.patch("app_site.messagebox.askyesno", return_value=False), \
+                mock.patch.object(site_scraper, "scrape", side_effect=lambda *a, **k: seen.append(k.get("respect_robots"))):
+            self.app._run_site_scrape(settings)
+        self.assertTrue(settings["respect_robots"])
 
     def test_sample_box_limits_the_run_to_ten_pages_and_does_not_repeat(self):
         from unittest import mock
