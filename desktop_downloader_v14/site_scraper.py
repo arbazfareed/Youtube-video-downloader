@@ -53,6 +53,7 @@ BROWSER_UA = (
     "(KHTML, like Gecko) Chrome/126.0.0.0 Safari/537.36"
 )
 MAX_PAGE_BYTES = 8 * 1024 * 1024
+JS_ONLY_NOTE = "This page builds its content with JavaScript after it loads, so little data is in the HTML. "
 MAX_ROBOTS_SECONDS = 20.0         # robots.txt must arrive within this long, or the site is treated as "do not crawl"
 MAX_PAGE_SECONDS = 120.0           # one download may not take longer than this, however slowly the server drips it
 MAX_CRAWL_BYTES = 200 * 1024 * 1024            # smallest total-download allowance for one crawl
@@ -861,8 +862,7 @@ def parse_page(html: str, url: str, status: int = 200, rules: list | None = None
         page.notes.append("This page asks you to sign in. Only the public part could be read.")
     elif _looks_js_only(soup, page.text, page.datasets):
         page.notes.append(
-            "This page builds its content with JavaScript after it loads, so little data is in the HTML. "
-            "Tick \"Page needs JavaScript\" to read it through your Edge/Chrome, or use the site's own export or API.")
+            JS_ONLY_NOTE + "Tick \"Page needs JavaScript\" to read it through your Edge/Chrome, or use the site's own export or API.")
     if not (page.datasets or page.text or page.links):
         page.notes.append("No readable data was found on this page.")
     return page
@@ -1612,6 +1612,7 @@ def scrape(
     _validate_public_url(url.strip())
     max_pages = max(1, min(int(max_pages), MAX_SITE_PAGES))
     owns_fetcher = fetcher is None
+    auto_render_tried = False
     fetcher = fetcher or Fetcher(headers, respect_robots, render=render_js, cancelled=cancelled)
     if hasattr(fetcher, "byte_limit"):
         fetcher.byte_limit = max(fetcher.byte_limit, crawl_byte_limit(max_pages))
@@ -1698,6 +1699,16 @@ def scrape(
                     break
                 final_url, status, content_type, text = fetcher.get(target)
             page = _page_from_response(final_url, status, content_type, text, rules, rules_only)
+            if (not site.pages and not auto_render_tried and hasattr(fetcher, "render") and not fetcher.render
+                    and any(note.startswith(JS_ONLY_NOTE) for note in page.notes) and find_browser()):
+                # The first page is an empty JavaScript shell: read it the way a browser would, without making the person find a tick box.
+                auto_render_tried = True
+                report("This page needs JavaScript: switching to your browser…")
+                fetcher.render = True
+                checkpoint_config["render_js"] = True
+                final_url, status, content_type, text = fetcher.get(current)
+                page = _page_from_response(final_url, status, content_type, text, rules, rules_only)
+                page.notes.append("This page builds its content with JavaScript, so it was read through your browser automatically.")
         except RobotsDisallowed:
             if not site.pages:
                 raise
