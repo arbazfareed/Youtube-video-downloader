@@ -80,6 +80,10 @@ series of copies may be missed.
    setup. If it cannot be run, mark it blocked or not run.
 6. Share logs only after removing passwords, tokens, and private URLs.
 
+## Saved Wi-Fi passwords (Windows only)
+
+Under **Tools & utilities**, **Saved Wi-Fi passwords (this computer)...** lists the Wi-Fi networks this computer has already connected to and remembered, and lets you reveal one saved password at a time by selecting the network and pressing **Show**. This only reads what Windows itself has stored; it cannot find the password for a network nobody on this computer has joined, and nothing is sent anywhere. It only works on Windows, because it uses a Windows network tool (`netsh`); on other systems the app tells you this plainly.
+
 ## Where to get help
 
 For installation and troubleshooting, follow [SETUP.md](./SETUP.md). For

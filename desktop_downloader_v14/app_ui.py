@@ -306,6 +306,10 @@ class UiMixin:
         self.tools_menu.add_command(
             label="Convert PDF to DOCX", command=self.convert_pdf_file_to_docx,
         )
+        self.tools_menu.add_separator()
+        self.tools_menu.add_command(
+            label="Saved Wi-Fi passwords (this computer)…", command=self.open_wifi_passwords,
+        )
         tools_button.configure(menu=self.tools_menu)
         tools_button.grid(row=8, column=0, sticky="ew", pady=2)
         ttk.Button(
