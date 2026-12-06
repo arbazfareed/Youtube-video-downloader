@@ -69,11 +69,12 @@ from app_site_batch import SiteBatchMixin
 from app_site_rules import SiteRulesMixin
 from app_site_history import SiteHistoryMixin
 from app_wifi import WifiMixin
+from app_video_edit import VideoEditMixin
 from app_theme import ThemeMixin
 from app_ui import UiMixin
 from download_scheduler import DEFAULT_PARALLEL_DOWNLOADS, DownloadScheduler
 
-class DownloaderApp(UiMixin, ThemeMixin, PreferencesMixin, QueueMixin, DownloadsMixin, MediaMixin, EventsMixin, SiteDataMixin, SiteBatchMixin, SiteRulesMixin, SiteHistoryMixin, FitPlannerMixin, WifiMixin):
+class DownloaderApp(UiMixin, ThemeMixin, PreferencesMixin, QueueMixin, DownloadsMixin, MediaMixin, EventsMixin, SiteDataMixin, SiteBatchMixin, SiteRulesMixin, SiteHistoryMixin, FitPlannerMixin, WifiMixin, VideoEditMixin):
     def __init__(self, root: tk.Tk) -> None:
         self.root = root
         self.root.title("Smart Downloader 14")
