@@ -129,6 +129,56 @@ class RemoveAudioTests(unittest.TestCase):
             self.assertTrue(destination.is_file())
 
 
+class ReplaceAudioTests(unittest.TestCase):
+    def test_swaps_in_the_new_audio_and_caps_to_the_clip_length(self) -> None:
+        with TemporaryDirectory() as temp_dir:
+            source = Path(temp_dir) / "clip.mp4"
+            audio = Path(temp_dir) / "new.mp3"
+            source.write_bytes(b"data")
+            audio.write_bytes(b"audio-data")
+            destination = Path(temp_dir) / "swapped.mp4"
+            captured = {}
+
+            def fake_run(cmd, **kwargs):
+                captured["cmd"] = cmd
+                if "-show_entries" in cmd:   # the probe_duration call
+                    return subprocess.CompletedProcess(args=cmd, returncode=0, stdout="9.0\n", stderr="")
+                return _ok(Path(cmd[-1]), b"swapped-bytes")
+
+            with patch("subprocess.run", side_effect=fake_run), patch("shutil.which", return_value="/usr/bin/ffmpeg"):
+                video_editor.replace_audio(source, audio, destination, Path("/usr/bin"))
+            self.assertEqual(destination.read_bytes(), b"swapped-bytes")
+            self.assertIn("-t", captured["cmd"])
+            self.assertIn("9.000", captured["cmd"])
+
+    def test_still_works_when_the_clip_duration_cannot_be_probed(self) -> None:
+        with TemporaryDirectory() as temp_dir:
+            source = Path(temp_dir) / "clip.mp4"
+            audio = Path(temp_dir) / "new.mp3"
+            source.write_bytes(b"data")
+            audio.write_bytes(b"audio-data")
+            destination = Path(temp_dir) / "swapped.mp4"
+
+            def fake_run(cmd, **kwargs):
+                if "-show_entries" in cmd:
+                    return _fail("no duration")
+                return _ok(Path(cmd[-1]), b"swapped-bytes")
+
+            with patch("subprocess.run", side_effect=fake_run), patch("shutil.which", return_value="/usr/bin/ffmpeg"):
+                video_editor.replace_audio(source, audio, destination, Path("/usr/bin"))
+            self.assertEqual(destination.read_bytes(), b"swapped-bytes")
+
+    def test_reports_a_missing_audio_file(self) -> None:
+        with TemporaryDirectory() as temp_dir:
+            source = Path(temp_dir) / "clip.mp4"
+            source.write_bytes(b"data")
+            missing_audio = Path(temp_dir) / "missing.mp3"
+            with patch("shutil.which", return_value="/usr/bin/ffmpeg"):
+                with self.assertRaises(video_editor.VideoEditError) as ctx:
+                    video_editor.replace_audio(source, missing_audio, Path(temp_dir) / "out.mp4", Path("/usr/bin"))
+            self.assertIn("missing.mp3", str(ctx.exception))
+
+
 class MergeClipsTests(unittest.TestCase):
     def test_merges_with_the_fast_concat_path_when_it_succeeds(self) -> None:
         with TemporaryDirectory() as temp_dir:

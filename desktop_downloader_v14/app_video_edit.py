@@ -17,10 +17,14 @@ from pathlib import Path
 from tkinter import filedialog, messagebox, ttk
 
 import video_editor
-from app_support import PLAYABLE_MEDIA_EXTENSIONS, VIDEO_MEDIA_EXTENSIONS
+from app_support import AUDIO_MEDIA_EXTENSIONS, PLAYABLE_MEDIA_EXTENSIONS, VIDEO_MEDIA_EXTENSIONS
 
 _VIDEO_FILETYPES = [
     ("Video files", " ".join(f"*{ext}" for ext in sorted(VIDEO_MEDIA_EXTENSIONS))),
+    ("All files", "*.*"),
+]
+_AUDIO_FILETYPES = [
+    ("Audio files", " ".join(f"*{ext}" for ext in sorted(AUDIO_MEDIA_EXTENSIONS))),
     ("All files", "*.*"),
 ]
 
@@ -154,6 +158,9 @@ class VideoEditMixin:
         audio_button = ttk.Button(audio_frame, text=self._t("Remove audio track…"),
                                    command=lambda: do_remove_audio())
         audio_button.pack(side="left")
+        replace_audio_button = ttk.Button(audio_frame, text=self._t("Replace audio track…"),
+                                          command=lambda: do_replace_audio())
+        replace_audio_button.pack(side="left", padx=(8, 0))
 
         # --- Merge ----------------------------------------------------------------------------
         merge_frame = ttk.LabelFrame(window, text=self._t("Merge all listed clips, in order"),
@@ -163,7 +170,7 @@ class VideoEditMixin:
                                   command=lambda: do_merge())
         merge_button.pack(side="left")
 
-        action_buttons = (trim_button, thumbnail_button, audio_button, merge_button)
+        action_buttons = (trim_button, thumbnail_button, audio_button, replace_audio_button, merge_button)
 
         close_bar = ttk.Frame(window)
         close_bar.grid(row=6, column=0, sticky="e", padx=12, pady=(0, 10))
@@ -286,6 +293,32 @@ class VideoEditMixin:
                                             self._t("Clip without audio saved to {name}.").format(name=destination.name),
                                             parent=window),
                 busy_message=self._t("Removing the audio track…"),
+            )
+
+        def do_replace_audio() -> None:
+            source = selected_clip()
+            if source is None:
+                return
+            audio_text = filedialog.askopenfilename(
+                parent=window, title=self._t("Choose the new audio file"),
+                filetypes=_AUDIO_FILETYPES)
+            if not audio_text:
+                return
+            audio_source = Path(audio_text)
+            destination_text = filedialog.asksaveasfilename(
+                parent=window, title=self._t("Save with the new audio"),
+                defaultextension=source.suffix or ".mp4",
+                initialfile=f"{source.stem}-new-audio{source.suffix or '.mp4'}",
+                filetypes=_VIDEO_FILETYPES)
+            if not destination_text:
+                return
+            destination = Path(destination_text)
+            run_edit(
+                lambda: video_editor.replace_audio(source, audio_source, destination),
+                lambda: messagebox.showinfo(self._t("Saved"),
+                                            self._t("Clip with the new audio saved to {name}.").format(name=destination.name),
+                                            parent=window),
+                busy_message=self._t("Replacing the audio track…"),
             )
 
         def do_merge() -> None:

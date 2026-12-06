@@ -176,6 +176,43 @@ def remove_audio(source: Path, destination: Path, ffmpeg_directory: Path | None 
     _atomic_write(destination, destination.suffix or ".mp4", build)
 
 
+def replace_audio(
+    source: Path,
+    audio_source: Path,
+    destination: Path,
+    ffmpeg_directory: Path | None = None,
+) -> None:
+    """Save a copy of ``source`` with its audio swapped out for ``audio_source``'s audio (the
+    video stream is re-used as-is; the new audio is re-encoded to AAC so it plays back reliably
+    whatever format it started in). The result is always exactly as long as the original clip: if
+    the new audio is shorter, the clip keeps playing silently after the audio ends; if it's
+    longer, the extra audio is cut off at the clip's end."""
+    source = Path(source)
+    audio_source = Path(audio_source)
+    destination = Path(destination)
+    ffmpeg = _require_tool("ffmpeg", ffmpeg_directory)
+    if not source.is_file():
+        raise VideoEditError(f"Could not find {source}.")
+    if not audio_source.is_file():
+        raise VideoEditError(f"Could not find {audio_source}.")
+
+    video_duration = probe_duration(source, ffmpeg_directory)
+
+    def build(temporary_path: Path) -> subprocess.CompletedProcess:
+        cmd = [
+            str(ffmpeg), "-hide_banner", "-loglevel", "error", "-nostdin", "-y",
+            "-i", str(source), "-i", str(audio_source),
+            "-map", "0:v:0", "-map", "1:a:0",
+            "-c:v", "copy", "-c:a", "aac",
+        ]
+        if video_duration is not None:
+            cmd.extend(["-t", f"{video_duration:.3f}"])
+        cmd.append(str(temporary_path))
+        return subprocess.run(cmd, capture_output=True, text=True, check=False)
+
+    _atomic_write(destination, destination.suffix or ".mp4", build)
+
+
 def merge_clips(sources: list[Path], destination: Path, ffmpeg_directory: Path | None = None) -> None:
     """Join several clips, in the given order, into one file at ``destination``.
 
