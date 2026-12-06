@@ -1816,3 +1816,112 @@ class SmartVlcAudioTrackTest(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class VideoPreviewFallbackDoesNotFreezeTest(unittest.TestCase):
+    """When VLC cannot play a file, the ffmpeg thumbnail fallback must not block the UI thread."""
+
+    def setUp(self):
+        from concurrent.futures import ThreadPoolExecutor
+        self.mixin = MediaMixin()
+        self.mixin.root = _FakeRoot()
+        self.mixin.executor = ThreadPoolExecutor(max_workers=2)
+        self.addCleanup(self.mixin.executor.shutdown, wait=False)
+        self.mixin._t = lambda text: text
+        self.mixin._prepare_bundled_vlc_runtime = MagicMock()
+        self.mixin._preview_vlc_player = None
+        self.mixin._preview_media_path = Path("preview.mp4")
+        self.mixin.preview_video_surface = MagicMock()
+        self.mixin.preview_video_surface.winfo_id.return_value = 42
+        self.mixin.preview_video_placeholder = MagicMock()
+        self.mixin.preview_image_label = MagicMock()
+        self.mixin.preview_image_label.winfo_exists.return_value = True
+        self.mixin._stop_video_preview = MagicMock()
+
+    def test_the_method_returns_before_the_slow_thumbnail_extraction_finishes(self):
+        import threading
+        import time
+        from types import SimpleNamespace
+
+        release = threading.Event()
+        calls = []
+
+        def slow_extract(path):
+            calls.append(path)
+            release.wait(timeout=5)
+            return None
+
+        vlc_module = SimpleNamespace(Instance=MagicMock(return_value=None))     # forces "VLC could not initialize."
+        with patch.dict("sys.modules", {"vlc": vlc_module}), \
+                patch("app_media.extract_video_thumbnail", side_effect=slow_extract):
+            started = time.monotonic()
+            MediaMixin._toggle_video_preview(self.mixin)
+            elapsed = time.monotonic() - started
+
+        # The call itself must not have waited for the (5 s-capable) extraction to finish.
+        self.assertLess(elapsed, 1.0)
+        self.assertEqual(calls, [Path("preview.mp4")])
+        # A background poll was scheduled rather than the result being handled inline.
+        self.assertEqual(len(self.mixin.root.timers), 1)
+        loading_call = self.mixin.preview_image_label.configure.call_args_list[-1]
+        self.assertIn("Loading preview", loading_call.kwargs.get("text", ""))
+
+        release.set()
+        deadline = time.monotonic() + 5
+        while time.monotonic() < deadline and self.mixin.root.timers:
+            for timer_id in list(self.mixin.root.timers):
+                callback = self.mixin.root.timers.pop(timer_id)
+                callback()
+            time.sleep(0.02)
+
+        final_call = self.mixin.preview_image_label.configure.call_args_list[-1]
+        self.assertIn("Preview unavailable", final_call.kwargs.get("text", ""))
+
+
+class Mp3ConversionProbeDoesNotFreezeTest(unittest.TestCase):
+    """Checking a file's audio tracks (ffprobe) before converting it must not block the UI thread."""
+
+    def setUp(self):
+        from concurrent.futures import ThreadPoolExecutor
+        self.mixin = MediaMixin()
+        self.mixin.root = _FakeRoot()
+        self.mixin.executor = ThreadPoolExecutor(max_workers=2)
+        self.addCleanup(self.mixin.executor.shutdown, wait=False)
+        self.mixin._t = lambda text: text
+        self.mixin.progress_summary = _FakeTkVar("")
+
+    def _pump(self, timeout=5):
+        import time
+        deadline = time.monotonic() + timeout
+        while time.monotonic() < deadline and self.mixin.root.timers:
+            for timer_id in list(self.mixin.root.timers):
+                self.mixin.root.timers.pop(timer_id)()
+            time.sleep(0.02)
+
+    def test_the_method_returns_before_the_slow_probe_finishes(self):
+        import threading
+        import time
+        from pathlib import Path as RealPath
+
+        release = threading.Event()
+
+        def slow_probe(source, ffmpeg_directory):
+            release.wait(timeout=5)
+            return []
+
+        with patch("app_media.filedialog.askopenfilename", return_value="video.mkv"), \
+                patch("app_media._ffmpeg_directory", return_value=RealPath("/usr/bin")), \
+                patch("app_media.probe_audio_streams", side_effect=slow_probe), \
+                patch.object(self.mixin, "_convert_local_file_to_mp3_after_probe") as after_probe:
+            started = time.monotonic()
+            self.mixin.convert_local_file_to_mp3()
+            elapsed = time.monotonic() - started
+
+            self.assertLess(elapsed, 1.0)
+            after_probe.assert_not_called()
+            self.assertEqual(len(self.mixin.root.timers), 1)
+
+            release.set()
+            self._pump()
+            after_probe.assert_called_once()
+            self.assertEqual(after_probe.call_args.args[2], [])

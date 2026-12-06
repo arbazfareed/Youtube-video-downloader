@@ -196,7 +196,25 @@ class MediaMixin:
             )
             return
         source = Path(source_name)
-        streams = probe_audio_streams(source, ffmpeg_directory)
+        self.progress_summary.set(f"Checking audio tracks: {source.name}")
+        probe_future = self.executor.submit(probe_audio_streams, source, ffmpeg_directory)
+
+        def after_probe() -> None:
+            if not probe_future.done():
+                self.root.after(100, after_probe)
+                return
+            try:
+                streams = probe_future.result()
+            except Exception as error:
+                self.progress_summary.set("")
+                messagebox.showerror("Could not read this file", str(error), parent=self.root)
+                return
+            self.progress_summary.set("")
+            self._convert_local_file_to_mp3_after_probe(source, ffmpeg_directory, streams)
+
+        self.root.after(100, after_probe)
+
+    def _convert_local_file_to_mp3_after_probe(self, source: Path, ffmpeg_directory, streams: list) -> None:
         chosen_stream_index: int | None = None
         chosen_suffix = ""
         if len(streams) > 1:
@@ -1068,25 +1086,44 @@ class MediaMixin:
             self._schedule_video_preview_poll()
         except (AttributeError, ImportError, OSError, RuntimeError) as error:
             self._stop_video_preview()
-            thumb = extract_video_thumbnail(path)
-            if thumb and thumb.is_file():
-                try:
-                    from PIL import Image, ImageTk
-
-                    with Image.open(thumb) as im:
-                        im.thumbnail((260, 180), Image.Resampling.LANCZOS)
-                        photo = ImageTk.PhotoImage(im, master=self.root)
-                    self.current_thumbnail = photo
-                    self.preview_image_label.configure(image=photo, text="")
-                    self.preview_image_label.grid()
-                    return
-                except Exception:
-                    pass
+            failure_text = str(error)
+            # extract_video_thumbnail runs ffmpeg (can take a few seconds): never on the UI thread.
             self.preview_image_label.configure(
-                image="",
-                text=f"{path.name}\n{self._t('Preview unavailable')}:\n{error}",
+                image="", text=f"{path.name}\n{self._t('Loading preview')}…",
             )
             self.preview_image_label.grid()
+            thumbnail_future = self.executor.submit(extract_video_thumbnail, path)
+
+            def show_thumbnail_when_ready() -> None:
+                if not self.preview_image_label.winfo_exists():
+                    return
+                if not thumbnail_future.done():
+                    self.root.after(150, show_thumbnail_when_ready)
+                    return
+                try:
+                    thumb = thumbnail_future.result()
+                except Exception:
+                    thumb = None
+                if thumb and thumb.is_file():
+                    try:
+                        from PIL import Image, ImageTk
+
+                        with Image.open(thumb) as im:
+                            im.thumbnail((260, 180), Image.Resampling.LANCZOS)
+                            photo = ImageTk.PhotoImage(im, master=self.root)
+                        self.current_thumbnail = photo
+                        self.preview_image_label.configure(image=photo, text="")
+                        self.preview_image_label.grid()
+                        return
+                    except Exception:
+                        pass
+                self.preview_image_label.configure(
+                    image="",
+                    text=f"{path.name}\n{self._t('Preview unavailable')}:\n{failure_text}",
+                )
+                self.preview_image_label.grid()
+
+            self.root.after(150, show_thumbnail_when_ready)
 
     # ---- watch while downloading -------------------------------------------
     def _growing_file_for_job(self, job_id: str) -> Path | None:
