@@ -84,6 +84,23 @@ series of copies may be missed.
 
 Under **Tools & utilities**, **Saved Wi-Fi passwords (this computer)...** lists the Wi-Fi networks this computer has already connected to and remembered, and lets you reveal one saved password at a time by selecting the network and pressing **Show**. This only reads what Windows itself has stored; it cannot find the password for a network nobody on this computer has joined, and nothing is sent anywhere. It only works on Windows, because it uses a Windows network tool (`netsh`); on other systems the app tells you this plainly.
 
+## Edit video
+
+Under **Tools & utilities**, **Edit video...** opens a plain editing window of its own (not a copy
+of any other video editor's look) with a list of clips you add to it:
+
+- **Trim / cut a clip** — enter a start time and, optionally, an end time (seconds, or `mm:ss` /
+  `hh:mm:ss`) and save the piece in between to a new file.
+- **Choose the thumbnail frame** — enter a timestamp and save that exact frame as an image, for
+  picking your own thumbnail instead of whatever a site or player would show by default.
+- **Remove the audio track** — save a silent copy of the clip.
+- **Merge / join multiple clips** — add several clips to the list, put them in the order you want
+  with **Move up** / **Move down**, and merge them into one file.
+
+Every edit runs in the background, so the window (and the rest of the app) stays responsive while
+ffmpeg works, even on a long clip or a big merge. Nothing here is uploaded anywhere; every file it
+reads and writes stays on this computer.
+
 ## Where to get help
 
 For installation and troubleshooting, follow [SETUP.md](./SETUP.md). For
