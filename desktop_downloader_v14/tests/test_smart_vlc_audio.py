@@ -1925,3 +1925,69 @@ class Mp3ConversionProbeDoesNotFreezeTest(unittest.TestCase):
             self._pump()
             after_probe.assert_called_once()
             self.assertEqual(after_probe.call_args.args[2], [])
+
+
+class PreviewPlaybackGetsKeyboardFocusTest(unittest.TestCase):
+    """B (audio track) and V (subtitles) only act on a widget inside the preview pane: playback
+    must give that pane focus itself, instead of requiring the person to click the video first."""
+
+    def setUp(self):
+        self.mixin = MediaMixin()
+        self.mixin.root = _FakeRoot()
+        self.mixin._t = lambda text: text
+        self.mixin._prepare_bundled_vlc_runtime = MagicMock()
+        self.mixin._preview_media_path = Path("preview.mp4")
+        self.mixin.preview_video_surface = MagicMock()
+        self.mixin.preview_video_surface.winfo_id.return_value = 42
+        self.mixin.preview_video_placeholder = MagicMock()
+        self.mixin.preview_player_play_button = MagicMock()
+        self.mixin.preview_player_volume = MagicMock(get=MagicMock(return_value=80))
+        self.mixin._preview_playback_rate = _FakeTkVar("1.0x")
+        self.mixin._schedule_video_preview_poll = MagicMock()
+        self.mixin._preview_vlc_player = None
+
+    def test_starting_playback_for_the_first_time_focuses_the_preview_so_b_and_v_work_right_away(self):
+        from types import SimpleNamespace
+        vlc_instance = MagicMock()
+        vlc_player = vlc_instance.media_player_new.return_value
+        vlc_player.play.return_value = 0
+        vlc_module = SimpleNamespace(Instance=MagicMock(return_value=vlc_instance))
+
+        with patch("app_media.sys.platform", "win32"), patch.dict("sys.modules", {"vlc": vlc_module}):
+            MediaMixin._toggle_video_preview(self.mixin)
+
+        self.mixin.preview_video_surface.focus_set.assert_called_once()
+
+    def test_resuming_from_pause_also_refocuses_the_preview(self):
+        player = _FakePlayer(active_track=1)
+        player.is_playing = MagicMock(return_value=False)
+        player.play = MagicMock(return_value=0)
+        self.mixin._preview_vlc_player = player
+        self.mixin.preview_video_status = _FakeTkVar("")
+        self.mixin._preview_audio_switch = None
+
+        MediaMixin._toggle_video_preview(self.mixin)
+
+        self.mixin.preview_video_surface.focus_set.assert_called_once()
+
+    def test_a_key_press_elsewhere_in_the_window_is_ignored_until_the_preview_has_focus(self):
+        """Proves the mechanism this bug exploited: _handle_playback_arrow_key only reacts to a
+        key event whose focused widget sits inside preview_container."""
+        self.mixin.preview_container = MagicMock()
+        self.mixin._preview_vlc_player = _FakePlayer(active_track=1)
+        self.mixin._cycle_video_preview_audio_track = MagicMock()
+        event = MagicMock()
+        event.keysym = "b"
+        event.widget.winfo_toplevel.return_value = self.mixin.root
+        self.mixin.root_is_toplevel_sentinel = object()
+        self.mixin.root = self.mixin.root            # unchanged; event.widget is NOT inside preview_container
+
+        with patch.object(MediaMixin, "_widget_is_within", return_value=False):
+            result = self.mixin._handle_playback_arrow_key(event)
+        self.assertIsNone(result)
+        self.mixin._cycle_video_preview_audio_track.assert_not_called()
+
+        with patch.object(MediaMixin, "_widget_is_within", return_value=True):
+            result = self.mixin._handle_playback_arrow_key(event)
+        self.assertEqual(result, "break")
+        self.mixin._cycle_video_preview_audio_track.assert_called_once()

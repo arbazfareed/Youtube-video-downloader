@@ -992,6 +992,16 @@ class MediaMixin:
             preview.configure(text=self._t("Select a video to preview"))
             preview.grid()
 
+    def _focus_video_preview_surface(self) -> None:
+        """So the B/V/arrow-key shortcuts work as soon as playback starts, not only after a click."""
+        surface = getattr(self, "preview_video_surface", None)
+        if surface is None:
+            return
+        try:
+            surface.focus_set()
+        except tk.TclError:
+            pass
+
     def _toggle_video_preview(self) -> None:
         player = getattr(self, "_preview_vlc_player", None)
         if player is not None:
@@ -1012,6 +1022,9 @@ class MediaMixin:
                     switch = getattr(self, "_preview_audio_switch", None)
                     if isinstance(switch, dict) and switch.get("target") is not None:
                         self._choose_video_preview_audio_track(switch["target"])
+                    # Playback keys (B, V, arrows) only act while a widget inside the preview
+                    # has keyboard focus; without this the person has to click the video first.
+                    self._focus_video_preview_surface()
                 if status is not None:
                     status.set("")
             except Exception:
@@ -1084,6 +1097,8 @@ class MediaMixin:
             self._preview_seeking = False
             self._preview_audio_switch = None
             self._schedule_video_preview_poll()
+            # Same reason as above: give the preview keyboard focus as soon as it starts playing.
+            self._focus_video_preview_surface()
         except (AttributeError, ImportError, OSError, RuntimeError) as error:
             self._stop_video_preview()
             failure_text = str(error)
