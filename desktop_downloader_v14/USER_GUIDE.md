@@ -94,6 +94,9 @@ of any other video editor's look) with a list of clips you add to it:
 - **Choose the thumbnail frame** — enter a timestamp and save that exact frame as an image, for
   picking your own thumbnail instead of whatever a site or player would show by default.
 - **Remove the audio track** — save a silent copy of the clip.
+- **Replace the audio track** — swap in audio from a different file; the result is always exactly
+  as long as the clip (silence after the new audio ends if it's shorter, cut off at the clip's end
+  if it's longer).
 - **Merge / join multiple clips** — add several clips to the list, put them in the order you want
   with **Move up** / **Move down**, and merge them into one file.
 

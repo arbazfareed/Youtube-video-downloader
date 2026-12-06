@@ -130,6 +130,37 @@ class VideoEditWindowTests(unittest.TestCase):
         self.assertEqual(self.popups[0][0], "showerror")
         self.assertIn("ffmpeg blew up", self.popups[0][1][1])
 
+    def test_replace_audio_runs_in_background_and_does_not_freeze_the_window(self):
+        released = threading.Event()
+
+        def slow_replace(source, audio_source, destination):
+            released.wait(timeout=5)
+            Path(destination).write_bytes(b"swapped")
+
+        with TemporaryDirectory() as temp_dir:
+            clip = Path(temp_dir) / "clip.mp4"
+            new_audio = Path(temp_dir) / "new.mp3"
+            clip.write_bytes(b"data")
+            new_audio.write_bytes(b"audio")
+            destination = Path(temp_dir) / "out.mp4"
+            with mock.patch.object(video_editor, "replace_audio", side_effect=slow_replace), \
+                    mock.patch("tkinter.filedialog.askopenfilename", return_value=str(new_audio)), \
+                    mock.patch("tkinter.filedialog.asksaveasfilename", return_value=str(destination)):
+                self.app.open_video_editor(initial_path=clip)
+                dialog = self._dialog()
+                listbox = [w for w in self._walk(dialog) if w.winfo_class() == "Listbox"][0]
+                listbox.selection_set(0)
+                self._button(dialog, "Replace audio track…").invoke()
+
+                responded = []
+                dialog.after(10, lambda: responded.append(True))
+                self._pump_until(lambda: responded, timeout=3,
+                                  message="the window stopped responding while ffmpeg ran")
+                self.assertFalse(destination.exists())
+                released.set()
+                self._pump_until(lambda: destination.exists())
+                self.assertEqual(destination.read_bytes(), b"swapped")
+
     def test_merge_runs_in_background_and_uses_the_listed_order(self):
         with TemporaryDirectory() as temp_dir:
             clip_a = Path(temp_dir) / "a.mp4"
