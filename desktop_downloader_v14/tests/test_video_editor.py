@@ -184,8 +184,9 @@ class MergeClipsTests(unittest.TestCase):
             clip_a = Path(temp_dir) / "a.mp4"
             clip_a.write_bytes(b"a")
             missing = Path(temp_dir) / "missing.mp4"
-            with self.assertRaises(video_editor.VideoEditError) as ctx:
-                video_editor.merge_clips([clip_a, missing], Path(temp_dir) / "out.mp4", Path("/usr/bin"))
+            with patch("shutil.which", return_value="/usr/bin/ffmpeg"):
+                with self.assertRaises(video_editor.VideoEditError) as ctx:
+                    video_editor.merge_clips([clip_a, missing], Path(temp_dir) / "out.mp4", Path("/usr/bin"))
             self.assertIn("missing.mp4", str(ctx.exception))
 
 
