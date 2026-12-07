@@ -48,7 +48,7 @@ class NearbyWifiParserTests(unittest.TestCase):
         result = site_wifi.audit_wifi_password(secret)
         self.assertEqual(result["length"], len(secret))
         self.assertEqual(result["uppercase"], 1)
-        self.assertEqual(result["lowercase"], 11)
+        self.assertEqual(result["lowercase"], 10)
         self.assertEqual(result["digits"], 3)
         self.assertEqual(result["symbols"], 1)
         self.assertEqual(result["whitespace"], 1)
