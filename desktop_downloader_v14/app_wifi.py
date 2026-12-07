@@ -1366,7 +1366,7 @@ class WifiMixin:
                     overview = future.result()
                     findings = wifi_security_audit.audit_overview(overview)
                     lines = wifi_security_audit.build_report(findings)
-                    show("\\n\\n".join(self._t(line) for line in lines))
+                    show("\n\n".join(self._t(line) for line in lines))
                     status.set(self._t("Audit complete. No password material was accessed."))
                 except Exception as error:
                     show(self._t("Could not complete Wi-Fi security audit: {reason}").format(reason=error))
