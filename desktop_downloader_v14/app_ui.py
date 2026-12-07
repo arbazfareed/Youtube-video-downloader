@@ -1045,7 +1045,11 @@ class UiMixin:
         self._preview_status_pill.bind("<Configure>", lambda _e: self._fit_preview_title(), add="+")
 
         # Stage: the picture / empty-state (preview_image_label) or the live VLC surface.
-        stage_holder = tk.Frame(body, background=fill)
+        # Keep the preview stage request bounded on compact Windows inspector panes.
+        # The stage still expands to fill available space, but cannot force the player
+        # controls below the card when the inspector has limited vertical room.
+        stage_holder = tk.Frame(body, background=fill, height=art.px(140))
+        stage_holder.grid_propagate(False)
         stage_holder.grid(row=1, column=0, sticky="nsew", padx=10, pady=(8, 6))
         stage_holder.columnconfigure(0, weight=1)
         stage_holder.rowconfigure(0, weight=1)

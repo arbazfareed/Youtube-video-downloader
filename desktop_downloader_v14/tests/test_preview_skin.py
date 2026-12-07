@@ -218,6 +218,11 @@ class WholeAppTests(unittest.TestCase):
             window.large_text.set(large)
             window._apply_theme()
             root.update()
+        # The preview stage must not impose an unbounded natural height on the card.
+        self.assertLessEqual(
+            window._preview_stage_holder.winfo_reqheight(), window._preview_art.px(140),
+            "preview stage request must remain bounded so player controls can fit",
+        )
         # controls stay inside the card at a small laptop window size
         root.geometry("1326x688")
         root.update()
