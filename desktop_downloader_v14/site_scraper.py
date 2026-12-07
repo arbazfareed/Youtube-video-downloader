@@ -752,6 +752,27 @@ def _numbered_pagination_next_url(soup: BeautifulSoup, base: str) -> str:
     return _absolute(base, best[1]) if best else ""
 
 
+_LOAD_MORE_URL_ATTRIBUTES = (
+    "data-url", "data-next", "data-next-url", "data-href", "data-load-more-url",
+    "data-loadmore-url", "data-page-url", "data-ajax-url", "data-endpoint", "data-target-url",
+)
+
+
+def _load_more_data_url(soup: BeautifulSoup, base: str) -> str:
+    """A "Load more" control is usually a <button>, not a link - clicking it runs JavaScript that
+    fetches the next batch from an address stashed in one of its own data-* attributes. This reads
+    that address directly, so the next batch can be followed without running the page's script."""
+    for element in soup.find_all(["button", "a"]):
+        label = _clean(element.get_text(" ", strip=True)).casefold() or _clean(element.get("aria-label") or "").casefold()
+        if label not in _NEXT_WORDS:
+            continue
+        for attribute in _LOAD_MORE_URL_ATTRIBUTES:
+            value = element.get(attribute)
+            if value and value.strip() not in {"", "#"}:
+                return _absolute(base, value.strip())
+    return ""
+
+
 def find_next_url(soup: BeautifulSoup, base: str) -> str:
     for tag in soup.find_all(["link", "a"], rel=True):
         rel = tag.get("rel")
@@ -762,6 +783,9 @@ def find_next_url(soup: BeautifulSoup, base: str) -> str:
         label = _clean(anchor.get_text(" ", strip=True)).casefold() or _clean(anchor.get("aria-label") or "").casefold()
         if label in _NEXT_WORDS and anchor["href"].strip() not in {"#", ""}:
             return _absolute(base, anchor["href"])
+    found = _load_more_data_url(soup, base)
+    if found:
+        return found
     return _numbered_pagination_next_url(soup, base)
 
 

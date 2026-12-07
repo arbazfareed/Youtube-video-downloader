@@ -127,9 +127,11 @@ Limits, honestly:
 - It always follows the site's `robots.txt`; there is no setting to turn this off. If a page is disallowed, the app tells you and leaves it alone.
 - Between pages it waits a moment so it does not hammer the site (up to 10,000 pages).
 - Only collect data you are allowed to use; check the site's terms.
-- Choosing to follow "Next" pages works on a `rel="next"` link, a "Next"/"›"/"Load more" link, or - for
-  sites that only show page numbers (1 2 3 ...) with no such link - the page number right after the
-  one you're on in a pagination widget.
+- Choosing to follow "Next" pages works on a `rel="next"` link, a "Next"/"›"/"Load more" link, a
+  "Load more" **button** whose own JavaScript fetches the next batch from an address written into
+  one of its attributes (followed directly, without running any script), or - for sites that only
+  show page numbers (1 2 3 ...) with no such link - the page number right after the one you're on
+  in a pagination widget.
 
 If the first page turns out to be an empty shell that only fills in after JavaScript runs, and Edge or Chrome is installed, the app switches to reading through the browser by itself and says so in the notes. You can also tick **Page needs JavaScript** in the Website data window yourself, for pages that only show their content after JavaScript runs (many shops and dashboards). The page is then opened invisibly in the Microsoft Edge or Google Chrome already installed on your computer, and the finished page is read. Nothing extra is installed and the app does not grow; it is slower (several seconds per page). Each page is first requested normally, so the site sees two visits per page; this lets the app report a missing, blocked or redirected page correctly instead of treating it as a good page. It still does not sign in or pass bot checks. For safety, everything the invisible browser loads goes through a checker built into the app: requests to private, local or reserved addresses (your own computer, your router, other devices on your network) are refused, even if the page tries to make them. If that happens the saved notes say how many requests were refused. The site's robots.txt is still respected, and the page keeps the same pauses between pages.
 
