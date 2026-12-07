@@ -107,8 +107,7 @@ class WifiParsingTests(unittest.TestCase):
         profiles = "    All User Profile     : Home Network\n    All User Profile     : Office Guest\n"
         home = "    Authentication       : WPA2-Personal\n    Cipher                : CCMP\n"
         guest = "    Authentication       : WPA2-Enterprise\n    Cipher                : GCMP\n"
-        with mock.patch.object(site_wifi, "is_supported", return_value=True), \\
-                mock.patch.object(site_wifi, "_run", side_effect=[interface, profiles, home, guest]) as run:
+        with mock.patch.object(site_wifi, "is_supported", return_value=True) as supported, mock.patch.object(site_wifi, "_run", side_effect=[interface, profiles, home, guest]) as run:
             overview = site_wifi.get_network_overview()
         self.assertEqual(overview.connected_ssid, "Home Network")
         self.assertEqual(overview.signal, "92%")
