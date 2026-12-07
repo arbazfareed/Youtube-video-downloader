@@ -7,7 +7,7 @@ import re
 
 
 def _signal_percent(value: str) -> int | None:
-    match = re.search(r"(\\d{1,3})\\s*%", str(value or ""))
+    match = re.search(r"(\d{1,3})\s*%", str(value or ""))
     if not match:
         return None
     return min(100, int(match.group(1)))
@@ -88,5 +88,6 @@ class WifiStabilityMonitor:
             "Recent events:",
         ]
         lines.extend(self.events[-10:] or ["No connection or major signal changes observed."])
+        lines.append("History is held in memory only and is cleared when this window closes.")
         lines.append("This monitor reads this PC's Wi-Fi link only. It does not test internet speed or inspect network traffic.")
         return lines
