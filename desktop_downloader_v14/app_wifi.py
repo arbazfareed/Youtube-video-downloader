@@ -1087,3 +1087,93 @@ class WifiMixin:
         window.bind("<Escape>", lambda _event: window.destroy())
         window.grab_set()
         run_check()
+
+    
+    def open_wifi_speed_latency_monitor(self) -> None:
+        """Run a user-approved, bounded internet speed and latency test."""
+        import wifi_speed_monitor
+
+        if not site_wifi.is_supported():
+            messagebox.showinfo(
+                self._t("Not available here"),
+                self._t("Wi-Fi Speed & Latency Monitor is currently available on Windows only."),
+                parent=self.root,
+            )
+            return
+
+        approved = messagebox.askyesno(
+            self._t("Internet speed test"),
+            self._t(
+                "This test sends about 4.5 MiB to and from Cloudflare's public speed-test service "
+                "(up to 4 MiB download and 0.5 MiB upload), and sends five ping requests. "
+                "Continue?"
+            ),
+            parent=self.root,
+        )
+        if not approved:
+            return
+
+        window = tk.Toplevel(self.root)
+        window.title(self._t("Wi-Fi Speed & Latency Monitor"))
+        window.transient(self.root)
+        window.geometry("720x540")
+        window.minsize(560, 420)
+        window.columnconfigure(0, weight=1)
+        window.rowconfigure(1, weight=1)
+
+        ttk.Label(
+            window, text=self._t("Internet speed, ping, jitter and packet loss"),
+            font=("Segoe UI", 13, "bold"),
+        ).grid(row=0, column=0, sticky="w", padx=14, pady=(12, 6))
+        report = tk.Text(window, wrap="word", padx=12, pady=10, height=20)
+        report.grid(row=1, column=0, sticky="nsew", padx=14, pady=6)
+        report.configure(state="disabled")
+        status = tk.StringVar(value=self._t("Preparing a capped speed test…"))
+        ttk.Label(window, textvariable=status, style="Hint.TLabel").grid(
+            row=2, column=0, sticky="ew", padx=14, pady=4
+        )
+        buttons = ttk.Frame(window)
+        buttons.grid(row=3, column=0, sticky="e", padx=14, pady=12)
+        run_button = ttk.Button(buttons, text=self._t("Run again"))
+        run_button.pack(side="left", padx=(0, 8))
+        ttk.Button(buttons, text=self._t("Close"), command=window.destroy).pack(side="left")
+
+        def show_report(value: str) -> None:
+            report.configure(state="normal")
+            report.delete("1.0", "end")
+            report.insert("1.0", value)
+            report.configure(state="disabled")
+
+        def run_test() -> None:
+            run_button.configure(state="disabled")
+            status.set(self._t("Measuring ping, download and upload speed…"))
+
+            def collect():
+                overview = site_wifi.get_network_overview()
+                connected = str(overview.state).casefold() == "connected"
+                return wifi_speed_monitor.run_speed_test(connected=connected)
+
+            future = self.executor.submit(collect)
+
+            def poll() -> None:
+                if not window.winfo_exists():
+                    return
+                if not future.done():
+                    self.root.after(150, poll)
+                    return
+                run_button.configure(state="normal")
+                try:
+                    result = future.result()
+                    lines = wifi_speed_monitor.build_report(result)
+                    show_report("\n\n".join(self._t(line) for line in lines))
+                    status.set(self._t("Measurement complete. Results are a one-time snapshot."))
+                except Exception as error:
+                    status.set(self._t("Speed test could not complete."))
+                    show_report(self._t("Could not measure this connection: {reason}").format(reason=error))
+
+            self.root.after(150, poll)
+
+        run_button.configure(command=run_test)
+        window.bind("<Escape>", lambda _event: window.destroy())
+        window.grab_set()
+        run_test()
