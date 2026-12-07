@@ -126,6 +126,7 @@ class WifiNearbyNetwork:
     channel: str = ""
     bssids: tuple[str, ...] = ()
     saved_on_this_pc: bool = False
+    saved_password_available: bool | None = None
     hidden: bool = False
 
 
@@ -169,13 +170,40 @@ def parse_nearby_networks(
     return networks
 
 
+def has_saved_password(name: str) -> bool:
+    """Check only whether this PC has a stored key for a named saved profile.
+
+    netsh briefly returns the local key in its process output; this function
+    reduces that output to a boolean and never returns, logs, or persists it.
+    It is only called for SSIDs matching profiles already saved on this PC.
+    """
+    if not is_supported():
+        raise WifiUnavailable("Saved Wi-Fi credentials can only be checked on Windows.")
+    output = _run(["wlan", "show", "profile", f"name={name}", "key=clear"])
+    return _KEY_LINE.search(output) is not None
+
+
 def scan_nearby_networks() -> list[WifiNearbyNetwork]:
-    """List nearby broadcast SSIDs and security metadata; never probes or joins them."""
+    """List nearby broadcast metadata and check matching local profiles only.
+
+    No nearby network is connected to, probed, guessed, or attacked. A password
+    availability result refers exclusively to a credential already stored on
+    this computer; it says nothing about an unknown neighbour's password.
+    """
     if not is_supported():
         raise WifiUnavailable("Nearby Wi-Fi scanning is currently available on Windows only.")
     saved_names = list_profile_names()
     output = _run(["wlan", "show", "networks", "mode=bssid"])
-    return parse_nearby_networks(output, saved_names)
+    networks = parse_nearby_networks(output, saved_names)
+    for network in networks:
+        if network.saved_on_this_pc:
+            try:
+                network.saved_password_available = has_saved_password(network.name)
+            except WifiUnavailable:
+                network.saved_password_available = None
+        else:
+            network.saved_password_available = False
+    return networks
 
 
 
@@ -209,7 +237,7 @@ def audit_wifi_password(password: str) -> dict[str, object]:
         warnings.append("Avoid common words and predictable sequences.")
     if length >= 4 and len(set(password)) == 1:
         warnings.append("Avoid repeating the same character.")
-    if any(password[i:i + 3].isdigit() and
+    if any(all(ch in "0123456789" for ch in password[i:i + 3]) and
            int(password[i + 1:i + 3]) == int(password[i:i + 2]) + 1 and
            int(password[i + 2]) == (int(password[i + 1]) + 1) % 10
            for i in range(max(0, length - 2))):
