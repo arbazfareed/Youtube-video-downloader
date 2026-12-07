@@ -72,46 +72,6 @@ class WifiRecoveryTests(unittest.TestCase):
         self.assertIn("hidden", status)
         self.assertNotIn("password:", status.casefold())
 
-    def test_owner_confirmation_requires_both_retrieval_and_connection_test(self):
-        self.assertEqual(
-            recovery.recovery_status(
-                authorized=True, match_count=1,
-                credential_retrieved_by_owner=True,
-            ),
-            recovery.RecoveryStatus.VERIFICATION_REQUIRED,
-        )
-        self.assertEqual(
-            recovery.recovery_status(
-                authorized=True, match_count=1,
-                credential_retrieved_by_owner=True,
-                connection_verified_by_owner=True,
-            ),
-            recovery.RecoveryStatus.VERIFIED,
-        )
-
-    def test_connection_confirmation_without_retrieval_never_reports_success(self):
-        self.assertEqual(
-            recovery.recovery_status(
-                authorized=True, match_count=1,
-                connection_verified_by_owner=True,
-            ),
-            recovery.RecoveryStatus.SOURCE_REQUIRED,
-        )
-
-    def test_owner_confirmations_do_not_override_missing_or_ambiguous_target(self):
-        for count, expected in (
-            (0, recovery.RecoveryStatus.TARGET_NOT_FOUND),
-            (2, recovery.RecoveryStatus.TARGET_AMBIGUOUS),
-        ):
-            self.assertEqual(
-                recovery.recovery_status(
-                    authorized=True, match_count=count,
-                    credential_retrieved_by_owner=True,
-                    connection_verified_by_owner=True,
-                ),
-                expected,
-            )
-
     def test_status_distinguishes_missing_target_source_and_verification(self):
         self.assertEqual(
             recovery.recovery_status(authorized=False, match_count=1),

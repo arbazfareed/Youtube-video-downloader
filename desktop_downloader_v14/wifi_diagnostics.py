@@ -18,7 +18,7 @@ def signal_assessment(signal: str) -> tuple[str, str]:
     return "Very weak", "Move closer to the router; check obstacles and consider a mesh node or access point."
 
 
-def channel_observations(current_channel: str, nearby_networks) -> dict[str, object]:
+def channel_observations(current_channel: str, nearby_networks, current_ssid: str = "") -> dict[str, object]:
     """Count visible APs on same/nearby channels; do not infer actual interference."""
     try:
         channel = int(str(current_channel).strip())
@@ -26,7 +26,10 @@ def channel_observations(current_channel: str, nearby_networks) -> dict[str, obj
         return {"band": "Unknown", "same_channel": None, "nearby_channels": None,
                 "note": "Channel information is unavailable."}
     observed = []
+    own_name = str(current_ssid or "").strip().casefold()
     for network in nearby_networks or ():
+        if own_name and str(getattr(network, "name", "")).strip().casefold() == own_name:
+            continue
         try:
             observed.append(int(str(getattr(network, "channel", "")).strip()))
         except (TypeError, ValueError):
@@ -61,14 +64,18 @@ def build_diagnostics(overview, nearby_networks) -> list[str]:
     strength, advice = signal_assessment(getattr(overview, "signal", ""))
     lines.append(f"Signal: {getattr(overview, 'signal', '') or 'Unknown'} ({strength}). {advice}")
     channel = getattr(overview, "channel", "")
-    observation = channel_observations(channel, nearby_networks)
+    observation = channel_observations(channel, nearby_networks, ssid)
     lines.append(f"Radio: {getattr(overview, 'radio_type', '') or 'Unknown'}; channel: {channel or 'Unknown'} ({observation['band']}).")
     if observation["same_channel"] is None:
         lines.append(str(observation["note"]))
     else:
+        nearby_label = (
+            "nearby 2.4 GHz channels" if observation["band"] == "2.4 GHz"
+            else "additional nearby channels (not assessed)"
+        )
         lines.append(
             f"Nearby scan: {observation['same_channel']} other visible network(s) on the same channel; "
-            f"{observation['nearby_channels']} on nearby 2.4 GHz channels."
+            f"{observation['nearby_channels']} on {nearby_label}."
         )
         lines.append(str(observation["note"]))
     lines.append(

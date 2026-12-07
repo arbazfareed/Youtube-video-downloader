@@ -19,12 +19,13 @@ class WifiDiagnosticsTests(unittest.TestCase):
 
     def test_24ghz_channel_counts_are_observations_not_claims(self):
         nearby = [
+            site_wifi.WifiNearbyNetwork(name="Home", channel="6"),
             site_wifi.WifiNearbyNetwork(name="A", channel="6"),
             site_wifi.WifiNearbyNetwork(name="B", channel="5"),
             site_wifi.WifiNearbyNetwork(name="C", channel="11"),
             site_wifi.WifiNearbyNetwork(name="D", channel="36"),
         ]
-        result = diagnostics.channel_observations("6", nearby)
+        result = diagnostics.channel_observations("6", nearby, "Home")
         self.assertEqual(result["band"], "2.4 GHz")
         self.assertEqual(result["same_channel"], 1)
         self.assertEqual(result["nearby_channels"], 1)
