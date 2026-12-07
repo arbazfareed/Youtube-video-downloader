@@ -347,6 +347,9 @@ class UiMixin:
             label="Wi-Fi Adapter & Driver Health…", command=self.open_wifi_adapter_health,
         )
         self.tools_menu.add_command(
+            label="Evil Twin Wi-Fi Detection…", command=self.open_wifi_evil_twin_detection,
+        )
+        self.tools_menu.add_command(
             label="Saved Wi-Fi passwords (this computer)…", command=self.open_wifi_passwords,
         )
         tools_button.configure(menu=self.tools_menu)

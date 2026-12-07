@@ -1452,3 +1452,130 @@ class WifiMixin:
         window.bind("<Escape>", lambda _event: window.destroy())
         window.grab_set()
         load()
+
+
+
+    def open_wifi_evil_twin_detection(self) -> None:
+        """Passively compare nearby access points with a user-trusted baseline."""
+        import wifi_evil_twin_detection as detector
+
+        if not site_wifi.is_supported():
+            messagebox.showinfo(
+                self._t("Not available here"),
+                self._t("Evil Twin Wi-Fi Detection is currently available on Windows only."),
+                parent=self.root,
+            )
+            return
+
+        window = tk.Toplevel(self.root)
+        window.title(self._t("Evil Twin Wi-Fi Detection"))
+        window.transient(self.root)
+        window.geometry("900x560")
+        window.minsize(680, 440)
+        window.columnconfigure(0, weight=1)
+        window.rowconfigure(2, weight=1)
+
+        ttk.Label(
+            window, text=self._t("Compare nearby access points with networks you trust"),
+            font=("Segoe UI", 13, "bold"),
+        ).grid(row=0, column=0, sticky="w", padx=14, pady=(12, 4))
+        ttk.Label(
+            window,
+            text=self._t("Passive warnings only. An unfamiliar access point may be a legitimate mesh node or extender; it is not proof of an attack."),
+            wraplength=850, style="Hint.TLabel",
+        ).grid(row=1, column=0, sticky="ew", padx=14, pady=(0, 8))
+
+        choices = tk.StringVar()
+        network_picker = ttk.Combobox(window, textvariable=choices, state="readonly", width=55)
+        network_picker.grid(row=2, column=0, sticky="new", padx=14, pady=(0, 6))
+        report = tk.Text(window, wrap="word", padx=12, pady=10)
+        report.grid(row=3, column=0, sticky="nsew", padx=14, pady=6)
+        window.rowconfigure(3, weight=1)
+        report.configure(state="disabled")
+        status = tk.StringVar(value=self._t("Ready to scan nearby Wi-Fi broadcasts."))
+        ttk.Label(window, textvariable=status, style="Hint.TLabel").grid(
+            row=4, column=0, sticky="ew", padx=14, pady=4
+        )
+        controls = ttk.Frame(window)
+        controls.grid(row=5, column=0, sticky="e", padx=14, pady=12)
+        scan_button = ttk.Button(controls, text=self._t("Scan"))
+        scan_button.pack(side="left", padx=(0, 8))
+        trust_button = ttk.Button(controls, text=self._t("Trust selected network"), state="disabled")
+        trust_button.pack(side="left", padx=(0, 8))
+        ttk.Button(controls, text=self._t("Close"), command=window.destroy).pack(side="left")
+        state = {"networks": []}
+
+        def show(value):
+            report.configure(state="normal")
+            report.delete("1.0", "end")
+            report.insert("1.0", value)
+            report.configure(state="disabled")
+
+        def scan():
+            scan_button.configure(state="disabled")
+            trust_button.configure(state="disabled")
+            status.set(self._t("Reading nearby broadcast metadata…"))
+
+            def collect():
+                output = site_wifi._run(["wlan", "show", "networks", "mode=bssid"])
+                networks = site_wifi.parse_nearby_networks(output)
+                trusted = detector.load_trusted_networks()
+                return networks, detector.analyze(networks, trusted)
+
+            future = self.executor.submit(collect)
+
+            def poll():
+                if not window.winfo_exists():
+                    return
+                if not future.done():
+                    self.root.after(150, poll)
+                    return
+                scan_button.configure(state="normal")
+                try:
+                    networks, findings = future.result()
+                    state["networks"] = networks
+                    labels = [f"{item.name} ({', '.join(item.bssids) or 'BSSID unavailable'})" for item in networks]
+                    network_picker.configure(values=labels)
+                    if labels:
+                        network_picker.current(0)
+                    report_lines = detector.build_report(findings)
+                    show("\n\n".join(report_lines))
+                    status.set(self._t("Scan complete. Review warnings; this tool cannot prove a network is malicious."))
+                    trust_button.configure(state="normal" if networks else "disabled")
+                except Exception as error:
+                    status.set(self._t("Wi-Fi scan could not complete."))
+                    show(self._t("Could not inspect nearby Wi-Fi broadcasts: {reason}").format(reason=error))
+
+            self.root.after(150, poll)
+
+        def trust_selected():
+            index = network_picker.current()
+            if index < 0 or index >= len(state["networks"]):
+                return
+            network = state["networks"][index]
+            if network.hidden or not network.bssids:
+                messagebox.showwarning(
+                    self._t("Cannot trust this entry"),
+                    self._t("A visible network name and valid BSSID are required."),
+                    parent=window,
+                )
+                return
+            approved = messagebox.askyesno(
+                self._t("Trust this Wi-Fi network?"),
+                self._t("Save the selected network, '{name}', as trusted? Only continue if you control or independently verified it.").format(name=network.name),
+                parent=window,
+            )
+            if not approved:
+                return
+            try:
+                detector.trust_network(network)
+                status.set(self._t("Trusted baseline saved locally. Scanning again…"))
+                scan()
+            except Exception as error:
+                messagebox.showerror(self._t("Could not save trusted network"), str(error), parent=window)
+
+        scan_button.configure(command=scan)
+        trust_button.configure(command=trust_selected)
+        window.bind("<Escape>", lambda _event: window.destroy())
+        window.grab_set()
+        scan()
