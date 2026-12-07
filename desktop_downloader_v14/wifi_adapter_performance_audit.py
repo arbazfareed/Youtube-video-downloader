@@ -64,11 +64,17 @@ def parse_adapter_settings(output: str) -> list[dict[str, object]]:
 def read_adapter_settings() -> list[dict[str, object]]:
     """Read adapter power and advanced properties; never changes device settings."""
     script = (
-        "$a = @(Get-NetAdapterAdvancedProperty -Name '*' -ErrorAction Stop | "
+        "$w = @(Get-NetAdapter -Physical -ErrorAction Stop | "
+        "Where-Object {$_.NdisPhysicalMedium -eq 9 -or $_.Name -match 'Wi-?Fi|Wireless|WLAN' "
+        "-or $_.InterfaceDescription -match 'Wi-?Fi|Wireless|WLAN'}); "
+        "$n = @($w | ForEach-Object {$_.Name}); "
+        "$a = @(); $p = @(); "
+        "if ($n.Count -gt 0) { "
+        "$a = @(Get-NetAdapterAdvancedProperty -Name $n -ErrorAction Stop | "
         "Select-Object Name,DisplayName,DisplayValue,RegistryKeyword); "
-        "$p = @(Get-NetAdapterPowerManagement -Name '*' -ErrorAction SilentlyContinue | "
-        "Select-Object Name,AllowComputerToTurnOffDevice,SelectiveSuspend,DeviceSleepOnDisconnect); "
-        "@{Advanced=$a;Power=$p} | ConvertTo-Json -Depth 5 -Compress"
+        "$p = @(Get-NetAdapterPowerManagement -Name $n -ErrorAction SilentlyContinue | "
+        "Select-Object Name,AllowComputerToTurnOffDevice,SelectiveSuspend,DeviceSleepOnDisconnect) "
+        "}; @{Advanced=$a;Power=$p} | ConvertTo-Json -Depth 5 -Compress"
     )
     result = subprocess.run(
         ["powershell", "-NoProfile", "-NonInteractive", "-Command", script],
@@ -83,9 +89,9 @@ def read_adapter_settings() -> list[dict[str, object]]:
 def _classify_power(value: str) -> str:
     folded = value.casefold()
     if folded in {"disabled", "false", "no", "0"}:
-        return "Power saving is disabled for this adapter setting."
+        return "Windows is not allowed to power down this adapter through this setting."
     if folded in {"enabled", "true", "yes", "1"}:
-        return "Windows reports adapter power saving as enabled; this may trade responsiveness for battery life."
+        return "Windows may power down this adapter to save energy; this can affect wake-up responsiveness on some systems."
     return "Power-management state was not reported clearly."
 
 
@@ -97,7 +103,7 @@ def build_report(adapters: list[dict[str, object]]) -> list[str]:
         name = str(adapter.get("name") or "Unknown")
         power = str(adapter.get("power_management") or "Not reported")
         lines.append(
-            f"{name}\nAllow computer to turn off adapter: {power}\n{_classify_power(power)}"
+            f"{name}\nAllow Windows to power down adapter: {power}\n{_classify_power(power)}"
         )
         selective = str(adapter.get("selective_suspend") or "Not reported")
         if selective != "Not reported":
