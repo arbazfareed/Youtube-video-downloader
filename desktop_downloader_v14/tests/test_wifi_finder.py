@@ -1,0 +1,101 @@
+"""Safe nearby Wi-Fi discovery parser and command-boundary tests."""
+import sys
+import unittest
+from pathlib import Path
+from unittest import mock
+
+BASE_DIR = Path(__file__).resolve().parent.parent
+if str(BASE_DIR) not in sys.path:
+    sys.path.insert(0, str(BASE_DIR))
+
+import site_wifi
+
+
+NETSH_NEARBY_OUTPUT = """
+SSID 1 : Home Network
+    Network type            : Infrastructure
+    Authentication         : WPA2-Personal
+    Encryption              : CCMP
+    BSSID 1                 : 10:20:30:40:50:60
+         Signal             : 92%
+         Radio type          : 802.11ax
+         Channel             : 36
+    BSSID 2                 : 10:20:30:40:50:61
+         Signal             : 88%
+         Radio type          : 802.11ac
+         Channel             : 149
+SSID 2 : Cafe Guest
+    Network type            : Infrastructure
+    Authentication         : Open
+    Encryption              : None
+    BSSID 1                 : AA:BB:CC:DD:EE:FF
+         Signal             : 54%
+         Radio type          : 802.11n
+         Channel             : 6
+SSID 3 :
+    Network type            : Infrastructure
+    Authentication         : WPA2-Personal
+    Encryption              : CCMP
+    BSSID 1                 : 00:11:22:33:44:55
+         Signal             : 30%
+         Channel             : 11
+"""
+
+
+class NearbyWifiParserTests(unittest.TestCase):
+    def test_parses_nearby_networks_security_signal_channels_and_bssids(self):
+        networks = site_wifi.parse_nearby_networks(
+            NETSH_NEARBY_OUTPUT, ["home network"]
+        )
+        self.assertEqual(len(networks), 3)
+
+        home, cafe, hidden = networks
+        self.assertEqual(home.name, "Home Network")
+        self.assertEqual(home.authentication, "WPA2-Personal")
+        self.assertEqual(home.encryption, "CCMP")
+        self.assertEqual(home.signal, "92%")
+        self.assertEqual(home.radio_type, "802.11ax")
+        self.assertEqual(home.channel, "36")
+        self.assertEqual(
+            home.bssids,
+            ("10:20:30:40:50:60", "10:20:30:40:50:61"),
+        )
+        self.assertTrue(home.saved_on_this_pc)
+        self.assertFalse(cafe.saved_on_this_pc)
+        self.assertEqual(cafe.authentication, "Open")
+        self.assertEqual(cafe.encryption, "None")
+        self.assertEqual(cafe.signal, "54%")
+        self.assertEqual(hidden.name, "<Hidden network>")
+        self.assertTrue(hidden.hidden)
+        self.assertFalse(hidden.saved_on_this_pc)
+
+    def test_saved_profile_matching_is_case_insensitive_and_whitespace_safe(self):
+        networks = site_wifi.parse_nearby_networks(
+            "SSID 1 : My Router\n    Authentication : WPA3-Personal\n",
+            ["  my router  "],
+        )
+        self.assertTrue(networks[0].saved_on_this_pc)
+
+    def test_scanner_reads_profile_names_and_broadcast_metadata_only(self):
+        with mock.patch.object(site_wifi, "is_supported", return_value=True), \
+                mock.patch.object(site_wifi, "list_profile_names", return_value=["Home Network"]), \
+                mock.patch.object(
+                    site_wifi, "_run", return_value=NETSH_NEARBY_OUTPUT
+                ) as run:
+            networks = site_wifi.scan_nearby_networks()
+
+        self.assertEqual(len(networks), 3)
+        run.assert_called_once_with(["wlan", "show", "networks", "mode=bssid"])
+        self.assertNotIn("key=clear", run.call_args.args[0])
+        self.assertFalse(any(hasattr(network, "password") for network in networks))
+
+    def test_scanner_refuses_non_windows_platform(self):
+        with mock.patch.object(site_wifi, "is_supported", return_value=False), \
+                mock.patch.object(site_wifi, "_run") as run:
+            with self.assertRaises(site_wifi.WifiUnavailable):
+                site_wifi.scan_nearby_networks()
+        run.assert_not_called()
+
+
+if __name__ == "__main__":
+    unittest.main()
