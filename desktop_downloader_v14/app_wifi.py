@@ -931,3 +931,80 @@ class WifiMixin:
         window.protocol("WM_DELETE_WINDOW", close_monitor)
         window.bind("<Escape>", lambda _event: close_monitor())
         window.grab_set()
+
+
+    def open_wifi_channel_planner(self) -> None:
+        """Recommend less-observed Wi-Fi channels from nearby broadcast metadata."""
+        import wifi_channel_planner
+
+        if not site_wifi.is_supported():
+            messagebox.showinfo(
+                self._t("Not available here"),
+                self._t("Wi-Fi Channel Planner is currently available on Windows only."),
+                parent=self.root,
+            )
+            return
+
+        window = tk.Toplevel(self.root)
+        window.title(self._t("Wi-Fi Channel Planner"))
+        window.transient(self.root)
+        window.geometry("720x540")
+        window.minsize(560, 420)
+        window.columnconfigure(0, weight=1)
+        window.rowconfigure(1, weight=1)
+
+        ttk.Label(
+            window, text=self._t("Choose a clearer Wi-Fi channel"),
+            font=("Segoe UI", 13, "bold"),
+        ).grid(row=0, column=0, sticky="w", padx=14, pady=(12, 6))
+        report = tk.Text(window, wrap="word", padx=12, pady=10, height=20)
+        report.grid(row=1, column=0, sticky="nsew", padx=14, pady=6)
+        report.configure(state="disabled")
+        status = tk.StringVar(value=self._t("Ready to scan nearby Wi-Fi broadcasts."))
+        ttk.Label(window, textvariable=status, style="Hint.TLabel").grid(
+            row=2, column=0, sticky="ew", padx=14, pady=4
+        )
+        buttons = ttk.Frame(window)
+        buttons.grid(row=3, column=0, sticky="e", padx=14, pady=12)
+        scan_button = ttk.Button(buttons, text=self._t("Scan and plan"))
+        scan_button.pack(side="left", padx=(0, 8))
+        ttk.Button(buttons, text=self._t("Close"), command=window.destroy).pack(side="left")
+
+        def show_report(value: str) -> None:
+            report.configure(state="normal")
+            report.delete("1.0", "end")
+            report.insert("1.0", value)
+            report.configure(state="disabled")
+
+        def scan() -> None:
+            scan_button.configure(state="disabled")
+            status.set(self._t("Reading nearby broadcast channels…"))
+
+            def collect():
+                output = site_wifi._run(["wlan", "show", "networks", "mode=bssid"])
+                return site_wifi.parse_nearby_networks(output)
+
+            future = self.executor.submit(collect)
+
+            def poll() -> None:
+                if not window.winfo_exists():
+                    return
+                if not future.done():
+                    self.root.after(150, poll)
+                    return
+                scan_button.configure(state="normal")
+                try:
+                    nearby = future.result()
+                    lines = wifi_channel_planner.build_channel_plan(nearby)
+                    show_report("\n\n".join(self._t(line) for line in lines))
+                    status.set(self._t("Scan complete. Recommendations are based on visible broadcasts only."))
+                except Exception as error:
+                    status.set(self._t("Channel planning could not complete."))
+                    show_report(self._t("Could not scan nearby Wi-Fi channels: {reason}").format(reason=error))
+
+            self.root.after(150, poll)
+
+        scan_button.configure(command=scan)
+        window.bind("<Escape>", lambda _event: window.destroy())
+        window.grab_set()
+        scan()

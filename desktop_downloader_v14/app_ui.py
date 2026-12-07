@@ -326,6 +326,9 @@ class UiMixin:
             label="Wi-Fi Connection Stability Monitor…", command=self.open_wifi_stability_monitor,
         )
         self.tools_menu.add_command(
+            label="Wi-Fi Channel Planner…", command=self.open_wifi_channel_planner,
+        )
+        self.tools_menu.add_command(
             label="Saved Wi-Fi passwords (this computer)…", command=self.open_wifi_passwords,
         )
         tools_button.configure(menu=self.tools_menu)
