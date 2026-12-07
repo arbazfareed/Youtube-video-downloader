@@ -538,3 +538,182 @@ class WifiMixin:
             ),
             parent=parent,
         )
+
+
+    def open_authorized_wifi_recovery(self) -> None:
+        """Guide an explicitly authorized owner through Wi-Fi credential source discovery."""
+        import wifi_recovery
+
+        if not site_wifi.is_supported():
+            messagebox.showinfo(
+                self._t("Not available here"),
+                self._t("Authorized Wi-Fi recovery assistance is currently available on Windows only."),
+                parent=self.root,
+            )
+            return
+
+        window = tk.Toplevel(self.root)
+        window.title(self._t("Authorized Wi-Fi Recovery"))
+        window.transient(self.root)
+        window.geometry("720x610")
+        window.minsize(620, 520)
+        window.columnconfigure(1, weight=1)
+        window.rowconfigure(9, weight=1)
+
+        ttk.Label(
+            window, text=self._t("Identify the neighbour's network"),
+            font=("Segoe UI", 13, "bold"),
+        ).grid(row=0, column=0, columnspan=2, sticky="w", padx=14, pady=(12, 4))
+        ttk.Label(
+            window,
+            text=self._t("Enter any combination of SSID, BSSID and channel. These identify the access point; they do not contain its password."),
+            wraplength=680, style="Hint.TLabel",
+        ).grid(row=1, column=0, columnspan=2, sticky="ew", padx=14, pady=(0, 10))
+
+        fields = {}
+        for row, (key, label, hint) in enumerate((
+            ("ssid", "Network name (SSID)", ""),
+            ("bssid", "BSSID", "Example: 10:20:30:40:50:60"),
+            ("channel", "Channel", "Example: 36"),
+            ("owner", "Owner name / label", ""),
+            ("note", "Permission note (optional)", ""),
+        ), start=2):
+            ttk.Label(window, text=self._t(label)).grid(
+                row=row, column=0, sticky="w", padx=14, pady=5)
+            value = tk.StringVar()
+            entry = ttk.Entry(window, textvariable=value)
+            entry.grid(row=row, column=1, sticky="ew", padx=14, pady=5)
+            if hint:
+                entry.insert(0, hint if key == "bssid" else "")
+                if key == "bssid":
+                    entry.delete(0, "end")
+            fields[key] = value
+
+        authorized = tk.BooleanVar(value=False)
+        ttk.Checkbutton(
+            window,
+            text=self._t("The network owner explicitly asked me to help recover access to this network."),
+            variable=authorized,
+        ).grid(row=7, column=0, columnspan=2, sticky="w", padx=14, pady=(8, 4))
+
+        sources = {
+            "phone": tk.BooleanVar(value=False),
+            "computer": tk.BooleanVar(value=False),
+            "router": tk.BooleanVar(value=False),
+            "isp": tk.BooleanVar(value=False),
+            "backup": tk.BooleanVar(value=False),
+        }
+        ttk.Label(
+            window, text=self._t("Owner-authorized recovery sources"),
+            font=("Segoe UI", 10, "bold"),
+        ).grid(row=8, column=0, columnspan=2, sticky="w", padx=14, pady=(8, 2))
+        source_frame = ttk.Frame(window)
+        source_frame.grid(row=9, column=0, columnspan=2, sticky="nsew", padx=14)
+        for col, (key, label) in enumerate((
+            ("phone", "Owner's connected phone / QR share"),
+            ("computer", "Owner's connected computer"),
+            ("router", "Router administration / label"),
+            ("isp", "ISP account or provider app"),
+            ("backup", "Owner-controlled password backup"),
+        )):
+            ttk.Checkbutton(
+                source_frame, text=self._t(label), variable=sources[key],
+            ).grid(row=col, column=0, sticky="w", pady=2)
+
+        status = tk.StringVar(value=self._t("Waiting for owner authorization."))
+        ttk.Label(
+            window, textvariable=status, wraplength=680, justify="left",
+            padding=(10, 8), style="Hint.TLabel",
+        ).grid(row=10, column=0, columnspan=2, sticky="ew", padx=14, pady=(8, 2))
+        detail = tk.StringVar(
+            value=self._t("No passwords are requested, displayed, logged, or saved by this workflow.")
+        )
+        ttk.Label(
+            window, textvariable=detail, wraplength=680, justify="left",
+        ).grid(row=11, column=0, columnspan=2, sticky="ew", padx=14, pady=4)
+
+        buttons = ttk.Frame(window)
+        buttons.grid(row=12, column=0, columnspan=2, sticky="e", padx=14, pady=12)
+        check_button = ttk.Button(buttons, text=self._t("Identify network & check sources"))
+        check_button.pack(side="left", padx=(0, 8))
+        ttk.Button(buttons, text=self._t("Close"), command=window.destroy).pack(side="left")
+
+        def check_sources() -> None:
+            try:
+                target = wifi_recovery.WifiRecoveryTarget(
+                    ssid=fields["ssid"].get(),
+                    bssid=fields["bssid"].get(),
+                    channel=fields["channel"].get(),
+                ).normalized()
+                session = wifi_recovery.RecoverySession(
+                    target=target,
+                    owner_name=fields["owner"].get(),
+                    owner_authorized=authorized.get(),
+                    authorization_note=fields["note"].get(),
+                )
+            except ValueError as error:
+                messagebox.showwarning(self._t("Check recovery details"), str(error), parent=window)
+                return
+
+            check_button.configure(state="disabled")
+            status.set(self._t("Scanning nearby network metadata…"))
+            detail.set(self._t("Checking this computer's saved-profile names; no key material is read."))
+
+            def inspect_sources():
+                return site_wifi.scan_nearby_networks(), site_wifi.list_profile_names()
+
+            future = self.executor.submit(inspect_sources)
+
+            def poll() -> None:
+                if not window.winfo_exists():
+                    return
+                if not future.done():
+                    self.root.after(150, poll)
+                    return
+                check_button.configure(state="normal")
+                try:
+                    nearby, saved_names = future.result()
+                    matches = wifi_recovery.match_nearby_target(target, nearby)
+                    local_status = wifi_recovery.local_profile_source_status(target, saved_names)
+                except Exception as error:
+                    status.set(self._t("Recovery unavailable: {reason}").format(reason=error))
+                    detail.set(self._t("The scan failed. No connection or password attempt was made."))
+                    return
+
+                owner_sources = [key for key, value in sources.items() if value.get()]
+                session.source_status["this_computer"] = local_status
+                session.source_status["owner_sources_selected"] = ", ".join(owner_sources)
+                current = wifi_recovery.recovery_status(
+                    authorized=session.owner_authorized,
+                    match_count=len(matches),
+                    # Selecting a possible source does not prove a credential was found.
+                    source_available=False,
+                )
+                if current == wifi_recovery.RecoveryStatus.TARGET_NOT_FOUND:
+                    status.set(self._t("Target not found nearby. Check the SSID, BSSID and channel."))
+                elif current == wifi_recovery.RecoveryStatus.TARGET_AMBIGUOUS:
+                    status.set(self._t("Multiple matching access points found. Add the exact BSSID."))
+                elif current == wifi_recovery.RecoveryStatus.SOURCE_REQUIRED:
+                    status.set(self._t("Network identified. Recovery unavailable until the owner provides access to an authorized source."))
+                else:
+                    status.set(self._t("Network identified: {count} matching access point(s).").format(count=len(matches)))
+                match_lines = [
+                    f"{item.ssid} | BSSID: {item.bssid or self._t('Unknown')} | "
+                    f"Channel: {item.channel or self._t('Unknown')} | "
+                    f"{item.authentication or self._t('Security unknown')}"
+                    for item in matches
+                ]
+                source_lines = [
+                    self._t("This computer: {status}").format(status=local_status),
+                    self._t("Potential owner-selected sources (not yet checked): {sources}").format(
+                        sources=", ".join(owner_sources) if owner_sources
+                        else self._t("None selected")),
+                    self._t("Phone, router and ISP sources must be opened by the owner; this app does not sign in to them automatically."),
+                    self._t("Selecting a source does not mean a password was found. The owner must retrieve it and confirm it on their own device or router. This workflow does not attempt a network connection."),
+                ]
+                detail.set("\n".join(match_lines + source_lines))
+            self.root.after(150, poll)
+
+        check_button.configure(command=check_sources)
+        window.bind("<Escape>", lambda _event: window.destroy())
+        window.grab_set()

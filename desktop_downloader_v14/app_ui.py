@@ -314,6 +314,9 @@ class UiMixin:
             label="Wi-Fi & Home IT Assistant…", command=self.open_wifi_finder,
         )
         self.tools_menu.add_command(
+            label="Authorized Wi-Fi Recovery…", command=self.open_authorized_wifi_recovery,
+        )
+        self.tools_menu.add_command(
             label="Wi-Fi Network Manager…", command=self.open_wifi_manager,
         )
         self.tools_menu.add_command(
