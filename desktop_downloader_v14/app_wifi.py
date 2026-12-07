@@ -1682,3 +1682,55 @@ class WifiMixin:
         window.bind("<Escape>", lambda _event: window.destroy())
         window.grab_set()
         capture_baseline()
+
+
+    def open_wifi_gateway_dns_monitor(self) -> None:
+        """Compare read-only snapshots of this PC's gateway and DNS settings."""
+        import wifi_gateway_dns_monitor as monitor
+        if not site_wifi.is_supported():
+            messagebox.showinfo(self._t("Not available here"),self._t("Gateway and DNS change monitoring is currently available on Windows only."),parent=self.root)
+            return
+        window=tk.Toplevel(self.root); window.title(self._t("Gateway & DNS Change Monitor"))
+        window.transient(self.root); window.geometry("820x560"); window.minsize(620,430)
+        window.columnconfigure(0,weight=1); window.rowconfigure(2,weight=1)
+        ttk.Label(window,text=self._t("Detect unexpected gateway and DNS changes"),font=("Segoe UI",13,"bold")).grid(row=0,column=0,sticky="w",padx=14,pady=(12,4))
+        ttk.Label(window,text=self._t("Compare local adapter settings before and after a network change. VPNs, DHCP renewals, and router updates can cause legitimate changes; a warning is not proof of an attack."),wraplength=780,style="Hint.TLabel").grid(row=1,column=0,sticky="ew",padx=14,pady=(0,8))
+        report=tk.Text(window,wrap="word",padx=12,pady=10); report.grid(row=2,column=0,sticky="nsew",padx=14,pady=6); report.configure(state="disabled")
+        status=tk.StringVar(value=self._t("Capture a baseline to begin."))
+        ttk.Label(window,textvariable=status,style="Hint.TLabel").grid(row=3,column=0,sticky="ew",padx=14,pady=4)
+        controls=ttk.Frame(window); controls.grid(row=4,column=0,sticky="e",padx=14,pady=12)
+        baseline_button=ttk.Button(controls,text=self._t("Capture baseline")); baseline_button.pack(side="left",padx=(0,8))
+        compare_button=ttk.Button(controls,text=self._t("Compare current settings"),state="disabled"); compare_button.pack(side="left",padx=(0,8))
+        ttk.Button(controls,text=self._t("Close"),command=window.destroy).pack(side="left")
+        state={"baseline":None}
+        def show(lines):
+            report.configure(state="normal"); report.delete("1.0","end"); report.insert("1.0","\\n\\n".join(lines)); report.configure(state="disabled")
+        def read_snapshot(callback):
+            baseline_button.configure(state="disabled"); compare_button.configure(state="disabled")
+            status.set(self._t("Reading local network settings in the background…"))
+            future=self.executor.submit(monitor.read_network_configuration)
+            def poll():
+                if not window.winfo_exists(): return
+                if not future.done(): self.root.after(150,poll); return
+                baseline_button.configure(state="normal")
+                try: callback(future.result())
+                except Exception as error:
+                    status.set(self._t("Could not read network settings."))
+                    show([self._t("Snapshot failed: {reason}").format(reason=error)])
+                    compare_button.configure(state="normal" if state["baseline"] is not None else "disabled")
+            self.root.after(150,poll)
+        def capture():
+            def done(snapshot):
+                state["baseline"]=snapshot; compare_button.configure(state="normal")
+                status.set(self._t("Baseline captured for {count} active interfaces.").format(count=len(snapshot)))
+                show([self._t("Baseline captured successfully."),*monitor.build_report({"changes":[],"baseline_interfaces":len(snapshot),"current_interfaces":len(snapshot)}),self._t("The baseline remains in memory only until this window closes.")])
+            read_snapshot(done)
+        def compare():
+            if state["baseline"] is None: return
+            def done(snapshot):
+                show(monitor.build_report(monitor.compare_configurations(state["baseline"],snapshot)))
+                status.set(self._t("Comparison complete. Review any changes before taking action."))
+                compare_button.configure(state="normal")
+            read_snapshot(done)
+        baseline_button.configure(command=capture); compare_button.configure(command=compare)
+        window.bind("<Escape>",lambda _event:window.destroy()); window.grab_set(); capture()
