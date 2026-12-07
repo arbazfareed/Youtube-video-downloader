@@ -338,6 +338,9 @@ class UiMixin:
             label="Local Network Device Inventory…", command=self.open_wifi_device_inventory,
         )
         self.tools_menu.add_command(
+            label="Wi-Fi Data Usage Monitor…", command=self.open_wifi_data_usage_monitor,
+        )
+        self.tools_menu.add_command(
             label="Saved Wi-Fi passwords (this computer)…", command=self.open_wifi_passwords,
         )
         tools_button.configure(menu=self.tools_menu)
