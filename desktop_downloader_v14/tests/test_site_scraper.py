@@ -1,5 +1,6 @@
 """Website data scraper: parsing, following pages, robots.txt and the export files."""
 import csv
+import gzip
 import http.server
 import json
 import sys
@@ -613,6 +614,46 @@ class DiscoveryUnitTests(unittest.TestCase):
         self.assertEqual(d.parse_sitemap("<html>not xml"), ([], []))
         self.assertEqual(d.robots_sitemaps("User-agent: *\nSitemap: https://e.com/x.xml\nsitemap:https://e.com/y.xml"),
                          ["https://e.com/x.xml", "https://e.com/y.xml"])
+
+    def test_gzip_sitemap_and_gzip_index_are_discovered_safely(self):
+        import site_discovery as d
+        page_map = gzip.compress(b'<urlset><url><loc>https://e.com/gz-page</loc></url></urlset>')
+        index = gzip.compress(
+            b'<sitemapindex><sitemap><loc>https://e.com/child.xml.gz</loc></sitemap>'
+            b'<sitemap><loc>https://evil.test/foreign.xml.gz</loc></sitemap></sitemapindex>')
+        files = {
+            "https://e.com/robots.txt": "Sitemap: https://e.com/index.xml.gz",
+            "https://e.com/index.xml.gz": index,
+            "https://e.com/child.xml.gz": page_map,
+        }
+        calls = []
+        def fetch(url):
+            calls.append(("text", url))
+            if url not in files or isinstance(files[url], bytes):
+                raise ScrapeError("not text", "gone")
+            return files[url]
+        def fetch_bytes(url):
+            calls.append(("bytes", url))
+            if url not in files or not isinstance(files[url], bytes):
+                raise ScrapeError("not bytes", "gone")
+            return files[url]
+        urls, notes = d.discover_sitemap_urls(
+            fetch, "https://e.com/", lambda a, b: a.split("/")[2] == b.split("/")[2],
+            fetch_bytes=fetch_bytes)
+        self.assertEqual(urls, ["https://e.com/gz-page"])
+        self.assertTrue(any("1 pages" in note for note in notes))
+        self.assertIn(("bytes", "https://e.com/index.xml.gz"), calls)
+        self.assertIn(("bytes", "https://e.com/child.xml.gz"), calls)
+        self.assertNotIn(("bytes", "https://evil.test/foreign.xml.gz"), calls)
+
+    def test_gzip_sitemap_rejects_invalid_and_oversized_payloads(self):
+        import site_discovery as d
+        with self.assertRaises(ValueError):
+            d._decompress_gzip_sitemap(b"not gzip")
+        with self.assertRaises(ValueError):
+            d._decompress_gzip_sitemap(gzip.compress(b"x" * 128), limit=32)
+        with self.assertRaises(ValueError):
+            d._decompress_gzip_sitemap(gzip.compress(b"<urlset>"), limit=1024)
 
     def test_sitemap_index_is_followed_and_foreign_hosts_ignored(self):
         import site_discovery as d
