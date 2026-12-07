@@ -57,9 +57,10 @@ def analyze_channels(networks) -> dict[str, object]:
 
     best_24 = min(CHANNELS_24_GHZ, key=lambda ch: (scores_24[ch], ch)) if total_24 else None
     available_5 = [ch for ch in CHANNELS_5_GHZ if counts_5[ch] == 0]
-    best_5 = min(available_5) if available_5 else (
-        min(CHANNELS_5_GHZ, key=lambda ch: (counts_5[ch], ch)) if total_5 else None
-    )
+    # Do not suggest a 5 GHz channel unless the scan actually observed 5 GHz APs.
+    best_5 = (
+        min(available_5) if available_5 else min(CHANNELS_5_GHZ, key=lambda ch: (counts_5[ch], ch))
+    ) if total_5 else None
     return {
         "counts_24": dict(counts_24),
         "counts_5": dict(counts_5),
