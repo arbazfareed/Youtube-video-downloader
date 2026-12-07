@@ -30,10 +30,10 @@ def snapshot_from_overview(overview) -> WifiConnectionSnapshot:
     connected = str(getattr(overview, "state", "")).casefold() == "connected"
     return WifiConnectionSnapshot(
         connected=connected,
-        ssid=str(getattr(overview, "connected_ssid", "") or "").strip(),
-        bssid=str(getattr(overview, "bssid", "") or "").strip().upper().replace("-", ":"),
-        authentication=str(getattr(overview, "authentication", "") or "").strip(),
-        cipher=str(getattr(overview, "cipher", "") or "").strip(),
+        ssid=str(getattr(overview, "connected_ssid", "") or "").strip() if connected else "",
+        bssid=str(getattr(overview, "bssid", "") or "").strip().upper().replace("-", ":") if connected else "",
+        authentication=str(getattr(overview, "authentication", "") or "").strip() if connected else "",
+        cipher=str(getattr(overview, "cipher", "") or "").strip() if connected else "",
     )
 
 

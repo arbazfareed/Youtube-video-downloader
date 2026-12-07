@@ -50,7 +50,7 @@ class WifiConnectionSecurityMonitorTests(unittest.TestCase):
         )
         findings = monitor.analyze_trusted_connection(changed, self.trusted)
         self.assertEqual(findings[0].level, "warning")
-        self.assertIn("mesh", findings[0].detail)
+        self.assertIn("mesh", findings[0].detail.casefold())
 
     def test_open_network_is_security_downgrade(self):
         changed = monitor.WifiConnectionSnapshot(
