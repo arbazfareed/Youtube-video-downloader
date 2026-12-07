@@ -2020,7 +2020,7 @@ class WifiMixin:
                 refresh.configure(state="normal")
                 try:
                     adapters = future.result()
-                    show("\\n".join(audit.build_report(adapters)))
+                    show("\n".join(audit.build_report(adapters)))
                     status.set(self._t("Adapters reviewed: {count}").format(count=len(adapters)))
                 except Exception as error:
                     status.set(self._t("Could not read adapter settings."))
