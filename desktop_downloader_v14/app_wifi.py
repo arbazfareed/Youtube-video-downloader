@@ -620,20 +620,39 @@ class WifiMixin:
                 source_frame, text=self._t(label), variable=sources[key],
             ).grid(row=col, column=0, sticky="w", pady=2)
 
+        credential_retrieved = tk.BooleanVar(value=False)
+        connection_verified = tk.BooleanVar(value=False)
+        confirmation_frame = ttk.LabelFrame(
+            window, text=self._t("Owner confirmation — no password entry required")
+        )
+        confirmation_frame.grid(
+            row=10, column=0, columnspan=2, sticky="ew", padx=14, pady=(8, 2)
+        )
+        ttk.Checkbutton(
+            confirmation_frame,
+            text=self._t("The owner confirms they retrieved the password from an authorized source."),
+            variable=credential_retrieved,
+        ).pack(anchor="w", padx=8, pady=3)
+        ttk.Checkbutton(
+            confirmation_frame,
+            text=self._t("The owner confirms the device successfully connected using that password."),
+            variable=connection_verified,
+        ).pack(anchor="w", padx=8, pady=3)
+
         status = tk.StringVar(value=self._t("Waiting for owner authorization."))
         ttk.Label(
             window, textvariable=status, wraplength=680, justify="left",
             padding=(10, 8), style="Hint.TLabel",
-        ).grid(row=10, column=0, columnspan=2, sticky="ew", padx=14, pady=(8, 2))
+        ).grid(row=11, column=0, columnspan=2, sticky="ew", padx=14, pady=(8, 2))
         detail = tk.StringVar(
             value=self._t("No passwords are requested, displayed, logged, or saved by this workflow.")
         )
         ttk.Label(
             window, textvariable=detail, wraplength=680, justify="left",
-        ).grid(row=11, column=0, columnspan=2, sticky="ew", padx=14, pady=4)
+        ).grid(row=12, column=0, columnspan=2, sticky="ew", padx=14, pady=4)
 
         buttons = ttk.Frame(window)
-        buttons.grid(row=12, column=0, columnspan=2, sticky="e", padx=14, pady=12)
+        buttons.grid(row=13, column=0, columnspan=2, sticky="e", padx=14, pady=12)
         check_button = ttk.Button(buttons, text=self._t("Identify network & check sources"))
         check_button.pack(side="left", padx=(0, 8))
         ttk.Button(buttons, text=self._t("Close"), command=window.destroy).pack(side="left")
@@ -686,15 +705,21 @@ class WifiMixin:
                 current = wifi_recovery.recovery_status(
                     authorized=session.owner_authorized,
                     match_count=len(matches),
-                    # Selecting a possible source does not prove a credential was found.
+                    # A checked source is only a possible source, not proof of retrieval.
                     source_available=False,
+                    credential_retrieved_by_owner=credential_retrieved.get(),
+                    connection_verified_by_owner=connection_verified.get(),
                 )
                 if current == wifi_recovery.RecoveryStatus.TARGET_NOT_FOUND:
                     status.set(self._t("Target not found nearby. Check the SSID, BSSID and channel."))
                 elif current == wifi_recovery.RecoveryStatus.TARGET_AMBIGUOUS:
                     status.set(self._t("Multiple matching access points found. Add the exact BSSID."))
                 elif current == wifi_recovery.RecoveryStatus.SOURCE_REQUIRED:
-                    status.set(self._t("Network identified. Recovery unavailable until the owner provides access to an authorized source."))
+                    status.set(self._t("Network identified. The owner must retrieve the password from an authorized source; selecting a source is not enough."))
+                elif current == wifi_recovery.RecoveryStatus.VERIFICATION_REQUIRED:
+                    status.set(self._t("Owner confirms the password was retrieved. The owner must test the connection on their own device."))
+                elif current == wifi_recovery.RecoveryStatus.VERIFIED:
+                    status.set(self._t("Owner confirms the device connected successfully. This is an owner-reported result, not an independent app test."))
                 else:
                     status.set(self._t("Network identified: {count} matching access point(s).").format(count=len(matches)))
                 match_lines = [
@@ -709,7 +734,11 @@ class WifiMixin:
                         sources=", ".join(owner_sources) if owner_sources
                         else self._t("None selected")),
                     self._t("Phone, router and ISP sources must be opened by the owner; this app does not sign in to them automatically."),
-                    self._t("Selecting a source does not mean a password was found. The owner must retrieve it and confirm it on their own device or router. This workflow does not attempt a network connection."),
+                    self._t("Owner confirms password retrieved: {value}").format(
+                        value=self._t("Yes") if credential_retrieved.get() else self._t("No")),
+                    self._t("Owner confirms connection tested: {value}").format(
+                        value=self._t("Yes") if connection_verified.get() else self._t("No")),
+                    self._t("These are owner-reported confirmations only. The app does not receive or store the password and does not attempt a connection."),
                 ]
                 detail.set("\n".join(match_lines + source_lines))
             self.root.after(150, poll)
@@ -717,3 +746,86 @@ class WifiMixin:
         check_button.configure(command=check_sources)
         window.bind("<Escape>", lambda _event: window.destroy())
         window.grab_set()
+
+
+    def open_wifi_diagnostics(self) -> None:
+        """Show read-only Wi-Fi link, signal, channel observations and advice."""
+        import wifi_diagnostics
+
+        if not site_wifi.is_supported():
+            messagebox.showinfo(
+                self._t("Not available here"),
+                self._t("Wi-Fi Diagnostics is currently available on Windows only."),
+                parent=self.root,
+            )
+            return
+
+        window = tk.Toplevel(self.root)
+        window.title(self._t("Wi-Fi Diagnostics & Troubleshooting"))
+        window.transient(self.root)
+        window.geometry("720x560")
+        window.minsize(560, 420)
+        window.columnconfigure(0, weight=1)
+        window.rowconfigure(1, weight=1)
+
+        ttk.Label(
+            window, text=self._t("Connection health and practical troubleshooting"),
+            font=("Segoe UI", 13, "bold"),
+        ).grid(row=0, column=0, sticky="w", padx=14, pady=(12, 6))
+
+        report = tk.Text(window, wrap="word", height=20, padx=12, pady=10)
+        report.grid(row=1, column=0, sticky="nsew", padx=14, pady=6)
+        report.configure(state="disabled")
+
+        status = tk.StringVar(value=self._t("Ready to inspect this connection."))
+        ttk.Label(window, textvariable=status, style="Hint.TLabel").grid(
+            row=2, column=0, sticky="ew", padx=14, pady=4
+        )
+        buttons = ttk.Frame(window)
+        buttons.grid(row=3, column=0, sticky="e", padx=14, pady=12)
+        refresh_button = ttk.Button(buttons, text=self._t("Run diagnostics"))
+        refresh_button.pack(side="left", padx=(0, 8))
+        ttk.Button(buttons, text=self._t("Close"), command=window.destroy).pack(side="left")
+
+        def show_report(value: str) -> None:
+            report.configure(state="normal")
+            report.delete("1.0", "end")
+            report.insert("1.0", value)
+            report.configure(state="disabled")
+
+        def run_diagnostics() -> None:
+            refresh_button.configure(state="disabled")
+            status.set(self._t("Reading Wi-Fi link and nearby broadcast metadata…"))
+
+            def collect():
+                overview = site_wifi.get_network_overview()
+                # Read broadcast metadata only; do not inspect saved key material.
+                output = site_wifi._run(["wlan", "show", "networks", "mode=bssid"])
+                nearby = site_wifi.parse_nearby_networks(output)
+                return overview, nearby
+
+            future = self.executor.submit(collect)
+
+            def poll() -> None:
+                if not window.winfo_exists():
+                    return
+                if not future.done():
+                    self.root.after(150, poll)
+                    return
+                refresh_button.configure(state="normal")
+                try:
+                    overview, nearby = future.result()
+                    lines = wifi_diagnostics.build_diagnostics(overview, nearby)
+                    show_report("\n\n".join(self._t(line) for line in lines))
+                    status.set(self._t("Diagnostics complete. Recommendations are advisory."))
+                except Exception as error:
+                    status.set(self._t("Diagnostics could not complete."))
+                    show_report(self._t("Could not read Wi-Fi information: {reason}").format(reason=error))
+
+            self.root.after(150, poll)
+
+        refresh_button.configure(command=run_diagnostics)
+        window.bind("<Escape>", lambda _event: window.destroy())
+        window.grab_set()
+        run_diagnostics()
+
