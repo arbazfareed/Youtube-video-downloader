@@ -353,6 +353,9 @@ class UiMixin:
             label="Local Network Device Change Alerts…", command=self.open_wifi_device_change_alerts,
         )
         self.tools_menu.add_command(
+            label="Gateway & DNS Change Monitor…", command=self.open_wifi_gateway_dns_monitor,
+        )
+        self.tools_menu.add_command(
             label="Saved Wi-Fi passwords (this computer)…", command=self.open_wifi_passwords,
         )
         tools_button.configure(menu=self.tools_menu)
