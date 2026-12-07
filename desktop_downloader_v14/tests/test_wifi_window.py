@@ -142,5 +142,47 @@ class WifiWindowTests(unittest.TestCase):
         self.assertEqual(self.popups[0][0], "showerror")
 
 
+    def test_smart_wifi_finder_lists_nearby_networks_without_retrieving_passwords(self):
+        nearby = [
+            site_wifi.WifiNearbyNetwork(
+                name="Home Network",
+                authentication="WPA2-Personal",
+                encryption="CCMP",
+                signal="92%",
+                channel="36",
+                bssids=("10:20:30:40:50:60",),
+                saved_on_this_pc=True,
+            ),
+            site_wifi.WifiNearbyNetwork(
+                name="Cafe Guest",
+                authentication="Open",
+                encryption="None",
+                signal="54%",
+                channel="6",
+                bssids=("AA:BB:CC:DD:EE:FF",),
+                saved_on_this_pc=False,
+            ),
+        ]
+        with mock.patch.object(site_wifi, "is_supported", return_value=True), \\
+                mock.patch.object(site_wifi, "scan_nearby_networks", return_value=nearby):
+            self.app.open_wifi_finder()
+            dialog = [
+                w for w in self.root.winfo_children()
+                if w.winfo_class() == "Toplevel"
+            ][-1]
+            tree = [
+                w for w in self._walk(dialog)
+                if w.winfo_class() == "Treeview"
+            ][0]
+            self._pump_until(
+                lambda: len(tree.get_children()) == 2,
+                message="nearby Wi-Fi scan results did not load",
+            )
+            rows = [tree.item(item, "values") for item in tree.get_children()]
+            self.assertEqual(rows[0][0], "Home Network")
+            self.assertEqual(rows[0][5], "Yes")
+            self.assertEqual(rows[1][0], "Cafe Guest")
+            self.assertEqual(rows[1][5], "No")
+
 if __name__ == "__main__":
     unittest.main()
