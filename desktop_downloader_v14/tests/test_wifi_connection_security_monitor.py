@@ -1,5 +1,6 @@
 import sys
 import unittest
+from unittest import mock
 from pathlib import Path
 from types import SimpleNamespace
 
@@ -8,6 +9,7 @@ if str(BASE) not in sys.path:
     sys.path.insert(0, str(BASE))
 
 import wifi_connection_security_monitor as monitor
+import site_wifi
 
 
 class WifiConnectionSecurityMonitorTests(unittest.TestCase):
@@ -31,6 +33,19 @@ class WifiConnectionSecurityMonitorTests(unittest.TestCase):
         snapshot = monitor.snapshot_from_overview(overview)
         self.assertEqual(snapshot.bssid, "AA:BB:CC:DD:EE:01")
         self.assertEqual(snapshot.ssid, "HomeWiFi")
+
+    def test_network_overview_exposes_connected_bssid(self):
+        interface = """
+    State                  : connected
+    SSID                   : HomeWiFi
+    BSSID                  : aa:bb:cc:dd:ee:01
+    Authentication         : WPA2-Personal
+    Cipher                 : CCMP
+"""
+        with mock.patch.object(site_wifi, "is_supported", return_value=True), \
+                mock.patch.object(site_wifi, "_run", side_effect=[interface, ""]):
+            overview = site_wifi.get_network_overview()
+        self.assertEqual(overview.bssid, "aa:bb:cc:dd:ee:01")
 
     def test_snapshot_disconnected_does_not_leak_stale_fields(self):
         overview = SimpleNamespace(
