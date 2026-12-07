@@ -524,6 +524,60 @@ class PlatformLayoutTests(unittest.TestCase):
         self.assertEqual(site_scraper._PRICE.search("12.50 EUR").group(0), "12.50 EUR")
 
 
+class LoadMoreDataUrlTests(unittest.TestCase):
+    """A "Load more" control is usually a <button>, not a link - the next batch's address is
+    stashed in a data-* attribute for its own JavaScript to read, so it can be followed directly
+    without running the page's script."""
+
+    def parse(self, html):
+        return site_scraper.parse_page(html, "https://x.test/listing")
+
+    def test_follows_a_load_more_buttons_data_url(self):
+        html = (
+            '<html><body><main><ul class="items"><li><a href="/p/1">Widget 1</a></li></ul>'
+            '<button class="load-more" data-url="/api/listing?page=2">Load more</button>'
+            '</main></body></html>'
+        )
+        page = self.parse(html)
+        self.assertEqual(page.next_url, "https://x.test/api/listing?page=2")
+
+    def test_recognises_other_common_data_attribute_names(self):
+        html = (
+            '<html><body><main><p>listing</p>'
+            '<button data-next-url="/listing/page-2.json">More</button>'
+            '</main></body></html>'
+        )
+        page = self.parse(html)
+        self.assertEqual(page.next_url, "https://x.test/listing/page-2.json")
+
+    def test_an_anchor_without_a_real_href_also_works(self):
+        html = (
+            '<html><body><main><p>listing</p>'
+            '<a href="#" data-ajax-url="/listing?offset=20">Load more</a>'
+            '</main></body></html>'
+        )
+        page = self.parse(html)
+        self.assertEqual(page.next_url, "https://x.test/listing?offset=20")
+
+    def test_a_real_href_still_wins_over_a_data_attribute(self):
+        html = (
+            '<html><body><main><p>listing</p>'
+            '<a href="/listing?page=2" data-ajax-url="/wrong">Load more</a>'
+            '</main></body></html>'
+        )
+        page = self.parse(html)
+        self.assertEqual(page.next_url, "https://x.test/listing?page=2")
+
+    def test_a_button_with_unrelated_text_is_ignored(self):
+        html = (
+            '<html><body><main><p>listing</p>'
+            '<button data-url="/do-not-follow">Add to cart</button>'
+            '</main></body></html>'
+        )
+        page = self.parse(html)
+        self.assertEqual(page.next_url, "")
+
+
 class NumberedPaginationTests(unittest.TestCase):
     """Sites that show page numbers (1 2 3 ...) with no "next"/">" text and no rel="next" at all -
     only the current page is marked, usually with a "current"/"active" class."""
