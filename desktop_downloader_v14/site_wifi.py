@@ -29,6 +29,7 @@ class WifiOverview:
     networks: list[WifiNetwork]
     state: str = "disconnected"
     connected_ssid: str = ""
+    bssid: str = ""
     signal: str = ""
     radio_type: str = ""
     channel: str = ""
@@ -36,7 +37,6 @@ class WifiOverview:
     transmit_rate: str = ""
     authentication: str = ""
     cipher: str = ""
-    bssid: str = ""
 
 
 class WifiUnavailable(Exception):

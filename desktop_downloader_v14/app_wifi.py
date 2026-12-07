@@ -1778,7 +1778,8 @@ class WifiMixin:
         stop_button.pack(side="left", padx=(0, 8))
         trust_button = ttk.Button(controls, text=self._t("Trust current connection"), state="disabled")
         trust_button.pack(side="left", padx=(0, 8))
-        ttk.Button(controls, text=self._t("Close"), command=window.destroy).pack(side="left")
+        close_button = ttk.Button(controls, text=self._t("Close"), command=window.destroy)
+        close_button.pack(side="left")
         state = {
             "active": False,
             "pending": False,
@@ -1884,6 +1885,7 @@ class WifiMixin:
             stop()
             window.destroy()
 
+        close_button.configure(command=close_window)
         window.protocol("WM_DELETE_WINDOW", close_window)
         window.bind("<Escape>", lambda _event: close_window())
         window.grab_set()
