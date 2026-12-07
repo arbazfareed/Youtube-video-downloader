@@ -1272,7 +1272,7 @@ class WifiMixin:
                         previous["rows"], rows, now - previous["time"]
                     )
                 previous["rows"], previous["time"] = rows, now
-                show("\\n\\n".join(self._t(line) for line in wifi_data_usage.build_report(rows, rates)))
+                show("\n\n".join(self._t(line) for line in wifi_data_usage.build_report(rows, rates)))
                 status.set(self._t("Sampling local adapter counters every 2 seconds."))
             except Exception as error:
                 status.set(self._t("Could not read adapter counters."))
