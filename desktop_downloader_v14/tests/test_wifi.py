@@ -120,7 +120,7 @@ class WifiParsingTests(unittest.TestCase):
         self.assertEqual(overview.networks[1].authentication, "WPA2-Enterprise")
         self.assertTrue(all(network.password is None for network in overview.networks))
         self.assertEqual(run.call_count, 4)
-        self.assertTrue(all("key=clear" not in args for args in run.call_args_list[2:]))
+        self.assertTrue(all("key=clear" not in call.args[0] for call in run.call_args_list[2:]))
 
     def test_network_overview_reports_disconnected_state(self):
         with mock.patch.object(site_wifi, "is_supported", return_value=True), \\
