@@ -620,20 +620,39 @@ class WifiMixin:
                 source_frame, text=self._t(label), variable=sources[key],
             ).grid(row=col, column=0, sticky="w", pady=2)
 
+        credential_retrieved = tk.BooleanVar(value=False)
+        connection_verified = tk.BooleanVar(value=False)
+        confirmation_frame = ttk.LabelFrame(
+            window, text=self._t("Owner confirmation — no password entry required")
+        )
+        confirmation_frame.grid(
+            row=10, column=0, columnspan=2, sticky="ew", padx=14, pady=(8, 2)
+        )
+        ttk.Checkbutton(
+            confirmation_frame,
+            text=self._t("The owner confirms they retrieved the password from an authorized source."),
+            variable=credential_retrieved,
+        ).pack(anchor="w", padx=8, pady=3)
+        ttk.Checkbutton(
+            confirmation_frame,
+            text=self._t("The owner confirms the device successfully connected using that password."),
+            variable=connection_verified,
+        ).pack(anchor="w", padx=8, pady=3)
+
         status = tk.StringVar(value=self._t("Waiting for owner authorization."))
         ttk.Label(
             window, textvariable=status, wraplength=680, justify="left",
             padding=(10, 8), style="Hint.TLabel",
-        ).grid(row=10, column=0, columnspan=2, sticky="ew", padx=14, pady=(8, 2))
+        ).grid(row=11, column=0, columnspan=2, sticky="ew", padx=14, pady=(8, 2))
         detail = tk.StringVar(
             value=self._t("No passwords are requested, displayed, logged, or saved by this workflow.")
         )
         ttk.Label(
             window, textvariable=detail, wraplength=680, justify="left",
-        ).grid(row=11, column=0, columnspan=2, sticky="ew", padx=14, pady=4)
+        ).grid(row=12, column=0, columnspan=2, sticky="ew", padx=14, pady=4)
 
         buttons = ttk.Frame(window)
-        buttons.grid(row=12, column=0, columnspan=2, sticky="e", padx=14, pady=12)
+        buttons.grid(row=13, column=0, columnspan=2, sticky="e", padx=14, pady=12)
         check_button = ttk.Button(buttons, text=self._t("Identify network & check sources"))
         check_button.pack(side="left", padx=(0, 8))
         ttk.Button(buttons, text=self._t("Close"), command=window.destroy).pack(side="left")
@@ -686,15 +705,21 @@ class WifiMixin:
                 current = wifi_recovery.recovery_status(
                     authorized=session.owner_authorized,
                     match_count=len(matches),
-                    # Selecting a possible source does not prove a credential was found.
+                    # A checked source is only a possible source, not proof of retrieval.
                     source_available=False,
+                    credential_retrieved_by_owner=credential_retrieved.get(),
+                    connection_verified_by_owner=connection_verified.get(),
                 )
                 if current == wifi_recovery.RecoveryStatus.TARGET_NOT_FOUND:
                     status.set(self._t("Target not found nearby. Check the SSID, BSSID and channel."))
                 elif current == wifi_recovery.RecoveryStatus.TARGET_AMBIGUOUS:
                     status.set(self._t("Multiple matching access points found. Add the exact BSSID."))
                 elif current == wifi_recovery.RecoveryStatus.SOURCE_REQUIRED:
-                    status.set(self._t("Network identified. Recovery unavailable until the owner provides access to an authorized source."))
+                    status.set(self._t("Network identified. The owner must retrieve the password from an authorized source; selecting a source is not enough."))
+                elif current == wifi_recovery.RecoveryStatus.VERIFICATION_REQUIRED:
+                    status.set(self._t("Owner confirms the password was retrieved. The owner must test the connection on their own device."))
+                elif current == wifi_recovery.RecoveryStatus.VERIFIED:
+                    status.set(self._t("Owner confirms the device connected successfully. This is an owner-reported result, not an independent app test."))
                 else:
                     status.set(self._t("Network identified: {count} matching access point(s).").format(count=len(matches)))
                 match_lines = [
@@ -709,7 +734,11 @@ class WifiMixin:
                         sources=", ".join(owner_sources) if owner_sources
                         else self._t("None selected")),
                     self._t("Phone, router and ISP sources must be opened by the owner; this app does not sign in to them automatically."),
-                    self._t("Selecting a source does not mean a password was found. The owner must retrieve it and confirm it on their own device or router. This workflow does not attempt a network connection."),
+                    self._t("Owner confirms password retrieved: {value}").format(
+                        value=self._t("Yes") if credential_retrieved.get() else self._t("No")),
+                    self._t("Owner confirms connection tested: {value}").format(
+                        value=self._t("Yes") if connection_verified.get() else self._t("No")),
+                    self._t("These are owner-reported confirmations only. The app does not receive or store the password and does not attempt a connection."),
                 ]
                 detail.set("\n".join(match_lines + source_lines))
             self.root.after(150, poll)
