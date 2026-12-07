@@ -1206,3 +1206,107 @@ class WifiMixin:
                     status.set(self._t("Device inventory could not complete.")); show(self._t("Could not read local device list: {reason}").format(reason=error))
             self.root.after(150,poll)
         refresh.configure(command=load); window.bind("<Escape>",lambda _e:window.destroy()); window.grab_set(); load()
+
+
+    def open_wifi_data_usage_monitor(self) -> None:
+        """Show read-only local adapter byte totals and short-term rates."""
+        import time
+        import wifi_data_usage
+
+        if not site_wifi.is_supported():
+            messagebox.showinfo(
+                self._t("Not available here"),
+                self._t("Wi-Fi Data Usage Monitor is currently available on Windows only."),
+                parent=self.root,
+            )
+            return
+
+        window = tk.Toplevel(self.root)
+        window.title(self._t("Wi-Fi Data Usage Monitor"))
+        window.transient(self.root)
+        window.geometry("760x520")
+        window.minsize(560, 400)
+        window.columnconfigure(0, weight=1)
+        window.rowconfigure(1, weight=1)
+
+        ttk.Label(
+            window, text=self._t("Live data usage by network adapter"),
+            font=("Segoe UI", 13, "bold"),
+        ).grid(row=0, column=0, sticky="w", padx=14, pady=(12, 6))
+        report = tk.Text(window, wrap="word", padx=12, pady=10)
+        report.grid(row=1, column=0, sticky="nsew", padx=14, pady=6)
+        report.configure(state="disabled")
+        status = tk.StringVar(value=self._t("Press Start to read local adapter counters."))
+        ttk.Label(window, textvariable=status, style="Hint.TLabel").grid(
+            row=2, column=0, sticky="ew", padx=14, pady=4
+        )
+        controls = ttk.Frame(window)
+        controls.grid(row=3, column=0, sticky="e", padx=14, pady=12)
+        start = ttk.Button(controls, text=self._t("Start monitoring"))
+        start.pack(side="left", padx=(0, 8))
+        stop = ttk.Button(controls, text=self._t("Stop"), state="disabled")
+        stop.pack(side="left", padx=(0, 8))
+        ttk.Button(controls, text=self._t("Close"), command=window.destroy).pack(side="left")
+
+        previous = {"rows": None, "time": None}
+        running = {"value": False}
+
+        def show(value: str) -> None:
+            report.configure(state="normal")
+            report.delete("1.0", "end")
+            report.insert("1.0", value)
+            report.configure(state="disabled")
+
+        def poll_result(future) -> None:
+            if not window.winfo_exists():
+                return
+            if not future.done():
+                self.root.after(150, lambda: poll_result(future))
+                return
+            try:
+                rows = future.result()
+                now = time.monotonic()
+                rates = {}
+                if previous["rows"] is not None:
+                    rates = wifi_data_usage.calculate_rates(
+                        previous["rows"], rows, now - previous["time"]
+                    )
+                previous["rows"], previous["time"] = rows, now
+                show("\n\n".join(self._t(line) for line in wifi_data_usage.build_report(rows, rates)))
+                status.set(self._t("Sampling local adapter counters every 2 seconds."))
+            except Exception as error:
+                status.set(self._t("Could not read adapter counters."))
+                show(self._t("Data usage monitoring failed: {reason}").format(reason=error))
+                running["value"] = False
+                start.configure(state="normal")
+                stop.configure(state="disabled")
+                return
+            if running["value"] and window.winfo_exists():
+                self.root.after(2000, sample)
+
+        def sample() -> None:
+            if not running["value"] or not window.winfo_exists():
+                return
+            future = self.executor.submit(wifi_data_usage.read_adapter_counters)
+            poll_result(future)
+
+        def begin() -> None:
+            if running["value"]:
+                return
+            running["value"] = True
+            previous["rows"], previous["time"] = None, None
+            start.configure(state="disabled")
+            stop.configure(state="normal")
+            status.set(self._t("Taking the first local counter sample…"))
+            sample()
+
+        def halt() -> None:
+            running["value"] = False
+            start.configure(state="normal")
+            stop.configure(state="disabled")
+            status.set(self._t("Monitoring stopped. No history was saved."))
+
+        start.configure(command=begin)
+        stop.configure(command=halt)
+        window.bind("<Escape>", lambda _event: window.destroy())
+        window.grab_set()
