@@ -491,3 +491,28 @@ class WifiMixin:
         window.bind("<Escape>", lambda _event: window.destroy())
         window.grab_set()
         entry.focus_set()
+
+
+    def _show_wifi_security_advice(self, tree, nearby, parent) -> None:
+        selected = tree.selection()
+        if not selected:
+            messagebox.showinfo(
+                self._t("Select a network"),
+                self._t("Select a nearby network first."),
+                parent=parent,
+            )
+            return
+        try:
+            network = nearby[int(selected[0])]
+        except (ValueError, IndexError):
+            return
+        advice = site_wifi.wifi_security_advice(
+            network.authentication, network.encryption
+        )
+        messagebox.showinfo(
+            self._t("Security guidance: {name}").format(name=network.name),
+            "\\n\\n".join(advice) + "\\n\\n" + self._t(
+                "This is guidance from broadcast labels only, not a full security audit."
+            ),
+            parent=parent,
+        )
