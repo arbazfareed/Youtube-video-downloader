@@ -359,6 +359,9 @@ class UiMixin:
             label="Wi-Fi Adapter Performance Audit…", command=self.open_wifi_adapter_performance_audit,
         )
         self.tools_menu.add_command(
+            label="Wi-Fi Coverage Survey…", command=self.open_wifi_coverage_survey,
+        )
+        self.tools_menu.add_command(
             label="Local Network Device Change Alerts…", command=self.open_wifi_device_change_alerts,
         )
         self.tools_menu.add_command(
