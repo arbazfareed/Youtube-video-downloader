@@ -2031,3 +2031,120 @@ class WifiMixin:
         window.bind("<Escape>", lambda _event: window.destroy())
         window.grab_set()
         load()
+
+    def open_wifi_coverage_survey(self) -> None:
+        """Compare Wi-Fi signal at user-labelled rooms without collecting location data."""
+        import wifi_coverage_survey as coverage
+
+        if not site_wifi.is_supported():
+            messagebox.showinfo(
+                self._t("Not available here"),
+                self._t("Wi-Fi Coverage Survey is currently available on Windows only."),
+                parent=self.root,
+            )
+            return
+
+        window = tk.Toplevel(self.root)
+        window.title(self._t("Wi-Fi Coverage Survey"))
+        window.transient(self.root)
+        window.geometry("820x560")
+        window.minsize(620, 440)
+        window.columnconfigure(0, weight=1)
+        window.rowconfigure(2, weight=1)
+
+        ttk.Label(
+            window,
+            text=self._t("Measure signal strength in different rooms or positions"),
+            font=("Segoe UI", 13, "bold"),
+        ).grid(row=0, column=0, sticky="w", padx=14, pady=(12, 5))
+        ttk.Label(
+            window,
+            text=self._t("Enter a room name, stand in that location, then capture a sample. Repeat each location a few times for a more useful comparison. No GPS is used."),
+            wraplength=770,
+            style="Hint.TLabel",
+        ).grid(row=1, column=0, sticky="ew", padx=14, pady=(0, 8))
+
+        report = tk.Text(window, wrap="word", padx=12, pady=10)
+        report.grid(row=2, column=0, sticky="nsew", padx=14, pady=6)
+        report.configure(state="disabled")
+        status = tk.StringVar(value=self._t("Ready to measure the current Wi-Fi signal."))
+        ttk.Label(window, textvariable=status, style="Hint.TLabel").grid(
+            row=3, column=0, sticky="ew", padx=14, pady=4
+        )
+
+        controls = ttk.Frame(window)
+        controls.grid(row=4, column=0, sticky="ew", padx=14, pady=12)
+        controls.columnconfigure(1, weight=1)
+        ttk.Label(controls, text=self._t("Room / location")).grid(
+            row=0, column=0, sticky="w", padx=(0, 8)
+        )
+        location = tk.StringVar()
+        ttk.Entry(controls, textvariable=location, width=24).grid(
+            row=0, column=1, sticky="ew"
+        )
+        capture = ttk.Button(controls, text=self._t("Capture sample"))
+        capture.grid(row=0, column=2, padx=(8, 0))
+        clear = ttk.Button(controls, text=self._t("Clear survey"))
+        clear.grid(row=0, column=3, padx=(8, 0))
+        ttk.Button(controls, text=self._t("Close"), command=window.destroy).grid(
+            row=0, column=4, padx=(8, 0)
+        )
+
+        survey = coverage.WifiCoverageSurvey()
+
+        def show_report() -> None:
+            report.configure(state="normal")
+            report.delete("1.0", "end")
+            report.insert("1.0", "\n".join(survey.report_lines()))
+            report.configure(state="disabled")
+
+        def clear_survey() -> None:
+            survey.clear()
+            show_report()
+            status.set(self._t("Survey cleared. No samples are stored on disk."))
+
+        def capture_sample() -> None:
+            label = location.get().strip()
+            if not label:
+                messagebox.showinfo(
+                    self._t("Location required"),
+                    self._t("Enter a room or position name before capturing a sample."),
+                    parent=window,
+                )
+                return
+            capture.configure(state="disabled")
+            status.set(self._t("Reading current Wi-Fi signal in the background…"))
+            future = self.executor.submit(site_wifi.get_network_overview)
+
+            def poll() -> None:
+                if not window.winfo_exists():
+                    return
+                if not future.done():
+                    self.root.after(150, poll)
+                    return
+                capture.configure(state="normal")
+                try:
+                    overview = future.result()
+                    if str(overview.state).casefold() != "connected":
+                        raise ValueError("This PC is not connected to Wi-Fi.")
+                    sample = survey.add_sample(
+                        label, overview.signal, overview.connected_ssid
+                    )
+                    status.set(self._t("Captured {signal}% at {location}.").format(
+                        signal=sample.signal_percent, location=sample.location
+                    ))
+                    show_report()
+                except Exception as error:
+                    status.set(self._t("Could not capture a Wi-Fi signal sample."))
+                    messagebox.showerror(
+                        self._t("Wi-Fi sample unavailable"), str(error), parent=window
+                    )
+
+            self.root.after(150, poll)
+
+        capture.configure(command=capture_sample)
+        clear.configure(command=clear_survey)
+        window.bind("<Escape>", lambda _event: window.destroy())
+        window.grab_set()
+        show_report()
+
