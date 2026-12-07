@@ -10,7 +10,7 @@ CHANNELS_5_GHZ = (36, 40, 44, 48, 149, 153, 157, 161)
 
 
 def _channel(value: object) -> int | None:
-    match = re.search(r"\\b(\\d{1,3})\\b", str(value or ""))
+    match = re.search(r"\b(\d{1,3})\b", str(value or ""))
     if not match:
         return None
     number = int(match.group(1))
@@ -18,7 +18,7 @@ def _channel(value: object) -> int | None:
 
 
 def _signal_weight(value: object) -> float:
-    match = re.search(r"(\\d{1,3})\\s*%", str(value or ""))
+    match = re.search(r"(\d{1,3})\s*%", str(value or ""))
     if not match:
         return 1.0
     return max(0.5, min(1.0, int(match.group(1)) / 100))
