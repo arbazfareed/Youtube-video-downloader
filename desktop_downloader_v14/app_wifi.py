@@ -1075,7 +1075,7 @@ class WifiMixin:
                 try:
                     result = future.result()
                     lines = wifi_internet_health.build_report(result)
-                    show_report("\\n\\n".join(self._t(line) for line in lines))
+                    show_report("\n\n".join(self._t(line) for line in lines))
                     status.set(self._t("Check complete. Results are advisory."))
                 except Exception as error:
                     status.set(self._t("Health check could not complete."))
