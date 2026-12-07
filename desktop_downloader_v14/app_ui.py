@@ -362,6 +362,9 @@ class UiMixin:
             label="Wi-Fi Coverage Survey…", command=self.open_wifi_coverage_survey,
         )
         self.tools_menu.add_command(
+            label="Wi-Fi Roaming Monitor…", command=self.open_wifi_roaming_monitor,
+        )
+        self.tools_menu.add_command(
             label="Local Network Device Change Alerts…", command=self.open_wifi_device_change_alerts,
         )
         self.tools_menu.add_command(
