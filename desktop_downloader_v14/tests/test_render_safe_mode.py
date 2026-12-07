@@ -257,6 +257,12 @@ class BrowserModeTests(unittest.TestCase):
 
 
 class NoBrowserTests(unittest.TestCase):
+    def test_pre_cancelled_browser_request_stops_before_browser_discovery(self):
+        with mock.patch("site_scraper.find_browser", side_effect=AssertionError("browser discovery should not run")):
+            with self.assertRaises(site_scraper.ScrapeError) as ctx:
+                site_scraper.render_with_browser("https://example.com/", cancelled=lambda: True)
+        self.assertEqual(ctx.exception.reason, "cancelled")
+
     def test_missing_browser_is_explained(self):
         with mock.patch("site_scraper.find_browser", return_value=None):
             with self.assertRaises(site_scraper.ScrapeError) as ctx:
