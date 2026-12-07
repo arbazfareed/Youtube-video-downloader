@@ -22,6 +22,9 @@ class WifiNetwork:
     authentication: str = ""
     cipher: str = ""
     connected: bool = False
+    connection_mode: str = ""
+    network_broadcast: str = ""
+    auto_switch: str = ""
 
 
 @dataclass
@@ -100,6 +103,9 @@ def get_network_overview() -> WifiOverview:
             authentication=profile.get("authentication", ""),
             cipher=profile.get("cipher", ""),
             connected=connected and name.casefold() == ssid.casefold(),
+            connection_mode=profile.get("connection mode", ""),
+            network_broadcast=profile.get("network broadcast", ""),
+            auto_switch=profile.get("autoswitch", profile.get("auto switch", "")),
         ))
 
     return WifiOverview(

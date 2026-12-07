@@ -1890,3 +1890,74 @@ class WifiMixin:
         window.bind("<Escape>", lambda _event: close_window())
         window.grab_set()
         start()
+
+
+    def open_wifi_auto_connect_privacy_audit(self) -> None:
+        """Review saved-profile auto-connect and hidden-network behavior without changing settings."""
+        import wifi_profile_privacy_audit as audit
+
+        if not site_wifi.is_supported():
+            messagebox.showinfo(
+                self._t("Not available here"),
+                self._t("Wi-Fi Auto-Connect Privacy Audit is currently available on Windows only."),
+                parent=self.root,
+            )
+            return
+
+        window = tk.Toplevel(self.root)
+        window.title(self._t("Wi-Fi Auto-Connect Privacy Audit"))
+        window.transient(self.root)
+        window.geometry("820x560")
+        window.minsize(620, 440)
+        window.columnconfigure(0, weight=1)
+        window.rowconfigure(1, weight=1)
+        ttk.Label(
+            window,
+            text=self._t("Review when Windows may automatically join saved Wi-Fi networks"),
+            font=("Segoe UI", 13, "bold"),
+        ).grid(row=0, column=0, sticky="w", padx=14, pady=(12, 6))
+        report = tk.Text(window, wrap="word", padx=12, pady=10)
+        report.grid(row=1, column=0, sticky="nsew", padx=14, pady=6)
+        report.configure(state="disabled")
+        status = tk.StringVar(value=self._t("Ready to inspect saved Wi-Fi profile settings."))
+        ttk.Label(window, textvariable=status, style="Hint.TLabel").grid(
+            row=2, column=0, sticky="ew", padx=14, pady=4
+        )
+        controls = ttk.Frame(window)
+        controls.grid(row=3, column=0, sticky="e", padx=14, pady=12)
+        refresh = ttk.Button(controls, text=self._t("Refresh"))
+        refresh.pack(side="left", padx=(0, 8))
+        ttk.Button(controls, text=self._t("Close"), command=window.destroy).pack(side="left")
+
+        def show(value: str) -> None:
+            report.configure(state="normal")
+            report.delete("1.0", "end")
+            report.insert("1.0", value)
+            report.configure(state="disabled")
+
+        def load() -> None:
+            refresh.configure(state="disabled")
+            status.set(self._t("Reading saved profile settings in the background…"))
+            future = self.executor.submit(site_wifi.get_network_overview)
+
+            def poll() -> None:
+                if not window.winfo_exists():
+                    return
+                if not future.done():
+                    self.root.after(150, poll)
+                    return
+                refresh.configure(state="normal")
+                try:
+                    overview = future.result()
+                    findings = audit.audit_profiles(overview.networks)
+                    show("\\n".join(audit.build_report(findings)))
+                    status.set(self._t("Profiles reviewed: {count}").format(count=len(findings)))
+                except Exception as error:
+                    status.set(self._t("Could not read saved profile settings."))
+                    show(str(error))
+            self.root.after(150, poll)
+
+        refresh.configure(command=load)
+        window.bind("<Escape>", lambda _event: window.destroy())
+        window.grab_set()
+        load()
