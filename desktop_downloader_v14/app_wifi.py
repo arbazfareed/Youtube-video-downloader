@@ -338,7 +338,16 @@ class WifiMixin:
             footer, text=self._t("Recovery help"),
             command=lambda: self._show_wifi_recovery_help(tree, nearby, window),
         ).pack(side="right", padx=(8, 0))
-        ttk.Button(footer, text=self._t("Check my Wi-Fi password"), command=self.open_wifi_password_audit).pack(side="right", padx=(8, 0))\n        ttk.Button(footer, text=self._t("Security advice"), command=lambda: self._show_wifi_security_advice(tree, nearby, window)).pack(side="right", padx=(8, 0))
+        ttk.Button(
+            footer,
+            text=self._t("Check my Wi-Fi password"),
+            command=self.open_wifi_password_audit,
+        ).pack(side="right", padx=(8, 0))
+        ttk.Button(
+            footer,
+            text=self._t("Security advice"),
+            command=lambda: self._show_wifi_security_advice(tree, nearby, window),
+        ).pack(side="right", padx=(8, 0))
         ttk.Button(footer, text=self._t("Connection details"), command=self.open_wifi_manager).pack(side="right", padx=(8, 0))
         ttk.Button(footer, text=self._t("Close"), command=window.destroy).pack(side="right")
 
