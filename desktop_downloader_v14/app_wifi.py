@@ -1961,3 +1961,73 @@ class WifiMixin:
         window.bind("<Escape>", lambda _event: window.destroy())
         window.grab_set()
         load()
+
+
+    def open_wifi_adapter_performance_audit(self) -> None:
+        """Inspect driver-exposed adapter performance settings without changing them."""
+        import wifi_adapter_performance_audit as audit
+
+        if not site_wifi.is_supported():
+            messagebox.showinfo(
+                self._t("Not available here"),
+                self._t("Wi-Fi Adapter Performance Audit is currently available on Windows only."),
+                parent=self.root,
+            )
+            return
+
+        window = tk.Toplevel(self.root)
+        window.title(self._t("Wi-Fi Adapter Performance Audit"))
+        window.transient(self.root)
+        window.geometry("820x560")
+        window.minsize(620, 440)
+        window.columnconfigure(0, weight=1)
+        window.rowconfigure(1, weight=1)
+        ttk.Label(
+            window,
+            text=self._t("Review adapter power, roaming, preferred-band, and transmit-power settings"),
+            font=("Segoe UI", 13, "bold"),
+        ).grid(row=0, column=0, sticky="w", padx=14, pady=(12, 6))
+        report = tk.Text(window, wrap="word", padx=12, pady=10)
+        report.grid(row=1, column=0, sticky="nsew", padx=14, pady=6)
+        report.configure(state="disabled")
+        status = tk.StringVar(value=self._t("Ready to inspect network adapter settings."))
+        ttk.Label(window, textvariable=status, style="Hint.TLabel").grid(
+            row=2, column=0, sticky="ew", padx=14, pady=4
+        )
+        controls = ttk.Frame(window)
+        controls.grid(row=3, column=0, sticky="e", padx=14, pady=12)
+        refresh = ttk.Button(controls, text=self._t("Refresh"))
+        refresh.pack(side="left", padx=(0, 8))
+        ttk.Button(controls, text=self._t("Close"), command=window.destroy).pack(side="left")
+
+        def show(value: str) -> None:
+            report.configure(state="normal")
+            report.delete("1.0", "end")
+            report.insert("1.0", value)
+            report.configure(state="disabled")
+
+        def load() -> None:
+            refresh.configure(state="disabled")
+            status.set(self._t("Reading adapter settings in the background…"))
+            future = self.executor.submit(audit.read_adapter_settings)
+
+            def poll() -> None:
+                if not window.winfo_exists():
+                    return
+                if not future.done():
+                    self.root.after(150, poll)
+                    return
+                refresh.configure(state="normal")
+                try:
+                    adapters = future.result()
+                    show("\\n".join(audit.build_report(adapters)))
+                    status.set(self._t("Adapters reviewed: {count}").format(count=len(adapters)))
+                except Exception as error:
+                    status.set(self._t("Could not read adapter settings."))
+                    show(str(error))
+            self.root.after(150, poll)
+
+        refresh.configure(command=load)
+        window.bind("<Escape>", lambda _event: window.destroy())
+        window.grab_set()
+        load()
