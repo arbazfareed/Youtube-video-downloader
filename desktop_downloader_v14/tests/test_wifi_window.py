@@ -163,7 +163,7 @@ class WifiWindowTests(unittest.TestCase):
                 saved_on_this_pc=False,
             ),
         ]
-        with mock.patch.object(site_wifi, "is_supported", return_value=True), \\
+        with mock.patch.object(site_wifi, "is_supported", return_value=True), \
                 mock.patch.object(site_wifi, "scan_nearby_networks", return_value=nearby):
             self.app.open_wifi_finder()
             dialog = [
