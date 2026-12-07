@@ -43,6 +43,29 @@ SSID 3 :
 
 
 class NearbyWifiParserTests(unittest.TestCase):
+    def test_password_audit_reports_character_counts_without_returning_secret(self):
+        secret = "Abcdefghijk123! "
+        result = site_wifi.audit_wifi_password(secret)
+        self.assertEqual(result["length"], len(secret))
+        self.assertEqual(result["uppercase"], 1)
+        self.assertEqual(result["lowercase"], 10)
+        self.assertEqual(result["digits"], 3)
+        self.assertEqual(result["symbols"], 1)
+        self.assertEqual(result["whitespace"], 1)
+        self.assertNotIn("password", result)
+        self.assertNotIn(secret, repr(result))
+
+    def test_password_audit_flags_common_patterns_and_short_passwords(self):
+        result = site_wifi.audit_wifi_password("password123")
+        self.assertEqual(result["strength"], "Weak")
+        self.assertTrue(any("common" in warning for warning in result["warnings"]))
+
+    def test_security_advice_uses_broadcast_metadata_without_claiming_full_audit(self):
+        open_advice = site_wifi.wifi_security_advice("Open", "None")
+        self.assertTrue(any("unencrypted" in item for item in open_advice))
+        secure_advice = site_wifi.wifi_security_advice("WPA2-Personal", "CCMP")
+        self.assertTrue(any("reasonable baseline" in item for item in secure_advice))
+
     def test_parses_nearby_networks_security_signal_channels_and_bssids(self):
         networks = site_wifi.parse_nearby_networks(
             NETSH_NEARBY_OUTPUT, ["home network"]
@@ -79,14 +102,17 @@ class NearbyWifiParserTests(unittest.TestCase):
     def test_scanner_reads_profile_names_and_broadcast_metadata_only(self):
         with mock.patch.object(site_wifi, "is_supported", return_value=True), \
                 mock.patch.object(site_wifi, "list_profile_names", return_value=["Home Network"]), \
-                mock.patch.object(
-                    site_wifi, "_run", return_value=NETSH_NEARBY_OUTPUT
-                ) as run:
+                mock.patch.object(site_wifi, "_run", side_effect=[
+                    NETSH_NEARBY_OUTPUT, "    Key Content            : never-display-this-secret"
+                ]) as run:
             networks = site_wifi.scan_nearby_networks()
 
         self.assertEqual(len(networks), 3)
-        run.assert_called_once_with(["wlan", "show", "networks", "mode=bssid"])
-        self.assertNotIn("key=clear", run.call_args.args[0])
+        self.assertEqual(run.call_args_list[0].args[0], ["wlan", "show", "networks", "mode=bssid"])
+        self.assertEqual(run.call_args_list[1].args[0], ["wlan", "show", "profile", "name=Home Network", "key=clear"])
+        self.assertTrue(networks[0].saved_password_available)
+        self.assertFalse(networks[1].saved_password_available)
+        self.assertNotIn("never-display-this-secret", repr(networks))
         self.assertFalse(any(hasattr(network, "password") for network in networks))
 
     def test_scanner_refuses_non_windows_platform(self):

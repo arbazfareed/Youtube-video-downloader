@@ -266,7 +266,7 @@ class WifiMixin:
             return
 
         window = tk.Toplevel(self.root)
-        window.title(self._t("Smart Wi-Fi Password Finder"))
+        window.title(self._t("Wi-Fi & Home IT Assistant"))
         window.transient(self.root)
         window.geometry("940x570")
         window.minsize(720, 440)
@@ -275,7 +275,7 @@ class WifiMixin:
 
         ttk.Label(
             window,
-            text=self._t("Nearby Wi-Fi networks"),
+            text=self._t("Wi-Fi & Home IT Assistant — nearby networks"),
             font=("Segoe UI", 13, "bold"),
         ).grid(row=0, column=0, sticky="w", padx=14, pady=(12, 3))
         ttk.Label(
@@ -296,7 +296,7 @@ class WifiMixin:
         headings = (
             ("network", "Network"), ("security", "Security"),
             ("encryption", "Encryption"), ("signal", "Signal"),
-            ("channel", "Channel"), ("saved", "Saved here?"),
+            ("channel", "Channel"), ("saved", "Password status"),
             ("bssid", "Access point"),
         )
         for column, label in headings:
@@ -336,8 +336,19 @@ class WifiMixin:
         ).pack(side="right", padx=(8, 0))
         ttk.Button(
             footer, text=self._t("Recovery help"),
-            command=lambda: self._show_wifi_recovery_help(tree, window),
+            command=lambda: self._show_wifi_recovery_help(tree, nearby, window),
         ).pack(side="right", padx=(8, 0))
+        ttk.Button(
+            footer,
+            text=self._t("Check my Wi-Fi password"),
+            command=self.open_wifi_password_audit,
+        ).pack(side="right", padx=(8, 0))
+        ttk.Button(
+            footer,
+            text=self._t("Security advice"),
+            command=lambda: self._show_wifi_security_advice(tree, nearby, window),
+        ).pack(side="right", padx=(8, 0))
+        ttk.Button(footer, text=self._t("Connection details"), command=self.open_wifi_manager).pack(side="right", padx=(8, 0))
         ttk.Button(footer, text=self._t("Close"), command=window.destroy).pack(side="right")
 
         nearby: list[site_wifi.WifiNearbyNetwork] = []
@@ -353,7 +364,14 @@ class WifiMixin:
                 )).casefold()
                 if query and query not in searchable:
                     continue
-                saved_label = self._t("Yes") if network.saved_on_this_pc else self._t("No")
+                if network.saved_password_available is True:
+                    saved_label = self._t("Saved password found on this PC (hidden)")
+                elif network.saved_password_available is None and network.saved_on_this_pc:
+                    saved_label = self._t("Saved profile found; password not verified")
+                elif network.saved_on_this_pc:
+                    saved_label = self._t("Saved profile found; no stored password key")
+                else:
+                    saved_label = self._t("Not saved on this PC")
                 tree.insert(
                     "", "end", iid=str(index),
                     values=(
@@ -409,7 +427,7 @@ class WifiMixin:
         window.grab_set()
         scan()
 
-    def _show_wifi_recovery_help(self, tree, parent) -> None:
+    def _show_wifi_recovery_help(self, tree, nearby, parent) -> None:
         selected = tree.selection()
         if not selected:
             messagebox.showinfo(
@@ -420,17 +438,103 @@ class WifiMixin:
             return
         values = tree.item(selected[0], "values")
         network_name = str(values[0]) if values else self._t("Selected network")
-        saved_here = len(values) > 5 and str(values[5]) == self._t("Yes")
+        try:
+            selected_network = nearby[int(selected[0])]
+            saved_here = selected_network.saved_password_available is True
+        except (ValueError, IndexError):
+            saved_here = False
         if saved_here:
             message = self._t(
-                "This network has a saved profile on this computer. Open Saved passwords to reveal it locally after selecting the matching network."
+                "A saved Wi-Fi password was found in this computer’s local profile. The scanner will not display it. If you own or are authorized to manage this network, use the separate Saved Wi-Fi passwords window for an intentional local reveal."
             )
         else:
             message = self._t(
-                "This computer has no saved profile for this network. Its password is not broadcast over Wi-Fi, so it cannot be recovered from the network name or signal. Ask the network owner, check the router label or ISP app, or use authorized router administrator access to change it. Do not try password dictionaries against nearby networks."
+                "No locally stored password was verified for this network. Wi-Fi broadcasts do not expose password length, characters, or the password itself. Ask the network owner, check the router label or ISP app, or use authorized router administrator access to change it."
             )
         messagebox.showinfo(
             self._t("Recovery options: {name}").format(name=network_name),
             message,
+            parent=parent,
+        )
+
+
+    def open_wifi_password_audit(self) -> None:
+        """Check a password supplied by its owner; keep it masked and local."""
+        window = tk.Toplevel(self.root)
+        window.title(self._t("Local Wi-Fi password check"))
+        window.transient(self.root)
+        window.geometry("560x390")
+        window.minsize(480, 330)
+        window.columnconfigure(0, weight=1)
+        ttk.Label(
+            window,
+            text=self._t("Check a password you own or are authorized to assess"),
+            font=("Segoe UI", 12, "bold"),
+            wraplength=520,
+        ).grid(row=0, column=0, sticky="w", padx=14, pady=(14, 6))
+        ttk.Label(
+            window,
+            text=self._t("The password is analyzed locally only. It is not sent, saved, logged, or shown in the report."),
+            wraplength=520,
+            style="Hint.TLabel",
+        ).grid(row=1, column=0, sticky="w", padx=14, pady=(0, 10))
+        secret = tk.StringVar()
+        entry = ttk.Entry(window, textvariable=secret, show="•")
+        entry.grid(row=2, column=0, sticky="ew", padx=14, pady=4)
+        report = tk.StringVar(value=self._t("Enter a password to see its length, character counts, and strength estimate."))
+        ttk.Label(window, textvariable=report, justify="left", wraplength=520).grid(
+            row=3, column=0, sticky="nw", padx=14, pady=12
+        )
+
+        def analyze() -> None:
+            value = secret.get()
+            if not value:
+                report.set(self._t("Enter a password first."))
+                return
+            result = site_wifi.audit_wifi_password(value)
+            lines = [
+                self._t("Strength: {value}").format(value=result["strength"]),
+                self._t("Length: {value} characters").format(value=result["length"]),
+                self._t("Uppercase: {value}").format(value=result["uppercase"]),
+                self._t("Lowercase: {value}").format(value=result["lowercase"]),
+                self._t("Digits: {value}").format(value=result["digits"]),
+                self._t("Symbols: {value}").format(value=result["symbols"]),
+                self._t("Whitespace: {value}").format(value=result["whitespace"]),
+                self._t("Estimated entropy: {value} bits (rough heuristic)").format(value=result["estimated_entropy_bits"]),
+            ]
+            lines.extend(self._t("Advice: {value}").format(value=item) for item in result["warnings"])
+            report.set("\n".join(lines))
+            secret.set("")
+
+        buttons = ttk.Frame(window)
+        buttons.grid(row=4, column=0, sticky="e", padx=14, pady=12)
+        ttk.Button(buttons, text=self._t("Analyze locally"), command=analyze).pack(side="left", padx=(0, 8))
+        ttk.Button(buttons, text=self._t("Close"), command=window.destroy).pack(side="left")
+        window.bind("<Escape>", lambda _event: window.destroy())
+        window.grab_set()
+        entry.focus_set()
+
+
+    def _show_wifi_security_advice(self, tree, nearby, parent) -> None:
+        selected = tree.selection()
+        if not selected:
+            messagebox.showinfo(
+                self._t("Select a network"),
+                self._t("Select a nearby network first."),
+                parent=parent,
+            )
+            return
+        try:
+            network = nearby[int(selected[0])]
+        except (ValueError, IndexError):
+            return
+        advice = site_wifi.wifi_security_advice(
+            network.authentication, network.encryption
+        )
+        messagebox.showinfo(
+            self._t("Security guidance: {name}").format(name=network.name),
+            "\n\n".join(advice) + "\n\n" + self._t(
+                "This is guidance from broadcast labels only, not a full security audit."
+            ),
             parent=parent,
         )

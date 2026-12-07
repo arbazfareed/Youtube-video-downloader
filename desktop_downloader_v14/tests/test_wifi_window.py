@@ -152,6 +152,7 @@ class WifiWindowTests(unittest.TestCase):
                 channel="36",
                 bssids=("10:20:30:40:50:60",),
                 saved_on_this_pc=True,
+                saved_password_available=True,
             ),
             site_wifi.WifiNearbyNetwork(
                 name="Cafe Guest",
@@ -180,9 +181,9 @@ class WifiWindowTests(unittest.TestCase):
             )
             rows = [tree.item(item, "values") for item in tree.get_children()]
             self.assertEqual(rows[0][0], "Home Network")
-            self.assertEqual(rows[0][5], "Yes")
+            self.assertEqual(rows[0][5], "Saved password found on this PC (hidden)")
             self.assertEqual(rows[1][0], "Cafe Guest")
-            self.assertEqual(rows[1][5], "No")
+            self.assertEqual(rows[1][5], "Not saved on this PC")
 
 if __name__ == "__main__":
     unittest.main()
