@@ -180,9 +180,9 @@ class WifiWindowTests(unittest.TestCase):
             )
             rows = [tree.item(item, "values") for item in tree.get_children()]
             self.assertEqual(rows[0][0], "Home Network")
-            self.assertEqual(rows[0][5], "Yes")
+            self.assertEqual(rows[0][5], "Saved profile available (hidden)")
             self.assertEqual(rows[1][0], "Cafe Guest")
-            self.assertEqual(rows[1][5], "No")
+            self.assertEqual(rows[1][5], "Not saved on this PC")
 
 if __name__ == "__main__":
     unittest.main()
