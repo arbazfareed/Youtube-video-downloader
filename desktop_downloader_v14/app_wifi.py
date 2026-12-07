@@ -1734,3 +1734,157 @@ class WifiMixin:
             read_snapshot(done)
         baseline_button.configure(command=capture); compare_button.configure(command=compare)
         window.bind("<Escape>",lambda _event:window.destroy()); window.grab_set(); capture()
+
+
+
+    def open_wifi_connection_security_monitor(self) -> None:
+        """Monitor this PC's active Wi-Fi connection and trusted security baseline."""
+        import wifi_connection_security_monitor as monitor
+        import wifi_evil_twin_detection as trusted_store
+
+        if not site_wifi.is_supported():
+            messagebox.showinfo(
+                self._t("Not available here"),
+                self._t("The Wi-Fi Connection Security Monitor is currently available on Windows only."),
+                parent=self.root,
+            )
+            return
+
+        window = tk.Toplevel(self.root)
+        window.title(self._t("Wi-Fi Connection Security Monitor"))
+        window.transient(self.root)
+        window.geometry("880x590")
+        window.minsize(680, 460)
+        window.columnconfigure(0, weight=1)
+        window.rowconfigure(1, weight=1)
+
+        ttk.Label(
+            window,
+            text=self._t("Monitor the Wi-Fi connection used by this PC"),
+            font=("Segoe UI", 13, "bold"),
+        ).grid(row=0, column=0, sticky="w", padx=14, pady=(12, 4))
+        report = tk.Text(window, wrap="word", padx=12, pady=10)
+        report.grid(row=1, column=0, sticky="nsew", padx=14, pady=6)
+        report.configure(state="disabled")
+        status = tk.StringVar(value=self._t("Start monitoring to inspect the current connection."))
+        ttk.Label(window, textvariable=status, style="Hint.TLabel").grid(
+            row=2, column=0, sticky="ew", padx=14, pady=4
+        )
+        controls = ttk.Frame(window)
+        controls.grid(row=3, column=0, sticky="e", padx=14, pady=12)
+        start_button = ttk.Button(controls, text=self._t("Start monitoring"))
+        start_button.pack(side="left", padx=(0, 8))
+        stop_button = ttk.Button(controls, text=self._t("Stop"), state="disabled")
+        stop_button.pack(side="left", padx=(0, 8))
+        trust_button = ttk.Button(controls, text=self._t("Trust current connection"), state="disabled")
+        trust_button.pack(side="left", padx=(0, 8))
+        ttk.Button(controls, text=self._t("Close"), command=window.destroy).pack(side="left")
+        state = {
+            "active": False,
+            "pending": False,
+            "after_id": None,
+            "monitor": monitor.WifiConnectionSecurityMonitor(),
+            "snapshot": None,
+        }
+
+        def show(lines):
+            report.configure(state="normal")
+            report.delete("1.0", "end")
+            report.insert("1.0", "\n\n".join(lines))
+            report.configure(state="disabled")
+
+        def poll_future(future):
+            if not window.winfo_exists():
+                return
+            if not future.done():
+                self.root.after(150, lambda: poll_future(future))
+                return
+            state["pending"] = False
+            try:
+                overview = future.result()
+                snapshot = monitor.snapshot_from_overview(overview)
+                state["snapshot"] = snapshot
+                findings = state["monitor"].observe(
+                    snapshot, trusted_store.load_trusted_networks()
+                )
+                show(state["monitor"].report_lines())
+                if not snapshot.connected:
+                    status.set(self._t("This PC is not currently connected to Wi-Fi."))
+                elif findings:
+                    status.set(self._t("Check complete. Review the trusted-baseline warnings below."))
+                else:
+                    status.set(self._t("Check complete. No trusted-baseline issue was identified."))
+                trust_button.configure(state="normal" if snapshot.connected and snapshot.ssid and snapshot.bssid else "disabled")
+            except Exception as error:
+                status.set(self._t("Could not read the current Wi-Fi connection."))
+                show([self._t("Connection check failed: {reason}").format(reason=error)])
+            if state["active"] and window.winfo_exists():
+                state["after_id"] = self.root.after(15000, check_now)
+
+        def check_now():
+            if not state["active"] or state["pending"] or not window.winfo_exists():
+                return
+            state["pending"] = True
+            status.set(self._t("Reading connected Wi-Fi metadata in the background…"))
+            future = self.executor.submit(site_wifi.get_network_overview)
+            self.root.after(150, lambda: poll_future(future))
+
+        def start():
+            if state["active"]:
+                return
+            state["active"] = True
+            start_button.configure(state="disabled")
+            stop_button.configure(state="normal")
+            status.set(self._t("Monitoring every 15 seconds while this window remains open."))
+            check_now()
+
+        def stop():
+            state["active"] = False
+            if state["after_id"] is not None:
+                try:
+                    self.root.after_cancel(state["after_id"])
+                except tk.TclError:
+                    pass
+                state["after_id"] = None
+            start_button.configure(state="normal")
+            stop_button.configure(state="disabled")
+            status.set(self._t("Monitoring stopped. The event history remains visible until this window closes."))
+
+        def trust_current():
+            snapshot = state["snapshot"]
+            if snapshot is None or not snapshot.connected or not snapshot.ssid or not snapshot.bssid:
+                return
+            approved = messagebox.askyesno(
+                self._t("Trust this connected access point?"),
+                self._t("Save {ssid} ({bssid}) as an approved access point on this computer? Continue only if you own or independently verified this network.").format(
+                    ssid=snapshot.ssid, bssid=snapshot.bssid
+                ),
+                parent=window,
+            )
+            if not approved:
+                return
+            try:
+                trusted_store.trust_network(type("ConnectedNetwork", (), {
+                    "name": snapshot.ssid,
+                    "bssids": (snapshot.bssid,),
+                    "authentication": snapshot.authentication,
+                    "encryption": snapshot.cipher,
+                })())
+                status.set(self._t("Trusted baseline saved locally. Checking the connection again…"))
+                state["monitor"] = monitor.WifiConnectionSecurityMonitor()
+                check_now()
+            except Exception as error:
+                messagebox.showerror(self._t("Could not save trusted baseline"), str(error), parent=window)
+
+        start_button.configure(command=start)
+        stop_button.configure(command=stop)
+        trust_button.configure(command=trust_current)
+
+        def close_window():
+            stop()
+            window.destroy()
+
+        window.protocol("WM_DELETE_WINDOW", close_window)
+        window.bind("<Escape>", lambda _event: close_window())
+        window.grab_set()
+        start()
