@@ -524,6 +524,68 @@ class PlatformLayoutTests(unittest.TestCase):
         self.assertEqual(site_scraper._PRICE.search("12.50 EUR").group(0), "12.50 EUR")
 
 
+class NumberedPaginationTests(unittest.TestCase):
+    """Sites that show page numbers (1 2 3 ...) with no "next"/">" text and no rel="next" at all -
+    only the current page is marked, usually with a "current"/"active" class."""
+
+    def parse(self, html):
+        return site_scraper.parse_page(html, "https://x.test/listing")
+
+    def test_follows_a_numbered_pager_with_no_next_text(self):
+        html = (
+            '<html><body><main><ul class="products"><li><a href="/p/1">Widget 1</a></li></ul>'
+            '<nav class="pagination"><span class="page-item current">1</span>'
+            '<a class="page-item" href="/listing?page=2">2</a>'
+            '<a class="page-item" href="/listing?page=3">3</a></nav></main></body></html>'
+        )
+        page = self.parse(html)
+        self.assertEqual(page.next_url, "https://x.test/listing?page=2")
+
+    def test_picks_the_page_right_after_the_current_one_not_the_last(self):
+        html = (
+            '<html><body><main><p>listing</p>'
+            '<ul class="pager">'
+            '<li><a href="?page=1">1</a></li>'
+            '<li><span class="active">2</span></li>'
+            '<li><a href="?page=3">3</a></li>'
+            '<li><a href="?page=4">4</a></li>'
+            '</ul></main></body></html>'
+        )
+        page = self.parse(html)
+        self.assertEqual(page.next_url, "https://x.test/listing?page=3")
+
+    def test_falls_back_to_the_smallest_linked_number_when_nothing_is_marked_current(self):
+        """Page 1 is often plain text with no class of its own when you're already on it."""
+        html = (
+            '<html><body><main><p>listing</p>'
+            '<div class="pagination-wrap"><span>1</span>'
+            '<a href="?page=2">2</a><a href="?page=3">3</a></div>'
+            '</main></body></html>'
+        )
+        page = self.parse(html)
+        self.assertEqual(page.next_url, "https://x.test/listing?page=2")
+
+    def test_ignores_numbers_outside_a_pagination_looking_container(self):
+        """A price, a product count or a year must never be mistaken for a page link."""
+        html = (
+            '<html><body><main><ul class="products">'
+            '<li><a href="/p/1">Widget</a><span>$19</span></li>'
+            '<li><a href="/p/2">Gadget</a><span>$25</span></li>'
+            '</ul></main></body></html>'
+        )
+        page = self.parse(html)
+        self.assertEqual(page.next_url, "")
+
+    def test_rel_next_and_next_text_still_win_over_the_numbered_fallback(self):
+        html = (
+            '<html><head><link rel="next" href="/listing?page=7"></head><body><main><p>listing</p>'
+            '<nav class="pagination"><span class="current">1</span>'
+            '<a href="?page=2">2</a></nav></main></body></html>'
+        )
+        page = self.parse(html)
+        self.assertEqual(page.next_url, "https://x.test/listing?page=7")
+
+
 class DiscoveryUnitTests(unittest.TestCase):
     def test_urls_are_normalised_and_tracking_removed(self):
         import site_discovery as d
