@@ -151,7 +151,8 @@ class WifiWindowTests(unittest.TestCase):
                 signal="92%",
                 channel="36",
                 bssids=("10:20:30:40:50:60",),
-                saved_on_this_pc=True,\n                saved_password_available=True,
+                saved_on_this_pc=True,
+                saved_password_available=True,
             ),
             site_wifi.WifiNearbyNetwork(
                 name="Cafe Guest",
