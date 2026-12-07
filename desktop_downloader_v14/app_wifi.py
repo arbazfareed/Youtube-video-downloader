@@ -1579,3 +1579,106 @@ class WifiMixin:
         window.bind("<Escape>", lambda _event: window.destroy())
         window.grab_set()
         scan()
+
+
+
+
+    def open_wifi_device_change_alerts(self) -> None:
+        """Compare two manually captured snapshots of this PC's ARP cache."""
+        import wifi_device_inventory
+        import wifi_device_change_alerts as change_alerts
+
+        window = tk.Toplevel(self.root)
+        window.title(self._t("Local Network Device Change Alerts"))
+        window.transient(self.root)
+        window.geometry("820x540")
+        window.minsize(620, 420)
+        window.columnconfigure(0, weight=1)
+        window.rowconfigure(1, weight=1)
+
+        ttk.Label(
+            window,
+            text=self._t("Compare local network device snapshots"),
+            font=("Segoe UI", 13, "bold"),
+        ).grid(row=0, column=0, sticky="w", padx=14, pady=(12, 4))
+        ttk.Label(
+            window,
+            text=self._t(
+                "This reads only this PC's existing ARP cache. A new entry is not proof of an intruder, and missing entries may simply be sleeping or unobserved devices."
+            ),
+            wraplength=780,
+            style="Hint.TLabel",
+        ).grid(row=0, column=0, sticky="ew", padx=14, pady=(42, 8))
+
+        report = tk.Text(window, wrap="word", padx=12, pady=10)
+        report.grid(row=1, column=0, sticky="nsew", padx=14, pady=6)
+        report.configure(state="disabled")
+        status = tk.StringVar(value=self._t("Capture a baseline to begin."))
+        ttk.Label(window, textvariable=status, style="Hint.TLabel").grid(
+            row=2, column=0, sticky="ew", padx=14, pady=4
+        )
+        controls = ttk.Frame(window)
+        controls.grid(row=3, column=0, sticky="e", padx=14, pady=12)
+        capture_button = ttk.Button(controls, text=self._t("Capture baseline"))
+        capture_button.pack(side="left", padx=(0, 8))
+        compare_button = ttk.Button(controls, text=self._t("Compare current snapshot"), state="disabled")
+        compare_button.pack(side="left", padx=(0, 8))
+        ttk.Button(controls, text=self._t("Close"), command=window.destroy).pack(side="left")
+        state = {"baseline": None}
+
+        def show(lines):
+            report.configure(state="normal")
+            report.delete("1.0", "end")
+            report.insert("1.0", "\n\n".join(lines))
+            report.configure(state="disabled")
+
+        def read_snapshot(on_success):
+            capture_button.configure(state="disabled")
+            compare_button.configure(state="disabled")
+            status.set(self._t("Reading this PC's ARP cache in the background…"))
+            future = self.executor.submit(wifi_device_inventory.read_local_arp_cache)
+
+            def poll():
+                if not window.winfo_exists():
+                    return
+                if not future.done():
+                    self.root.after(150, poll)
+                    return
+                capture_button.configure(state="normal")
+                try:
+                    devices = future.result()
+                    on_success(devices)
+                except Exception as error:
+                    status.set(self._t("Could not read the local ARP cache."))
+                    show([self._t("Snapshot failed: {reason}").format(reason=error)])
+                    compare_button.configure(state="normal" if state["baseline"] is not None else "disabled")
+
+            self.root.after(150, poll)
+
+        def capture_baseline():
+            def completed(devices):
+                state["baseline"] = devices
+                compare_button.configure(state="normal")
+                status.set(self._t("Baseline captured: {count} ARP entries. Capture another snapshot to compare.").format(count=len(devices)))
+                show([
+                    self._t("Baseline captured successfully."),
+                    self._t("Observed entries: {count}").format(count=len(devices)),
+                    self._t("The baseline is temporary and will be cleared when this window closes."),
+                ])
+            read_snapshot(completed)
+
+        def compare_current():
+            if state["baseline"] is None:
+                return
+            def completed(devices):
+                result = change_alerts.compare_snapshots(state["baseline"], devices)
+                show(change_alerts.build_report(result))
+                status.set(self._t("Comparison complete. Review changes; they do not establish unauthorized access."))
+                compare_button.configure(state="normal")
+            read_snapshot(completed)
+
+        capture_button.configure(command=capture_baseline)
+        compare_button.configure(command=compare_current)
+        window.bind("<Escape>", lambda _event: window.destroy())
+        window.grab_set()
+        capture_baseline()

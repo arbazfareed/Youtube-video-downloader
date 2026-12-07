@@ -350,6 +350,9 @@ class UiMixin:
             label="Evil Twin Wi-Fi Detection…", command=self.open_wifi_evil_twin_detection,
         )
         self.tools_menu.add_command(
+            label="Local Network Device Change Alerts…", command=self.open_wifi_device_change_alerts,
+        )
+        self.tools_menu.add_command(
             label="Saved Wi-Fi passwords (this computer)…", command=self.open_wifi_passwords,
         )
         tools_button.configure(menu=self.tools_menu)
