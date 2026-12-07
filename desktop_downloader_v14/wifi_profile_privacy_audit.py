@@ -67,10 +67,10 @@ def build_report(findings: list[ProfileFinding]) -> list[str]:
               "good": "User-controlled", "unknown": "Unknown"}
     for item in findings:
         lines.append(
-            f"{item.network}\nAssessment: {labels.get(item.level, 'Review settings')}\n"
-            f"Connection mode: {item.connection_mode or 'Not reported'}\n"
-            f"Network broadcast: {item.network_broadcast or 'Not reported'}\n"
-            f"Automatic switching: {item.auto_switch or 'Not reported'}\n{item.advice}"
+            f"{item.network}\\nAssessment: {labels.get(item.level, 'Review settings')}\\n"
+            f"Connection mode: {item.connection_mode or 'Not reported'}\\n"
+            f"Network broadcast: {item.network_broadcast or 'Not reported'}\\n"
+            f"Automatic switching: {item.auto_switch or 'Not reported'}\\n{item.advice}"
         )
     lines.extend([
         "This audit reads saved Wi-Fi profile metadata only. It does not change Windows settings or connect to networks.",

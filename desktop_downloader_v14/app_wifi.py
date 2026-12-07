@@ -1704,7 +1704,7 @@ class WifiMixin:
         ttk.Button(controls,text=self._t("Close"),command=window.destroy).pack(side="left")
         state={"baseline":None}
         def show(lines):
-            report.configure(state="normal"); report.delete("1.0","end"); report.insert("1.0","\n\n".join(lines)); report.configure(state="disabled")
+            report.configure(state="normal"); report.delete("1.0","end"); report.insert("1.0","\\n\\n".join(lines)); report.configure(state="disabled")
         def read_snapshot(callback):
             baseline_button.configure(state="disabled"); compare_button.configure(state="disabled")
             status.set(self._t("Reading local network settings in the background…"))
@@ -1950,7 +1950,7 @@ class WifiMixin:
                 try:
                     overview = future.result()
                     findings = audit.audit_profiles(overview.networks)
-                    show("\n".join(audit.build_report(findings)))
+                    show("\\n".join(audit.build_report(findings)))
                     status.set(self._t("Profiles reviewed: {count}").format(count=len(findings)))
                 except Exception as error:
                     status.set(self._t("Could not read saved profile settings."))

@@ -2,13 +2,13 @@ import sys
 import unittest
 from pathlib import Path
 from types import SimpleNamespace
+from unittest import mock
 
 BASE = Path(__file__).resolve().parent.parent
 if str(BASE) not in sys.path:
     sys.path.insert(0, str(BASE))
 import wifi_profile_privacy_audit as audit
 import site_wifi
-from unittest import mock
 
 
 class WifiProfilePrivacyAuditTests(unittest.TestCase):
@@ -45,8 +45,7 @@ class WifiProfilePrivacyAuditTests(unittest.TestCase):
                                     auto_switch="Do not switch to other networks")]
         self.assertEqual(audit.audit_profiles(profiles)[0].level, "review")
 
-
-    def test_site_overview_exposes_profile_connection_settings_without_key_clear(self):
+    def test_site_overview_exposes_profile_settings_without_key_clear(self):
         outputs = [
             "State : connected\\nSSID : Home\\nAuthentication : WPA2-Personal\\nCipher : CCMP",
             "All User Profile : Home",
@@ -54,9 +53,9 @@ class WifiProfilePrivacyAuditTests(unittest.TestCase):
             "Network broadcast : Connect only if this network is broadcasting\\n"
             "AutoSwitch : Do not switch to other networks\\nAuthentication : WPA2-Personal\\nCipher : CCMP",
         ]
-        with mock.patch.object(site_wifi, "is_supported", return_value=True), \\
-             mock.patch.object(site_wifi, "_run", side_effect=outputs) as run:
-            overview = site_wifi.get_network_overview()
+        with mock.patch.object(site_wifi, "is_supported", return_value=True):
+            with mock.patch.object(site_wifi, "_run", side_effect=outputs) as run:
+                overview = site_wifi.get_network_overview()
         profile = overview.networks[0]
         self.assertEqual(profile.connection_mode, "Connect automatically")
         self.assertEqual(profile.network_broadcast, "Connect only if this network is broadcasting")
