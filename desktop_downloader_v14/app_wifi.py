@@ -354,7 +354,14 @@ class WifiMixin:
                 )).casefold()
                 if query and query not in searchable:
                     continue
-                saved_label = (self._t("Saved profile available (hidden)") if network.saved_on_this_pc else self._t("Not saved on this PC"))
+                if network.saved_password_available is True:
+                    saved_label = self._t("Saved password found on this PC (hidden)")
+                elif network.saved_password_available is None and network.saved_on_this_pc:
+                    saved_label = self._t("Saved profile found; password not verified")
+                elif network.saved_on_this_pc:
+                    saved_label = self._t("Saved profile found; no stored password key")
+                else:
+                    saved_label = self._t("Not saved on this PC")
                 tree.insert(
                     "", "end", iid=str(index),
                     values=(
@@ -422,16 +429,17 @@ class WifiMixin:
         values = tree.item(selected[0], "values")
         network_name = str(values[0]) if values else self._t("Selected network")
         try:
-            saved_here = nearby[int(selected[0])].saved_on_this_pc
+            selected_network = nearby[int(selected[0])]
+            saved_here = selected_network.saved_password_available is True
         except (ValueError, IndexError):
             saved_here = False
         if saved_here:
             message = self._t(
-                "Saved password available on this device. The scanner will not display it. If you own or are authorized to manage this network, use the separate Saved Wi-Fi passwords window to reveal the locally stored credential."
+                "A saved Wi-Fi password was found in this computer’s local profile. The scanner will not display it. If you own or are authorized to manage this network, use the separate Saved Wi-Fi passwords window for an intentional local reveal."
             )
         else:
             message = self._t(
-                "No saved password profile was found on this device. Wi-Fi broadcasts do not expose password length, characters, or the password itself. Ask the network owner, check the router label or ISP app, or use authorized router administrator access to change it."
+                "No locally stored password was verified for this network. Wi-Fi broadcasts do not expose password length, characters, or the password itself. Ask the network owner, check the router label or ISP app, or use authorized router administrator access to change it."
             )
         messagebox.showinfo(
             self._t("Recovery options: {name}").format(name=network_name),
