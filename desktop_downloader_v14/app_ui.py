@@ -329,6 +329,9 @@ class UiMixin:
             label="Wi-Fi Channel Planner…", command=self.open_wifi_channel_planner,
         )
         self.tools_menu.add_command(
+            label="Wi-Fi Internet Health Check…", command=self.open_wifi_internet_health_check,
+        )
+        self.tools_menu.add_command(
             label="Saved Wi-Fi passwords (this computer)…", command=self.open_wifi_passwords,
         )
         tools_button.configure(menu=self.tools_menu)
