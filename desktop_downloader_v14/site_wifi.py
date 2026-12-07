@@ -113,3 +113,66 @@ def get_network_overview() -> WifiOverview:
         authentication=interface.get("authentication", "") if connected else "",
         cipher=interface.get("cipher", "") if connected else "",
     )
+
+
+@dataclass
+class WifiNearbyNetwork:
+    """Read-only details broadcast by a nearby access point."""
+    name: str
+    authentication: str = ""
+    encryption: str = ""
+    signal: str = ""
+    radio_type: str = ""
+    channel: str = ""
+    bssids: tuple[str, ...] = ()
+    saved_on_this_pc: bool = False
+    hidden: bool = False
+
+
+def parse_nearby_networks(
+    output: str, saved_profile_names: tuple[str, ...] | list[str] = ()
+) -> list[WifiNearbyNetwork]:
+    """Parse 'netsh wlan show networks mode=bssid' without touching credentials."""
+    blocks = re.split(r"(?=^\\s*SSID\\s+\\d+\\s*:)", output, flags=re.MULTILINE)
+    saved = {name.strip().casefold() for name in saved_profile_names if name.strip()}
+    networks: list[WifiNearbyNetwork] = []
+
+    for block in blocks:
+        ssid_match = re.search(r"^\\s*SSID\\s+\\d+\\s*:\\s*(.*?)\\s*$", block, re.MULTILINE)
+        if not ssid_match:
+            continue
+        raw_name = ssid_match.group(1).strip()
+        name = raw_name or "<Hidden network>"
+        fields = _FIELD_LINE.findall(block)
+        values: dict[str, str] = {}
+        bssids: list[str] = []
+        for key, value in fields:
+            normalized = key.strip().casefold()
+            value = value.strip()
+            if normalized == "bssid" and value:
+                bssids.append(value)
+            elif normalized not in values and value:
+                values[normalized] = value
+
+        networks.append(WifiNearbyNetwork(
+            name=name,
+            authentication=values.get("authentication", ""),
+            encryption=values.get("encryption", ""),
+            signal=values.get("signal", ""),
+            radio_type=values.get("radio type", ""),
+            channel=values.get("channel", ""),
+            bssids=tuple(bssids),
+            saved_on_this_pc=bool(raw_name and raw_name.casefold() in saved),
+            hidden=not bool(raw_name),
+        ))
+
+    return networks
+
+
+def scan_nearby_networks() -> list[WifiNearbyNetwork]:
+    """List nearby broadcast SSIDs and security metadata; never probes or joins them."""
+    if not is_supported():
+        raise WifiUnavailable("Nearby Wi-Fi scanning is currently available on Windows only.")
+    saved_names = list_profile_names()
+    output = _run(["wlan", "show", "networks", "mode=bssid"])
+    return parse_nearby_networks(output, saved_names)
