@@ -1177,3 +1177,32 @@ class WifiMixin:
         window.bind("<Escape>", lambda _event: window.destroy())
         window.grab_set()
         run_test()
+
+    
+    def open_wifi_device_inventory(self) -> None:
+        """Show devices already observed in this PC's local ARP cache."""
+        import wifi_device_inventory
+        if not site_wifi.is_supported():
+            messagebox.showinfo(self._t("Not available here"),self._t("Local Network Device Inventory is currently available on Windows only."),parent=self.root)
+            return
+        if not messagebox.askyesno(self._t("Local device inventory"),self._t("Read this computer's existing ARP cache? This does not probe or contact other devices."),parent=self.root):
+            return
+        window=tk.Toplevel(self.root); window.title(self._t("Local Network Device Inventory")); window.transient(self.root); window.geometry("760x520"); window.minsize(560,400); window.columnconfigure(0,weight=1); window.rowconfigure(1,weight=1)
+        ttk.Label(window,text=self._t("Recently observed local network devices"),font=("Segoe UI",13,"bold")).grid(row=0,column=0,sticky="w",padx=14,pady=(12,6))
+        report=tk.Text(window,wrap="word",padx=12,pady=10); report.grid(row=1,column=0,sticky="nsew",padx=14,pady=6); report.configure(state="disabled")
+        status=tk.StringVar(value=self._t("Reading local ARP cache…")); ttk.Label(window,textvariable=status,style="Hint.TLabel").grid(row=2,column=0,sticky="ew",padx=14,pady=4)
+        bar=ttk.Frame(window); bar.grid(row=3,column=0,sticky="e",padx=14,pady=12); refresh=ttk.Button(bar,text=self._t("Refresh")); refresh.pack(side="left",padx=(0,8)); ttk.Button(bar,text=self._t("Close"),command=window.destroy).pack(side="left")
+        def show(value):
+            report.configure(state="normal"); report.delete("1.0","end"); report.insert("1.0",value); report.configure(state="disabled")
+        def load():
+            refresh.configure(state="disabled"); status.set(self._t("Reading recently observed devices…")); future=self.executor.submit(wifi_device_inventory.read_local_arp_cache)
+            def poll():
+                if not window.winfo_exists(): return
+                if not future.done(): self.root.after(150,poll); return
+                refresh.configure(state="normal")
+                try:
+                    devices=future.result(); show("\n\n".join(self._t(x) for x in wifi_device_inventory.build_report(devices))); status.set(self._t("Snapshot complete; only local ARP-cache entries are shown."))
+                except Exception as error:
+                    status.set(self._t("Device inventory could not complete.")); show(self._t("Could not read local device list: {reason}").format(reason=error))
+            self.root.after(150,poll)
+        refresh.configure(command=load); window.bind("<Escape>",lambda _e:window.destroy()); window.grab_set(); load()
