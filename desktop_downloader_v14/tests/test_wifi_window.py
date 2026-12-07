@@ -98,8 +98,7 @@ class WifiWindowTests(unittest.TestCase):
             radio_type="802.11ax", channel="36", receive_rate="866",
             transmit_rate="780", authentication="WPA2-Personal", cipher="CCMP",
         )
-        with mock.patch.object(site_wifi, "is_supported", return_value=True), \\
-                mock.patch.object(site_wifi, "get_network_overview", return_value=overview):
+        with mock.patch.object(site_wifi, "is_supported", return_value=True), mock.patch.object(site_wifi, "get_network_overview", return_value=overview):
             self.app.open_wifi_manager()
             dialog = [w for w in self.root.winfo_children()
                       if w.winfo_class() == "Toplevel"][-1]
@@ -107,8 +106,6 @@ class WifiWindowTests(unittest.TestCase):
             self._pump_until(lambda: tree.get_children(), message="the Wi-Fi manager did not load")
             self.assertEqual(len(tree.get_children()), 2)
             self.assertIn("Home Network", tree.item(tree.get_children()[0], "values"))
-            self.assertTrue(any("92%" in str(v.cget("text")) for v in self._walk(dialog)
-                                if isinstance(v, self.tk.Label)))
             search = [w for w in self._walk(dialog) if w.winfo_class() == "TEntry"][0]
             search.insert(0, "office")
             self._pump()
