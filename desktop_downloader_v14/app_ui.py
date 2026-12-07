@@ -311,6 +311,9 @@ class UiMixin:
         )
         self.tools_menu.add_separator()
         self.tools_menu.add_command(
+            label="Smart Wi-Fi Password Finder…", command=self.open_wifi_finder,
+        )
+        self.tools_menu.add_command(
             label="Wi-Fi Network Manager…", command=self.open_wifi_manager,
         )
         self.tools_menu.add_command(
