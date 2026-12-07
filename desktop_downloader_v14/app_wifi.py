@@ -2148,3 +2148,102 @@ class WifiMixin:
         window.grab_set()
         show_report()
 
+    def open_wifi_roaming_monitor(self) -> None:
+        """Observe access-point roaming and link changes while this window is open."""
+        import wifi_roaming_monitor as roaming
+
+        if not site_wifi.is_supported():
+            messagebox.showinfo(
+                self._t("Not available here"),
+                self._t("Wi-Fi Roaming Monitor is currently available on Windows only."),
+                parent=self.root,
+            )
+            return
+
+        window = tk.Toplevel(self.root)
+        window.title(self._t("Wi-Fi Roaming Monitor"))
+        window.transient(self.root)
+        window.geometry("760x520")
+        window.minsize(580, 400)
+        window.columnconfigure(0, weight=1)
+        window.rowconfigure(2, weight=1)
+        ttk.Label(
+            window,
+            text=self._t("Track access-point roaming, network switches, and link changes"),
+            font=("Segoe UI", 13, "bold"),
+        ).grid(row=0, column=0, sticky="w", padx=14, pady=(12, 4))
+        status = tk.StringVar(value=self._t("Monitoring is stopped. Press Start to begin."))
+        ttk.Label(window, textvariable=status, style="Hint.TLabel").grid(
+            row=1, column=0, sticky="ew", padx=14, pady=4
+        )
+        report = tk.Text(window, wrap="word", padx=10, pady=8)
+        report.grid(row=2, column=0, sticky="nsew", padx=14, pady=6)
+        report.configure(state="disabled")
+        controls = ttk.Frame(window)
+        controls.grid(row=3, column=0, sticky="e", padx=14, pady=12)
+        start_button = ttk.Button(controls, text=self._t("Start monitoring"))
+        start_button.pack(side="left", padx=(0, 8))
+        ttk.Button(controls, text=self._t("Close"), command=window.destroy).pack(side="left")
+
+        monitor = roaming.WifiRoamingMonitor(max_samples=120)
+        running = False
+        in_flight = False
+        closed = False
+
+        def render() -> None:
+            report.configure(state="normal")
+            report.delete("1.0", "end")
+            report.insert("1.0", "\\n".join(self._t(line) for line in monitor.report_lines()))
+            report.configure(state="disabled")
+
+        def poll_again() -> None:
+            nonlocal in_flight
+            if closed or not running or in_flight or not window.winfo_exists():
+                return
+            in_flight = True
+            status.set(self._t("Sampling this computer's Wi-Fi access point…"))
+            future = self.executor.submit(site_wifi.get_network_overview)
+
+            def finish() -> None:
+                nonlocal in_flight
+                if closed or not window.winfo_exists():
+                    return
+                if not future.done():
+                    window.after(150, finish)
+                    return
+                in_flight = False
+                try:
+                    monitor.observe(future.result())
+                    render()
+                    status.set(self._t("Monitoring active · {count} samples").format(
+                        count=len(monitor.samples)
+                    ))
+                except Exception as error:
+                    status.set(self._t("Sample failed: {reason}").format(reason=error))
+                if running and not closed:
+                    window.after(10000, poll_again)
+
+            window.after(150, finish)
+
+        def toggle() -> None:
+            nonlocal running
+            running = not running
+            if running:
+                start_button.configure(text=self._t("Pause monitoring"))
+                poll_again()
+            else:
+                start_button.configure(text=self._t("Resume monitoring"))
+                status.set(self._t("Monitoring paused. Samples remain only in this window."))
+
+        def close_monitor() -> None:
+            nonlocal running, closed
+            running = False
+            closed = True
+            window.destroy()
+
+        start_button.configure(command=toggle)
+        window.protocol("WM_DELETE_WINDOW", close_monitor)
+        window.bind("<Escape>", lambda _event: close_monitor())
+        window.grab_set()
+        render()
+
