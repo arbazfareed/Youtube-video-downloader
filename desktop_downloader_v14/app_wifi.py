@@ -338,7 +338,8 @@ class WifiMixin:
             footer, text=self._t("Recovery help"),
             command=lambda: self._show_wifi_recovery_help(tree, window),
         ).pack(side="right", padx=(8, 0))
-        ttk.Button(footer, text=self._t("Check my Wi-Fi password"), command=self.open_wifi_password_audit).pack(side="right", padx=(8, 0))\n        ttk.Button(footer, text=self._t("Close"), command=window.destroy).pack(side="right")
+        ttk.Button(footer, text=self._t("Check my Wi-Fi password"), command=self.open_wifi_password_audit).pack(side="right", padx=(8, 0))\n        ttk.Button(footer, text=self._t("Security advice"), command=lambda: self._show_wifi_security_advice(tree, nearby, window)).pack(side="right", padx=(8, 0))
+        ttk.Button(footer, text=self._t("Close"), command=window.destroy).pack(side="right")
 
         nearby: list[site_wifi.WifiNearbyNetwork] = []
 
@@ -420,7 +421,10 @@ class WifiMixin:
             return
         values = tree.item(selected[0], "values")
         network_name = str(values[0]) if values else self._t("Selected network")
-        try:\n            saved_here = nearby[int(selected[0])].saved_on_this_pc\n        except (ValueError, IndexError):\n            saved_here = False
+        try:
+            saved_here = nearby[int(selected[0])].saved_on_this_pc
+        except (ValueError, IndexError):
+            saved_here = False
         if saved_here:
             message = self._t(
                 "Saved password available on this device. The scanner will not display it. If you own or are authorized to manage this network, use the separate Saved Wi-Fi passwords window to reveal the locally stored credential."
@@ -481,7 +485,7 @@ class WifiMixin:
                 self._t("Estimated entropy: {value} bits (rough heuristic)").format(value=result["estimated_entropy_bits"]),
             ]
             lines.extend(self._t("Advice: {value}").format(value=item) for item in result["warnings"])
-            report.set("\\n".join(lines))
+            report.set("\n".join(lines))
             secret.set("")
 
         buttons = ttk.Frame(window)
@@ -511,7 +515,7 @@ class WifiMixin:
         )
         messagebox.showinfo(
             self._t("Security guidance: {name}").format(name=network.name),
-            "\\n\\n".join(advice) + "\\n\\n" + self._t(
+            "\n\n".join(advice) + "\n\n" + self._t(
                 "This is guidance from broadcast labels only, not a full security audit."
             ),
             parent=parent,
