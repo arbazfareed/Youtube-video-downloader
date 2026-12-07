@@ -1310,3 +1310,75 @@ class WifiMixin:
         stop.configure(command=halt)
         window.bind("<Escape>", lambda _event: window.destroy())
         window.grab_set()
+
+
+    def open_wifi_security_audit(self) -> None:
+        """Assess saved/current Wi-Fi security metadata without reading passwords."""
+        import wifi_security_audit
+
+        if not site_wifi.is_supported():
+            messagebox.showinfo(
+                self._t("Not available here"),
+                self._t("Wi-Fi Security Audit is currently available on Windows only."),
+                parent=self.root,
+            )
+            return
+
+        window = tk.Toplevel(self.root)
+        window.title(self._t("Wi-Fi Security Audit"))
+        window.transient(self.root)
+        window.geometry("780x540")
+        window.minsize(580, 420)
+        window.columnconfigure(0, weight=1)
+        window.rowconfigure(1, weight=1)
+        ttk.Label(
+            window, text=self._t("Review Wi-Fi authentication and encryption"),
+            font=("Segoe UI", 13, "bold"),
+        ).grid(row=0, column=0, sticky="w", padx=14, pady=(12, 6))
+        report = tk.Text(window, wrap="word", padx=12, pady=10)
+        report.grid(row=1, column=0, sticky="nsew", padx=14, pady=6)
+        report.configure(state="disabled")
+        status = tk.StringVar(value=self._t("Checking saved profile metadata…"))
+        ttk.Label(window, textvariable=status, style="Hint.TLabel").grid(
+            row=2, column=0, sticky="ew", padx=14, pady=4
+        )
+        controls = ttk.Frame(window)
+        controls.grid(row=3, column=0, sticky="e", padx=14, pady=12)
+
+        def show(value: str) -> None:
+            report.configure(state="normal")
+            report.delete("1.0", "end")
+            report.insert("1.0", value)
+            report.configure(state="disabled")
+
+        def load() -> None:
+            status.set(self._t("Reading Wi-Fi security metadata in the background…"))
+            refresh.configure(state="disabled")
+            future = self.executor.submit(site_wifi.get_network_overview)
+
+            def poll() -> None:
+                if not window.winfo_exists():
+                    return
+                if not future.done():
+                    self.root.after(150, poll)
+                    return
+                try:
+                    overview = future.result()
+                    findings = wifi_security_audit.audit_overview(overview)
+                    lines = wifi_security_audit.build_report(findings)
+                    show("\\n\\n".join(self._t(line) for line in lines))
+                    status.set(self._t("Audit complete. No password material was accessed."))
+                except Exception as error:
+                    show(self._t("Could not complete Wi-Fi security audit: {reason}").format(reason=error))
+                    status.set(self._t("Audit could not complete."))
+                finally:
+                    if window.winfo_exists():
+                        refresh.configure(state="normal")
+            poll()
+
+        refresh = ttk.Button(controls, text=self._t("Refresh"), command=load)
+        refresh.pack(side="left", padx=(0, 8))
+        ttk.Button(controls, text=self._t("Close"), command=window.destroy).pack(side="left")
+        window.bind("<Escape>", lambda _event: window.destroy())
+        window.grab_set()
+        load()

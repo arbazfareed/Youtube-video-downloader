@@ -341,6 +341,9 @@ class UiMixin:
             label="Wi-Fi Data Usage Monitor…", command=self.open_wifi_data_usage_monitor,
         )
         self.tools_menu.add_command(
+            label="Wi-Fi Security Audit…", command=self.open_wifi_security_audit,
+        )
+        self.tools_menu.add_command(
             label="Saved Wi-Fi passwords (this computer)…", command=self.open_wifi_passwords,
         )
         tools_button.configure(menu=self.tools_menu)
