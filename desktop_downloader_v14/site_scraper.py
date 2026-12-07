@@ -706,6 +706,52 @@ def extract_contacts(soup: BeautifulSoup, text: str) -> dict[str, list[str]]:
     return result
 
 
+_PAGINATION_CONTAINER_WORDS = re.compile(r"pag(?:e|ing|inat)|pager", re.I)
+_CURRENT_PAGE_MARKER = re.compile(r"current|active|selected", re.I)
+
+
+def _numbered_pagination_next_url(soup: BeautifulSoup, base: str) -> str:
+    """Many sites show page numbers (1 2 3 ...) with no "next"/">" text and no ``rel="next"`` at
+    all - only the page you are on is marked, usually with a "current"/"active" class. This finds
+    the smallest numbered link greater than the current page inside a container that looks like a
+    pagination widget, so a numbered-only pager is still followed."""
+    best: tuple[int, str] | None = None
+    for container in soup.find_all(["nav", "ul", "ol", "div"]):
+        ident = " ".join([container.get("id") or "", " ".join(container.get("class") or []),
+                           container.get("role") or ""])
+        if not _PAGINATION_CONTAINER_WORDS.search(ident):
+            continue
+        current_number: int | None = None
+        numbered_links: list[tuple[int, str]] = []
+        for element in container.find_all(["a", "span", "strong", "li"]):
+            text = _clean(element.get_text(" ", strip=True))
+            if not text.isdigit():
+                continue
+            number = int(text)
+            href = element.get("href") if element.name == "a" else None
+            element_ident = " ".join([element.get("id") or "", " ".join(element.get("class") or [])])
+            parent = element.parent if isinstance(element.parent, Tag) else None
+            parent_ident = " ".join([parent.get("id") or "", " ".join(parent.get("class") or [])]) if parent else ""
+            is_marked_current = bool(_CURRENT_PAGE_MARKER.search(element_ident)) or (
+                not href and bool(_CURRENT_PAGE_MARKER.search(parent_ident)))
+            if is_marked_current:
+                current_number = number
+            if href and href.strip() not in {"", "#"}:
+                numbered_links.append((number, href))
+        if not numbered_links:
+            continue
+        if current_number is None:
+            # No element was explicitly marked "current" (common when page 1 is plain text,
+            # not a link, with no class of its own): the smallest linked number is the next page.
+            current_number = min(n for n, _ in numbered_links) - 1
+        for number, href in numbered_links:
+            if number <= current_number:
+                continue
+            if best is None or number < best[0]:
+                best = (number, href)
+    return _absolute(base, best[1]) if best else ""
+
+
 def find_next_url(soup: BeautifulSoup, base: str) -> str:
     for tag in soup.find_all(["link", "a"], rel=True):
         rel = tag.get("rel")
@@ -716,7 +762,7 @@ def find_next_url(soup: BeautifulSoup, base: str) -> str:
         label = _clean(anchor.get_text(" ", strip=True)).casefold() or _clean(anchor.get("aria-label") or "").casefold()
         if label in _NEXT_WORDS and anchor["href"].strip() not in {"#", ""}:
             return _absolute(base, anchor["href"])
-    return ""
+    return _numbered_pagination_next_url(soup, base)
 
 
 def _looks_login_walled(soup: BeautifulSoup, text: str) -> bool:
