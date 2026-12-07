@@ -176,3 +176,92 @@ def scan_nearby_networks() -> list[WifiNearbyNetwork]:
     saved_names = list_profile_names()
     output = _run(["wlan", "show", "networks", "mode=bssid"])
     return parse_nearby_networks(output, saved_names)
+
+
+
+def audit_wifi_password(password: str) -> dict[str, object]:
+    """Return local password-quality metrics without returning or retaining the secret.
+
+    This is a heuristic quality check, not a password-cracking or router test.
+    """
+    if not isinstance(password, str):
+        raise TypeError("password must be text")
+    length = len(password)
+    upper = sum(ch.isupper() for ch in password)
+    lower = sum(ch.islower() for ch in password)
+    digits = sum(ch.isdigit() for ch in password)
+    whitespace = sum(ch.isspace() for ch in password)
+    symbols = sum(not ch.isalnum() and not ch.isspace() for ch in password)
+    pool = (26 if upper else 0) + (26 if lower else 0) + (10 if digits else 0)
+    if symbols:
+        pool += 32
+    if whitespace:
+        pool += 1
+    entropy = round(length * __import__("math").log2(pool), 1) if length and pool else 0.0
+
+    warnings: list[str] = []
+    folded = password.casefold()
+    if length < 12:
+        warnings.append("Use at least 12 characters; 16 or more is better.")
+    if not upper or not lower or not digits or not symbols:
+        warnings.append("A mix of character types can help, but length and uniqueness matter most.")
+    if any(token in folded for token in ("password", "qwerty", "admin", "welcome", "123456")):
+        warnings.append("Avoid common words and predictable sequences.")
+    if length >= 4 and len(set(password)) == 1:
+        warnings.append("Avoid repeating the same character.")
+    if any(password[i:i + 3].isdigit() and
+           int(password[i + 1:i + 3]) == int(password[i:i + 2]) + 1 and
+           int(password[i + 2]) == (int(password[i + 1]) + 1) % 10
+           for i in range(max(0, length - 2))):
+        warnings.append("Avoid sequential number patterns.")
+
+    if length >= 16 and entropy >= 90 and not warnings:
+        strength = "Strong"
+    elif length >= 12 and entropy >= 60:
+        strength = "Fair"
+    else:
+        strength = "Weak"
+
+    return {
+        "length": length,
+        "uppercase": upper,
+        "lowercase": lower,
+        "digits": digits,
+        "symbols": symbols,
+        "whitespace": whitespace,
+        "estimated_entropy_bits": entropy,
+        "strength": strength,
+        "warnings": warnings,
+    }
+
+
+def wifi_security_advice(authentication: str, encryption: str) -> list[str]:
+    """Give cautious advice from broadcast security labels only."""
+    auth = (authentication or "").casefold()
+    cipher = (encryption or "").casefold()
+    if not auth or not cipher:
+        return ["Security details are incomplete; check the router's wireless security settings."]
+    if "open" in auth or cipher in {"none", ""}:
+        return [
+            "This network appears open or unencrypted. Enable WPA3-Personal, or WPA2-Personal with AES/CCMP.",
+            "Use a separate guest network for visitors and avoid sharing the main network password.",
+        ]
+    if "wep" in auth or "wep" in cipher or auth == "wpa":
+        return [
+            "This network advertises legacy security. Upgrade the router to WPA3-Personal or WPA2-Personal with AES/CCMP.",
+            "Check for router firmware updates and disable WPS if it is not needed.",
+        ]
+    if "wpa3" in auth:
+        return [
+            "WPA3-Personal is a modern choice. Keep router firmware updated and use a long, unique passphrase.",
+            "Secure the router administrator password separately and use a guest network for visitors.",
+        ]
+    if "wpa2" in auth and ("ccmp" in cipher or "aes" in cipher):
+        return [
+            "WPA2-Personal with AES/CCMP is a reasonable baseline. Use a long, unique passphrase (16+ characters recommended).",
+            "Keep router firmware updated, disable WPS if unused, and use a guest network for visitors.",
+        ]
+    return [
+        "Review the router's security mode. Prefer WPA3-Personal, or WPA2-Personal with AES/CCMP.",
+        "Keep firmware updated and use a long, unique Wi-Fi passphrase.",
+    ]
