@@ -2095,7 +2095,7 @@ class WifiMixin:
         def show_report() -> None:
             report.configure(state="normal")
             report.delete("1.0", "end")
-            report.insert("1.0", "\\n".join(survey.report_lines()))
+            report.insert("1.0", "\n".join(survey.report_lines()))
             report.configure(state="disabled")
 
         def clear_survey() -> None:

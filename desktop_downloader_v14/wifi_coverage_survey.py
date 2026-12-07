@@ -13,7 +13,7 @@ from statistics import mean, median
 
 def parse_signal_percent(value: str) -> int | None:
     """Parse a Windows signal percentage; reject missing or out-of-range values."""
-    match = re.search(r"(\\d{1,3})\\s*%", str(value or ""))
+    match = re.search(r"(\d{1,3})\s*%", str(value or ""))
     if not match:
         return None
     result = int(match.group(1))
