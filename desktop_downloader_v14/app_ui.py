@@ -311,6 +311,9 @@ class UiMixin:
         )
         self.tools_menu.add_separator()
         self.tools_menu.add_command(
+            label="Wi-Fi Network Manager…", command=self.open_wifi_manager,
+        )
+        self.tools_menu.add_command(
             label="Saved Wi-Fi passwords (this computer)…", command=self.open_wifi_passwords,
         )
         tools_button.configure(menu=self.tools_menu)
