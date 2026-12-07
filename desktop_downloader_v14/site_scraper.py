@@ -1109,6 +1109,11 @@ def render_with_browser(url: str, timeout: float = 45.0, wait_ms: int = 8000, br
     refuses every private, local or reserved destination (for the page itself, its scripts and images, its
     fetch/XHR calls and its redirects).  Anything refused is added to ``blocked`` when a list is passed.
     """
+    # Cancellation may already have been requested before a browser process exists.
+    # Check before browser discovery/startup as well as while waiting for the process;
+    # otherwise a fast browser exit can race past the polling-loop cancellation check.
+    if cancelled is not None and cancelled():
+        raise ScrapeError("The website scraping operation was cancelled.", "cancelled") from None
     import site_render_proxy
     browser = browser or find_browser()
     if not browser:

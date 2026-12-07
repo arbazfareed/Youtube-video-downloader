@@ -29,6 +29,7 @@ class WifiOverview:
     networks: list[WifiNetwork]
     state: str = "disconnected"
     connected_ssid: str = ""
+    bssid: str = ""
     signal: str = ""
     radio_type: str = ""
     channel: str = ""
@@ -105,6 +106,7 @@ def get_network_overview() -> WifiOverview:
         networks=networks,
         state=state,
         connected_ssid=ssid,
+        bssid=interface.get("bssid", "") if connected else "",
         signal=interface.get("signal", "") if connected else "",
         radio_type=interface.get("radio type", "") if connected else "",
         channel=interface.get("channel", "") if connected else "",
