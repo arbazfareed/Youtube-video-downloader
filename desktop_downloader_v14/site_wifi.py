@@ -149,7 +149,7 @@ def parse_nearby_networks(
         for key, value in fields:
             normalized = key.strip().casefold()
             value = value.strip()
-            if normalized == "bssid" and value:
+            if normalized == "bssid" or normalized.startswith("bssid "):
                 bssids.append(value)
             elif normalized not in values and value:
                 values[normalized] = value
