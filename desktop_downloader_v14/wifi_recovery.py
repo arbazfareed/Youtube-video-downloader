@@ -104,18 +104,40 @@ def local_profile_source_status(target: WifiRecoveryTarget, saved_profile_names)
             if found else "No matching saved profile on this computer")
 
 
-def recovery_status(*, authorized: bool, match_count: int, source_available: bool = False,
-                    credential_found: bool = False, verified: bool = False) -> RecoveryStatus:
+def recovery_status(
+    *,
+    authorized: bool,
+    match_count: int,
+    source_available: bool = False,
+    credential_found: bool = False,
+    verified: bool = False,
+    credential_retrieved_by_owner: bool = False,
+    connection_verified_by_owner: bool = False,
+) -> RecoveryStatus:
+    """Return a status based on observed matches and explicit owner attestations.
+
+    The owner-confirmation flags are statements made by the owner in the UI;
+    they are not independently verified by this application. No credential is
+    accepted, retained, displayed, or transmitted by this workflow.
+    """
     if not authorized:
         return RecoveryStatus.NEEDS_AUTHORIZATION
     if match_count == 0:
         return RecoveryStatus.TARGET_NOT_FOUND
     if match_count > 1:
         return RecoveryStatus.TARGET_AMBIGUOUS
+    # Keep the original programmatic flags compatible for existing callers.
     if verified:
         return RecoveryStatus.VERIFIED
     if credential_found:
         return RecoveryStatus.VERIFICATION_REQUIRED
+    if credential_retrieved_by_owner:
+        return (
+            RecoveryStatus.VERIFIED
+            if connection_verified_by_owner
+            else RecoveryStatus.VERIFICATION_REQUIRED
+        )
+    # A connection-confirmation checkbox alone must never imply success.
     if source_available:
         return RecoveryStatus.CREDENTIAL_AVAILABLE
     return RecoveryStatus.SOURCE_REQUIRED
