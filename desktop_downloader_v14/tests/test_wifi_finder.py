@@ -102,14 +102,17 @@ class NearbyWifiParserTests(unittest.TestCase):
     def test_scanner_reads_profile_names_and_broadcast_metadata_only(self):
         with mock.patch.object(site_wifi, "is_supported", return_value=True), \
                 mock.patch.object(site_wifi, "list_profile_names", return_value=["Home Network"]), \
-                mock.patch.object(
-                    site_wifi, "_run", return_value=NETSH_NEARBY_OUTPUT
-                ) as run:
+                mock.patch.object(site_wifi, "_run", side_effect=[
+                    NETSH_NEARBY_OUTPUT, "    Key Content            : never-display-this-secret"
+                ]) as run:
             networks = site_wifi.scan_nearby_networks()
 
         self.assertEqual(len(networks), 3)
-        run.assert_called_once_with(["wlan", "show", "networks", "mode=bssid"])
-        self.assertNotIn("key=clear", run.call_args.args[0])
+        self.assertEqual(run.call_args_list[0].args[0], ["wlan", "show", "networks", "mode=bssid"])
+        self.assertEqual(run.call_args_list[1].args[0], ["wlan", "show", "profile", "name=Home Network", "key=clear"])
+        self.assertTrue(networks[0].saved_password_available)
+        self.assertFalse(networks[1].saved_password_available)
+        self.assertNotIn("never-display-this-secret", repr(networks))
         self.assertFalse(any(hasattr(network, "password") for network in networks))
 
     def test_scanner_refuses_non_windows_platform(self):
