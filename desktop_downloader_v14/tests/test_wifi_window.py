@@ -88,6 +88,30 @@ class WifiWindowTests(unittest.TestCase):
             self._pump_until(lambda: tree.set("Home Network", "password") == "correct horse battery staple")
         self.assertIn("(click", tree.set("Office Guest", "password"))
 
+    def test_network_manager_shows_connection_and_search_filters_saved_networks(self):
+        overview = site_wifi.WifiOverview(
+            networks=[
+                site_wifi.WifiNetwork("Home Network", None, "WPA2-Personal", "CCMP", True),
+                site_wifi.WifiNetwork("Office Guest", None, "WPA2-Enterprise", "GCMP", False),
+            ],
+            state="connected", connected_ssid="Home Network", signal="92%",
+            radio_type="802.11ax", channel="36", receive_rate="866",
+            transmit_rate="780", authentication="WPA2-Personal", cipher="CCMP",
+        )
+        with mock.patch.object(site_wifi, "is_supported", return_value=True), mock.patch.object(site_wifi, "get_network_overview", return_value=overview):
+            self.app.open_wifi_manager()
+            dialog = [w for w in self.root.winfo_children()
+                      if w.winfo_class() == "Toplevel"][-1]
+            tree = [w for w in self._walk(dialog) if w.winfo_class() == "Treeview"][0]
+            self._pump_until(lambda: tree.get_children(), message="the Wi-Fi manager did not load")
+            self.assertEqual(len(tree.get_children()), 2)
+            self.assertIn("Home Network", tree.item(tree.get_children()[0], "values"))
+            search = [w for w in self._walk(dialog) if w.winfo_class() == "TEntry"][0]
+            search.insert(0, "office")
+            self._pump()
+            self.assertEqual(len(tree.get_children()), 1)
+            self.assertIn("Office Guest", tree.item(tree.get_children()[0], "values"))
+
     def test_a_slow_netsh_call_does_not_freeze_the_window(self):
         """netsh itself can take a few seconds; the window (and the rest of the app) must stay responsive."""
         released = __import__("threading").Event()
