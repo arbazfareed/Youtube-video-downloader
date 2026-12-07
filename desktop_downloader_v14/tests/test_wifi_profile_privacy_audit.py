@@ -47,11 +47,16 @@ class WifiProfilePrivacyAuditTests(unittest.TestCase):
 
     def test_site_overview_exposes_profile_settings_without_key_clear(self):
         outputs = [
-            "State : connected\\nSSID : Home\\nAuthentication : WPA2-Personal\\nCipher : CCMP",
+            """State : connected
+SSID : Home
+Authentication : WPA2-Personal
+Cipher : CCMP""",
             "All User Profile : Home",
-            "Connection mode : Connect automatically\\n"
-            "Network broadcast : Connect only if this network is broadcasting\\n"
-            "AutoSwitch : Do not switch to other networks\\nAuthentication : WPA2-Personal\\nCipher : CCMP",
+            """Connection mode : Connect automatically
+Network broadcast : Connect only if this network is broadcasting
+AutoSwitch : Do not switch to other networks
+Authentication : WPA2-Personal
+Cipher : CCMP""",
         ]
         with mock.patch.object(site_wifi, "is_supported", return_value=True):
             with mock.patch.object(site_wifi, "_run", side_effect=outputs) as run:
