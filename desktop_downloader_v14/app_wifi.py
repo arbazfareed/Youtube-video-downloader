@@ -253,3 +253,184 @@ class WifiMixin:
         window.geometry("+%d+%d" % (self.root.winfo_rootx() + 80, self.root.winfo_rooty() + 60))
         window.grab_set()
         load_list()
+
+
+    def open_wifi_finder(self) -> None:
+        """Show nearby broadcast networks and safe, local recovery availability."""
+        if not site_wifi.is_supported():
+            messagebox.showinfo(
+                self._t("Not available here"),
+                self._t("Nearby Wi-Fi discovery is currently available on Windows only."),
+                parent=self.root,
+            )
+            return
+
+        window = tk.Toplevel(self.root)
+        window.title(self._t("Smart Wi-Fi Password Finder"))
+        window.transient(self.root)
+        window.geometry("940x570")
+        window.minsize(720, 440)
+        window.columnconfigure(0, weight=1)
+        window.rowconfigure(2, weight=1)
+
+        ttk.Label(
+            window,
+            text=self._t("Nearby Wi-Fi networks"),
+            font=("Segoe UI", 13, "bold"),
+        ).grid(row=0, column=0, sticky="w", padx=14, pady=(12, 3))
+        ttk.Label(
+            window,
+            text=self._t(
+                "Scans network names and broadcast security details only. It does not attempt passwords or connect to networks."
+            ),
+            wraplength=890,
+            style="Hint.TLabel",
+        ).grid(row=1, column=0, sticky="ew", padx=14, pady=(0, 8))
+
+        table_frame = ttk.Frame(window)
+        table_frame.grid(row=2, column=0, sticky="nsew", padx=14)
+        table_frame.rowconfigure(0, weight=1)
+        table_frame.columnconfigure(0, weight=1)
+        columns = ("network", "security", "encryption", "signal", "channel", "saved", "bssid")
+        tree = ttk.Treeview(table_frame, columns=columns, show="headings", selectmode="browse")
+        headings = (
+            ("network", "Network"), ("security", "Security"),
+            ("encryption", "Encryption"), ("signal", "Signal"),
+            ("channel", "Channel"), ("saved", "Saved here?"),
+            ("bssid", "Access point"),
+        )
+        for column, label in headings:
+            tree.heading(column, text=self._t(label))
+        for column, width in (
+            ("network", 190), ("security", 150), ("encryption", 100),
+            ("signal", 70), ("channel", 70), ("saved", 100), ("bssid", 150),
+        ):
+            tree.column(column, width=width, minwidth=55, anchor="w")
+        tree.grid(row=0, column=0, sticky="nsew")
+        scrollbar = ttk.Scrollbar(table_frame, orient="vertical", command=tree.yview)
+        scrollbar.grid(row=0, column=1, sticky="ns")
+        tree.configure(yscrollcommand=scrollbar.set)
+
+        controls = ttk.Frame(window)
+        controls.grid(row=3, column=0, sticky="ew", padx=14, pady=(8, 0))
+        controls.columnconfigure(1, weight=1)
+        ttk.Label(controls, text=self._t("Filter")).grid(row=0, column=0, padx=(0, 8))
+        search = tk.StringVar()
+        ttk.Entry(controls, textvariable=search).grid(row=0, column=1, sticky="ew")
+        status = tk.StringVar(value=self._t("Ready to scan"))
+        ttk.Label(controls, textvariable=status).grid(row=0, column=2, padx=(10, 0))
+
+        footer = ttk.Frame(window)
+        footer.grid(row=4, column=0, sticky="ew", padx=14, pady=12)
+        ttk.Label(
+            footer,
+            text=self._t("Unknown password? Use an authorized recovery source; nearby signal data cannot reveal it."),
+            wraplength=490,
+            style="Hint.TLabel",
+        ).pack(side="left", fill="x", expand=True)
+        scan_button = ttk.Button(footer, text=self._t("Scan nearby networks"))
+        scan_button.pack(side="right", padx=(8, 0))
+        ttk.Button(
+            footer, text=self._t("Saved passwords…"),
+            command=self.open_wifi_passwords,
+        ).pack(side="right", padx=(8, 0))
+        ttk.Button(
+            footer, text=self._t("Recovery help"),
+            command=lambda: self._show_wifi_recovery_help(tree, window),
+        ).pack(side="right", padx=(8, 0))
+        ttk.Button(footer, text=self._t("Close"), command=window.destroy).pack(side="right")
+
+        nearby: list[site_wifi.WifiNearbyNetwork] = []
+
+        def render_rows() -> None:
+            query = search.get().strip().casefold()
+            for item in tree.get_children():
+                tree.delete(item)
+            for index, network in enumerate(nearby):
+                searchable = " ".join((
+                    network.name, network.authentication, network.encryption,
+                    network.channel, " ".join(network.bssids),
+                )).casefold()
+                if query and query not in searchable:
+                    continue
+                saved_label = self._t("Yes") if network.saved_on_this_pc else self._t("No")
+                tree.insert(
+                    "", "end", iid=str(index),
+                    values=(
+                        network.name,
+                        network.authentication or self._t("Unknown"),
+                        network.encryption or self._t("Unknown"),
+                        network.signal or self._t("Unknown"),
+                        network.channel or self._t("Unknown"),
+                        saved_label,
+                        network.bssids[0] if network.bssids else self._t("Unknown"),
+                    ),
+                )
+
+        def scan() -> None:
+            scan_button.configure(state="disabled")
+            status.set(self._t("Scanning nearby networks…"))
+            future = self.executor.submit(site_wifi.scan_nearby_networks)
+
+            def check() -> None:
+                if not window.winfo_exists():
+                    return
+                if not future.done():
+                    self.root.after(150, check)
+                    return
+                scan_button.configure(state="normal")
+                try:
+                    result = future.result()
+                except site_wifi.WifiUnavailable as error:
+                    status.set(self._t("Scan failed"))
+                    messagebox.showerror(
+                        self._t("Wi-Fi scan unavailable"), str(error), parent=window
+                    )
+                    return
+                except Exception as error:
+                    status.set(self._t("Scan failed"))
+                    messagebox.showerror(
+                        self._t("Wi-Fi scan unavailable"), str(error), parent=window
+                    )
+                    return
+                nearby[:] = result
+                render_rows()
+                status.set(self._t("Networks found: {count}").format(count=len(nearby)))
+
+            self.root.after(150, check)
+
+        scan_button.configure(command=scan)
+        search.trace_add("write", lambda *_: render_rows())
+        window.bind("<Escape>", lambda _event: window.destroy())
+        window.update_idletasks()
+        window.geometry("+%d+%d" % (
+            self.root.winfo_rootx() + 35, self.root.winfo_rooty() + 35
+        ))
+        window.grab_set()
+        scan()
+
+    def _show_wifi_recovery_help(self, tree, parent) -> None:
+        selected = tree.selection()
+        if not selected:
+            messagebox.showinfo(
+                self._t("Select a network"),
+                self._t("Select a nearby network first."),
+                parent=parent,
+            )
+            return
+        values = tree.item(selected[0], "values")
+        network_name = str(values[0]) if values else self._t("Selected network")
+        saved_here = len(values) > 5 and str(values[5]) == self._t("Yes")
+        if saved_here:
+            message = self._t(
+                "This network has a saved profile on this computer. Open Saved passwords to reveal it locally after selecting the matching network."
+            )
+        else:
+            message = self._t(
+                "This computer has no saved profile for this network. Its password is not broadcast over Wi-Fi, so it cannot be recovered from the network name or signal. Ask the network owner, check the router label or ISP app, or use authorized router administrator access to change it. Do not try password dictionaries against nearby networks."
+            )
+        messagebox.showinfo(
+            self._t("Recovery options: {name}").format(name=network_name),
+            message,
+            parent=parent,
+        )
