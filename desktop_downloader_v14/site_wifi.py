@@ -133,12 +133,12 @@ def parse_nearby_networks(
     output: str, saved_profile_names: tuple[str, ...] | list[str] = ()
 ) -> list[WifiNearbyNetwork]:
     """Parse 'netsh wlan show networks mode=bssid' without touching credentials."""
-    blocks = re.split(r"(?=^\\s*SSID\\s+\\d+\\s*:)", output, flags=re.MULTILINE)
+    blocks = re.split(r"(?=^\s*SSID\s+\d+\s*:)", output, flags=re.MULTILINE)
     saved = {name.strip().casefold() for name in saved_profile_names if name.strip()}
     networks: list[WifiNearbyNetwork] = []
 
     for block in blocks:
-        ssid_match = re.search(r"^\\s*SSID\\s+\\d+\\s*:\\s*(.*?)\\s*$", block, re.MULTILINE)
+        ssid_match = re.search(r"^\s*SSID\s+\d+\s*:\s*(.*?)\s*$", block, re.MULTILINE)
         if not ssid_match:
             continue
         raw_name = ssid_match.group(1).strip()
