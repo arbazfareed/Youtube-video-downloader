@@ -2183,7 +2183,7 @@ class WifiMixin:
         controls.grid(row=3, column=0, sticky="e", padx=14, pady=12)
         start_button = ttk.Button(controls, text=self._t("Start monitoring"))
         start_button.pack(side="left", padx=(0, 8))
-        ttk.Button(controls, text=self._t("Close"), command=window.destroy).pack(side="left")
+        ttk.Button(controls, text=self._t("Close"), command=lambda: close_monitor()).pack(side="left")
 
         monitor = roaming.WifiRoamingMonitor(max_samples=120)
         running = False
@@ -2193,7 +2193,7 @@ class WifiMixin:
         def render() -> None:
             report.configure(state="normal")
             report.delete("1.0", "end")
-            report.insert("1.0", "\\n".join(self._t(line) for line in monitor.report_lines()))
+            report.insert("1.0", "\n".join(self._t(line) for line in monitor.report_lines()))
             report.configure(state="disabled")
 
         def poll_again() -> None:
