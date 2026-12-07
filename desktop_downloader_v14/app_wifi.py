@@ -1008,3 +1008,82 @@ class WifiMixin:
         window.bind("<Escape>", lambda _event: window.destroy())
         window.grab_set()
         scan()
+
+
+    def open_wifi_internet_health_check(self) -> None:
+        """Check DNS and public endpoint reachability without blocking the UI."""
+        import wifi_internet_health
+
+        if not site_wifi.is_supported():
+            messagebox.showinfo(
+                self._t("Not available here"),
+                self._t("Wi-Fi Internet Health Check is currently available on Windows only."),
+                parent=self.root,
+            )
+            return
+
+        window = tk.Toplevel(self.root)
+        window.title(self._t("Wi-Fi Internet Health Check"))
+        window.transient(self.root)
+        window.geometry("700x500")
+        window.minsize(540, 380)
+        window.columnconfigure(0, weight=1)
+        window.rowconfigure(1, weight=1)
+
+        ttk.Label(
+            window, text=self._t("Check DNS and internet reachability"),
+            font=("Segoe UI", 13, "bold"),
+        ).grid(row=0, column=0, sticky="w", padx=14, pady=(12, 6))
+        report = tk.Text(window, wrap="word", padx=12, pady=10, height=18)
+        report.grid(row=1, column=0, sticky="nsew", padx=14, pady=6)
+        report.configure(state="disabled")
+        status = tk.StringVar(value=self._t("Ready to run a read-only connection check."))
+        ttk.Label(window, textvariable=status, style="Hint.TLabel").grid(
+            row=2, column=0, sticky="ew", padx=14, pady=4
+        )
+        buttons = ttk.Frame(window)
+        buttons.grid(row=3, column=0, sticky="e", padx=14, pady=12)
+        run_button = ttk.Button(buttons, text=self._t("Run health check"))
+        run_button.pack(side="left", padx=(0, 8))
+        ttk.Button(buttons, text=self._t("Close"), command=window.destroy).pack(side="left")
+
+        def show_report(value: str) -> None:
+            report.configure(state="normal")
+            report.delete("1.0", "end")
+            report.insert("1.0", value)
+            report.configure(state="disabled")
+
+        def run_check() -> None:
+            run_button.configure(state="disabled")
+            status.set(self._t("Checking Wi-Fi connection, DNS and internet endpoint…"))
+
+            def collect():
+                overview = site_wifi.get_network_overview()
+                return wifi_internet_health.run_checks(
+                    connected=str(overview.state).casefold() == "connected"
+                )
+
+            future = self.executor.submit(collect)
+
+            def poll() -> None:
+                if not window.winfo_exists():
+                    return
+                if not future.done():
+                    self.root.after(150, poll)
+                    return
+                run_button.configure(state="normal")
+                try:
+                    result = future.result()
+                    lines = wifi_internet_health.build_report(result)
+                    show_report("\n\n".join(self._t(line) for line in lines))
+                    status.set(self._t("Check complete. Results are advisory."))
+                except Exception as error:
+                    status.set(self._t("Health check could not complete."))
+                    show_report(self._t("Could not check this connection: {reason}").format(reason=error))
+
+            self.root.after(150, poll)
+
+        run_button.configure(command=run_check)
+        window.bind("<Escape>", lambda _event: window.destroy())
+        window.grab_set()
+        run_check()
