@@ -1382,3 +1382,73 @@ class WifiMixin:
         window.bind("<Escape>", lambda _event: window.destroy())
         window.grab_set()
         load()
+
+
+    def open_wifi_adapter_health(self) -> None:
+        """Display read-only physical adapter and signed-driver details."""
+        import wifi_adapter_health
+
+        if not site_wifi.is_supported():
+            messagebox.showinfo(
+                self._t("Not available here"),
+                self._t("Adapter and driver details are currently available on Windows only."),
+                parent=self.root,
+            )
+            return
+
+        window = tk.Toplevel(self.root)
+        window.title(self._t("Wi-Fi Adapter & Driver Health"))
+        window.transient(self.root)
+        window.geometry("780x540")
+        window.minsize(580, 420)
+        window.columnconfigure(0, weight=1)
+        window.rowconfigure(1, weight=1)
+        ttk.Label(
+            window, text=self._t("Local network adapter and driver information"),
+            font=("Segoe UI", 13, "bold"),
+        ).grid(row=0, column=0, sticky="w", padx=14, pady=(12, 6))
+        report = tk.Text(window, wrap="word", padx=12, pady=10)
+        report.grid(row=1, column=0, sticky="nsew", padx=14, pady=6)
+        report.configure(state="disabled")
+        status = tk.StringVar(value=self._t("Reading adapter details…"))
+        ttk.Label(window, textvariable=status, style="Hint.TLabel").grid(
+            row=2, column=0, sticky="ew", padx=14, pady=4
+        )
+        controls = ttk.Frame(window)
+        controls.grid(row=3, column=0, sticky="e", padx=14, pady=12)
+
+        def show(value: str) -> None:
+            report.configure(state="normal")
+            report.delete("1.0", "end")
+            report.insert("1.0", value)
+            report.configure(state="disabled")
+
+        def load() -> None:
+            refresh.configure(state="disabled")
+            status.set(self._t("Reading local adapter and signed-driver metadata in the background…"))
+            future = self.executor.submit(wifi_adapter_health.read_adapter_inventory)
+
+            def poll() -> None:
+                if not window.winfo_exists():
+                    return
+                if not future.done():
+                    self.root.after(150, poll)
+                    return
+                try:
+                    lines = wifi_adapter_health.build_report(future.result())
+                    show("\n\n".join(self._t(line) for line in lines))
+                    status.set(self._t("Adapter report ready. No settings were changed."))
+                except Exception as error:
+                    show(self._t("Could not read adapter details: {reason}").format(reason=error))
+                    status.set(self._t("Adapter details could not be read."))
+                finally:
+                    if window.winfo_exists():
+                        refresh.configure(state="normal")
+            poll()
+
+        refresh = ttk.Button(controls, text=self._t("Refresh"), command=load)
+        refresh.pack(side="left", padx=(0, 8))
+        ttk.Button(controls, text=self._t("Close"), command=window.destroy).pack(side="left")
+        window.bind("<Escape>", lambda _event: window.destroy())
+        window.grab_set()
+        load()
