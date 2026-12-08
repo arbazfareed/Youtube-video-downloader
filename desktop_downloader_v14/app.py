@@ -70,6 +70,7 @@ from app_site_rules import SiteRulesMixin
 from app_site_history import SiteHistoryMixin
 from app_wifi import WifiMixin
 import wifi_autoconnect_manager
+import wifi_profile_priority
 from app_video_edit import VideoEditMixin
 from app_theme import ThemeMixin
 from app_ui import UiMixin
@@ -233,6 +234,161 @@ class DownloaderApp(UiMixin, ThemeMixin, PreferencesMixin, QueueMixin, Downloads
         window.protocol("WM_DELETE_WINDOW", close_window)
         window.bind("<Escape>", lambda _event: close_window())
         refresh()
+
+    def open_wifi_profile_priority_manager(self) -> None:
+        """Reorder saved Wi-Fi profiles for a selected Windows adapter."""
+        if wifi_profile_priority.platform.system() != "Windows":
+            messagebox.showinfo(self._t("Not available here"),
+                self._t("Saved Wi-Fi profile priority can only be managed on Windows."),
+                parent=self.root)
+            return
+        window = tk.Toplevel(self.root)
+        window.title(self._t("Wi-Fi Profile Priority Manager"))
+        window.transient(self.root)
+        window.geometry("620x500")
+        window.minsize(500, 380)
+        window.columnconfigure(0, weight=1)
+        window.rowconfigure(2, weight=1)
+        ttk.Label(window, text=self._t("Choose which saved network Windows prefers"),
+                  font=("Segoe UI", 13, "bold")).grid(row=0, column=0, sticky="w", padx=14, pady=(14, 5))
+        ttk.Label(window, text=self._t(
+            "Move networks up or down to change their priority for this Wi-Fi adapter. "
+            "This changes saved profile order only; it does not connect, disconnect, or reveal passwords."
+        ), wraplength=580, justify="left").grid(row=1, column=0, sticky="ew", padx=14, pady=(0, 10))
+        controls = ttk.Frame(window)
+        controls.grid(row=2, column=0, sticky="nsew", padx=14, pady=4)
+        controls.columnconfigure(1, weight=1)
+        controls.rowconfigure(1, weight=1)
+        ttk.Label(controls, text=self._t("Wi-Fi adapter")).grid(row=0, column=0, sticky="w", padx=(0, 8))
+        adapter = tk.StringVar()
+        adapter_box = ttk.Combobox(controls, textvariable=adapter, state="readonly")
+        adapter_box.grid(row=0, column=1, columnspan=2, sticky="ew")
+        profiles = tk.Listbox(controls, exportselection=False, activestyle="dotbox")
+        profiles.grid(row=1, column=0, columnspan=2, sticky="nsew", pady=(8, 0))
+        scrollbar = ttk.Scrollbar(controls, orient="vertical", command=profiles.yview)
+        scrollbar.grid(row=1, column=2, sticky="ns", pady=(8, 0))
+        profiles.configure(yscrollcommand=scrollbar.set)
+        buttons = ttk.Frame(controls)
+        buttons.grid(row=2, column=0, columnspan=3, sticky="e", pady=(10, 0))
+        up_button = ttk.Button(buttons, text=self._t("Move up")); up_button.pack(side="left", padx=(0, 6))
+        down_button = ttk.Button(buttons, text=self._t("Move down")); down_button.pack(side="left", padx=(0, 6))
+        apply_button = ttk.Button(buttons, text=self._t("Apply order")); apply_button.pack(side="left", padx=(0, 6))
+        refresh_button = ttk.Button(buttons, text=self._t("Refresh")); refresh_button.pack(side="left", padx=(0, 6))
+        ttk.Button(buttons, text=self._t("Close"), command=window.destroy).pack(side="left")
+        status = tk.StringVar(value=self._t("Loading Wi-Fi adapters…"))
+        ttk.Label(window, textvariable=status, style="Hint.TLabel").grid(row=3, column=0, sticky="ew", padx=14, pady=(5, 12))
+        original_order: list[str] = []
+        busy = False
+        closed = False
+
+        def set_busy(value: bool) -> None:
+            nonlocal busy
+            busy = value
+            state = "disabled" if value else "normal"
+            for button in (up_button, down_button, apply_button, refresh_button):
+                button.configure(state=state)
+            adapter_box.configure(state="disabled" if value else "readonly")
+
+        def poll(future, callback) -> None:
+            if closed or not window.winfo_exists():
+                return
+            if not future.done():
+                window.after(150, lambda: poll(future, callback))
+                return
+            set_busy(False)
+            try:
+                callback(future.result())
+            except Exception as error:
+                status.set(self._t("Operation failed: {reason}").format(reason=error))
+                messagebox.showerror(self._t("Wi-Fi profile priority unavailable"), str(error), parent=window)
+
+        def render_order(names: list[str]) -> None:
+            profiles.delete(0, "end")
+            for name in names:
+                profiles.insert("end", name)
+            if names:
+                profiles.selection_set(0)
+                status.set(self._t("Profiles listed from highest to lowest priority: {count}").format(count=len(names)))
+            else:
+                status.set(self._t("No saved profiles were found for this adapter."))
+
+        def load_order() -> None:
+            if not adapter.get().strip() or busy or closed:
+                return
+            set_busy(True)
+            status.set(self._t("Reading saved profile order…"))
+            future = self.executor.submit(wifi_profile_priority.list_profiles, adapter.get().strip())
+            def loaded(names) -> None:
+                nonlocal original_order
+                original_order = list(names)
+                render_order(list(names))
+            poll(future, loaded)
+
+        def load_adapters() -> None:
+            if busy or closed:
+                return
+            set_busy(True)
+            status.set(self._t("Finding Wi-Fi adapters…"))
+            future = self.executor.submit(wifi_profile_priority.list_interfaces)
+            def loaded(names) -> None:
+                adapter_box.configure(values=names)
+                if names:
+                    adapter.set(names[0])
+                    load_order()
+                else:
+                    status.set(self._t("No Wi-Fi adapters were found."))
+            poll(future, loaded)
+
+        def move_selected(delta: int) -> None:
+            selected = profiles.curselection()
+            if not selected:
+                return
+            index = selected[0]
+            target = index + delta
+            if target < 0 or target >= profiles.size():
+                return
+            value = profiles.get(index)
+            profiles.delete(index)
+            profiles.insert(target, value)
+            profiles.selection_set(target)
+            profiles.activate(target)
+
+        def apply_order() -> None:
+            if busy or closed:
+                return
+            interface = adapter.get().strip()
+            ordered = list(profiles.get(0, "end"))
+            if not interface or not ordered:
+                status.set(self._t("Choose an adapter with saved profiles first."))
+                return
+            if ordered == original_order:
+                status.set(self._t("The profile order has not changed."))
+                return
+            if not messagebox.askyesno(self._t("Confirm profile priority"),
+                self._t("Apply this saved profile order to {adapter}?").format(adapter=interface), parent=window):
+                return
+            set_busy(True)
+            status.set(self._t("Applying saved profile priorities…"))
+            future = self.executor.submit(wifi_profile_priority.set_profile_order, interface, ordered)
+            def applied(result) -> None:
+                nonlocal original_order
+                original_order = list(result)
+                render_order(list(result))
+                status.set(self._t("Saved Wi-Fi profile priority updated."))
+            poll(future, applied)
+
+        adapter_box.bind("<<ComboboxSelected>>", lambda _event: load_order())
+        up_button.configure(command=lambda: move_selected(-1))
+        down_button.configure(command=lambda: move_selected(1))
+        apply_button.configure(command=apply_order)
+        refresh_button.configure(command=load_adapters)
+        def close_window() -> None:
+            nonlocal closed
+            closed = True
+            window.destroy()
+        window.protocol("WM_DELETE_WINDOW", close_window)
+        window.bind("<Escape>", lambda _event: close_window())
+        load_adapters()
 
     def __init__(self, root: tk.Tk) -> None:
         self.root = root
