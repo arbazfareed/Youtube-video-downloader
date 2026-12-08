@@ -9,6 +9,8 @@ import tkinter as tk
 from tkinter import messagebox, ttk
 
 import site_wifi
+import wifi_internet_health as internet_health
+import wifi_problem_predictor as problem_predictor
 
 
 class WifiMixin:
@@ -2247,3 +2249,111 @@ class WifiMixin:
         window.grab_set()
         render()
 
+
+
+    def open_wifi_problem_predictor(self) -> None:
+        """Show evidence-based Wi-Fi problem warnings using bounded local samples."""
+        if not site_wifi.is_supported():
+            messagebox.showinfo(self._t("Not available here"), self._t("Smart Wi-Fi Problem Predictor is currently available on Windows only."), parent=self.root)
+            return
+        window = tk.Toplevel(self.root)
+        window.title(self._t("Smart Wi-Fi Problem Predictor"))
+        window.transient(self.root)
+        window.geometry("760x520")
+        window.minsize(600, 400)
+        window.columnconfigure(0, weight=1)
+        window.rowconfigure(1, weight=1)
+        ttk.Label(window, text=self._t("Evidence-based connection warnings"), font=("Segoe UI", 13, "bold")).grid(row=0, column=0, sticky="w", padx=14, pady=(12, 4))
+        report = tk.Text(window, wrap="word", height=18, state="disabled")
+        report.grid(row=1, column=0, sticky="nsew", padx=14, pady=8)
+        status = tk.StringVar(value=self._t("Ready. Start monitoring to collect samples."))
+        ttk.Label(window, textvariable=status, style="Hint.TLabel").grid(row=2, column=0, sticky="ew", padx=14, pady=(0, 6))
+        controls = ttk.Frame(window)
+        controls.grid(row=3, column=0, sticky="e", padx=14, pady=12)
+        history = problem_predictor.WifiProblemPredictor(max_samples=40)
+        running = False
+        closed = False
+        busy = False
+
+        def render() -> None:
+            report.configure(state="normal")
+            report.delete("1.0", "end")
+            report.insert("1.0", "\n".join(problem_predictor.build_report(history)))
+            report.configure(state="disabled")
+
+        def close_window() -> None:
+            nonlocal running, closed
+            running = False
+            closed = True
+            window.destroy()
+
+        def schedule() -> None:
+            if running and not closed:
+                window.after(15000, sample)
+
+        def sample() -> None:
+            nonlocal busy
+            if closed or busy:
+                return
+            busy = True
+            status.set(self._t("Checking Wi-Fi link and internet reachability…"))
+            future = self.executor.submit(self._collect_wifi_problem_sample)
+            def finish() -> None:
+                nonlocal busy
+                if closed or not window.winfo_exists():
+                    return
+                if not future.done():
+                    window.after(150, finish)
+                    return
+                busy = False
+                try:
+                    history.observe(future.result())
+                    status.set(self._t("Samples collected: {count}").format(count=history.sample_count))
+                    render()
+                except Exception as error:
+                    status.set(self._t("Could not collect a sample: {error}").format(error=error))
+                schedule()
+            window.after(150, finish)
+
+        def start() -> None:
+            nonlocal running
+            if running:
+                return
+            running = True
+            start_button.configure(state="disabled")
+            status.set(self._t("Monitoring started. Samples stay in memory only."))
+            sample()
+
+        def stop() -> None:
+            nonlocal running
+            running = False
+            start_button.configure(state="normal")
+            status.set(self._t("Monitoring stopped. Review the collected evidence."))
+            render()
+
+        start_button = ttk.Button(controls, text=self._t("Start monitoring"), command=start)
+        start_button.pack(side="left", padx=(0, 8))
+        ttk.Button(controls, text=self._t("Stop"), command=stop).pack(side="left", padx=(0, 8))
+        ttk.Button(controls, text=self._t("Close"), command=close_window).pack(side="left")
+        window.protocol("WM_DELETE_WINDOW", close_window)
+        window.bind("<Escape>", lambda _event: close_window())
+        render()
+
+    def _collect_wifi_problem_sample(self) -> dict[str, object]:
+        """Collect local metadata and reachability checks on a worker thread."""
+        overview = site_wifi.get_network_overview()
+        connected = str(getattr(overview, "state", "")).casefold() == "connected"
+        health = internet_health.run_checks(connected=connected)
+        import re
+        match = re.search(r"(\d{1,3})\s*%", str(getattr(overview, "signal", "") or ""))
+        return {
+            "connected": connected,
+            "ssid": str(getattr(overview, "connected_ssid", "") or ""),
+            "signal_percent": min(100, int(match.group(1))) if match else None,
+            "channel": str(getattr(overview, "channel", "") or ""),
+            "radio_type": str(getattr(overview, "radio_type", "") or ""),
+            "dns_ok": health.get("dns_ok"),
+            "ping_replies": int(health.get("ping_replies", 0) or 0),
+            "ping_average_ms": health.get("ping_average_ms"),
+            "health_status": str(health.get("status", "")),
+        }

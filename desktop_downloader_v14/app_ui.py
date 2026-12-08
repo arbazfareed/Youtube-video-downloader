@@ -365,6 +365,9 @@ class UiMixin:
             label="Wi-Fi Roaming Monitor…", command=self.open_wifi_roaming_monitor,
         )
         self.tools_menu.add_command(
+            label="Smart Wi-Fi Problem Predictor…", command=self.open_wifi_problem_predictor,
+        )
+        self.tools_menu.add_command(
             label="Local Network Device Change Alerts…", command=self.open_wifi_device_change_alerts,
         )
         self.tools_menu.add_command(
