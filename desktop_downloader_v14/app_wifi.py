@@ -11,6 +11,7 @@ from tkinter import messagebox, ttk
 import site_wifi
 import wifi_internet_health as internet_health
 import wifi_problem_predictor as problem_predictor
+import wifi_password_strength
 
 
 class WifiMixin:
@@ -256,6 +257,134 @@ class WifiMixin:
         window.grab_set()
         load_list()
 
+
+    def open_wifi_password_strength_checker(self) -> None:
+        """Assess one locally saved Wi-Fi password without displaying or retaining it."""
+        if not site_wifi.is_supported():
+            messagebox.showinfo(
+                self._t("Not available here"),
+                self._t("Saved Wi-Fi Password Strength Checker is currently available on Windows only."),
+                parent=self.root,
+            )
+            return
+
+        window = tk.Toplevel(self.root)
+        window.title(self._t("Saved Wi-Fi Password Strength Checker"))
+        window.transient(self.root)
+        window.geometry("620x460")
+        window.minsize(500, 380)
+        window.columnconfigure(0, weight=1)
+        window.rowconfigure(2, weight=1)
+
+        ttk.Label(
+            window, text=self._t("Check a saved network password"),
+            font=("Segoe UI", 13, "bold"),
+        ).grid(row=0, column=0, sticky="w", padx=14, pady=(14, 5))
+        ttk.Label(
+            window,
+            text=self._t(
+                "Choose a Wi-Fi profile already saved on this computer. The password is checked locally "
+                "only after you click Analyze. It is never shown, saved, or sent over the network."
+            ),
+            wraplength=570, justify="left",
+        ).grid(row=1, column=0, sticky="ew", padx=14, pady=(0, 10))
+
+        controls = ttk.Frame(window)
+        controls.grid(row=2, column=0, sticky="n", padx=14, pady=4)
+        controls.columnconfigure(1, weight=1)
+        ttk.Label(controls, text=self._t("Saved network")).grid(
+            row=0, column=0, sticky="w", padx=(0, 8), pady=5
+        )
+        selected = tk.StringVar()
+        network_box = ttk.Combobox(controls, textvariable=selected, state="readonly", width=42)
+        network_box.grid(row=0, column=1, sticky="ew", pady=5)
+        status = tk.StringVar(value=self._t("Loading saved network names…"))
+        ttk.Label(window, textvariable=status, style="Hint.TLabel").grid(
+            row=3, column=0, sticky="ew", padx=14, pady=5
+        )
+        report = tk.Text(window, wrap="word", height=12, padx=10, pady=8, state="disabled")
+        report.grid(row=4, column=0, sticky="nsew", padx=14, pady=6)
+        window.rowconfigure(4, weight=1)
+        footer = ttk.Frame(window)
+        footer.grid(row=5, column=0, sticky="e", padx=14, pady=12)
+        analyze_button = ttk.Button(footer, text=self._t("Analyze"))
+        analyze_button.pack(side="left", padx=(0, 8))
+        ttk.Button(footer, text=self._t("Close"), command=window.destroy).pack(side="left")
+
+        closed = False
+
+        def show_report(lines: list[str]) -> None:
+            if closed or not window.winfo_exists():
+                return
+            report.configure(state="normal")
+            report.delete("1.0", "end")
+            report.insert("1.0", "\n".join(self._t(line) for line in lines))
+            report.configure(state="disabled")
+
+        def load_profiles() -> None:
+            future = self.executor.submit(site_wifi.list_profile_names)
+
+            def finish() -> None:
+                if closed or not window.winfo_exists():
+                    return
+                if not future.done():
+                    window.after(150, finish)
+                    return
+                try:
+                    names = future.result()
+                    network_box.configure(values=names)
+                    if names:
+                        network_box.current(0)
+                        status.set(self._t("Select a saved network and click Analyze."))
+                    else:
+                        status.set(self._t("No saved Wi-Fi profiles were found on this computer."))
+                        analyze_button.configure(state="disabled")
+                except Exception as error:
+                    status.set(self._t("Could not list saved networks: {reason}").format(reason=error))
+                    analyze_button.configure(state="disabled")
+
+            window.after(150, finish)
+
+        def analyze() -> None:
+            name = selected.get().strip()
+            if not name:
+                status.set(self._t("Choose a saved network first."))
+                return
+            analyze_button.configure(state="disabled")
+            status.set(self._t("Checking password locally…"))
+            future = self.executor.submit(site_wifi.reveal_password, name)
+
+            def finish() -> None:
+                if closed or not window.winfo_exists():
+                    return
+                if not future.done():
+                    window.after(150, finish)
+                    return
+                try:
+                    network = future.result()
+                    secret = network.password or ""
+                    assessment = wifi_password_strength.assess_password(secret, name)
+                    network.password = None
+                    secret = None
+                    show_report(wifi_password_strength.build_report(assessment))
+                    status.set(self._t("Assessment complete. The password was not displayed or saved."))
+                except Exception as error:
+                    status.set(self._t("Could not assess this network: {reason}").format(reason=error))
+                finally:
+                    if window.winfo_exists():
+                        analyze_button.configure(state="normal")
+
+            window.after(150, finish)
+
+        def close_window() -> None:
+            nonlocal closed
+            closed = True
+            window.destroy()
+
+        analyze_button.configure(command=analyze)
+        window.protocol("WM_DELETE_WINDOW", close_window)
+        window.bind("<Escape>", lambda _event: close_window())
+        load_profiles()
 
     def open_wifi_qr_generator(self) -> None:
         """Generate a local QR code for one saved Wi-Fi profile on explicit request."""
