@@ -235,7 +235,6 @@ class DownloaderApp(UiMixin, ThemeMixin, PreferencesMixin, QueueMixin, Downloads
         refresh()
 
     def __init__(self, root: tk.Tk) -> None:
-    def __init__(self, root: tk.Tk) -> None:
         self.root = root
         self.root.title("Smart Downloader 14")
         screen_width = self.root.winfo_screenwidth()
