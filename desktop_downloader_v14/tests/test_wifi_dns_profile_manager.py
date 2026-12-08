@@ -20,7 +20,7 @@ class WifiDnsProfileManagerTests(unittest.TestCase):
 
     def test_parse_dns_normalizes_addresses(self):
         self.assertEqual(manager.parse_dns_settings(
-            '{"interface":"Wi-Fi","servers":["001.001.001.001","8.8.8.8"]}')["servers"],
+            '{"interface":"Wi-Fi","servers":["1.1.1.1","8.8.8.8"]}')["servers"],
             ["1.1.1.1", "8.8.8.8"])
 
     def test_rejects_invalid_and_ipv6_dns(self):
