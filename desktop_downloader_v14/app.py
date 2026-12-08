@@ -92,7 +92,7 @@ class DownloaderApp(UiMixin, ThemeMixin, PreferencesMixin, QueueMixin, Downloads
         window.geometry("680x460")
         window.minsize(520, 360)
         window.columnconfigure(0, weight=1)
-        window.rowconfigure(1, weight=1)
+        window.rowconfigure(2, weight=1)
 
         ttk.Label(
             window,
@@ -107,10 +107,10 @@ class DownloaderApp(UiMixin, ThemeMixin, PreferencesMixin, QueueMixin, Downloads
                 "or disconnect now and does not read or show passwords."
             ),
             wraplength=640, justify="left",
-        ).grid(row=0, column=0, sticky="ew", padx=14, pady=(48, 10))
+        ).grid(row=1, column=0, sticky="ew", padx=14, pady=(0, 10))
 
         table_frame = ttk.Frame(window)
-        table_frame.grid(row=1, column=0, sticky="nsew", padx=14, pady=4)
+        table_frame.grid(row=2, column=0, sticky="nsew", padx=14, pady=4)
         table_frame.rowconfigure(0, weight=1)
         table_frame.columnconfigure(0, weight=1)
         tree = ttk.Treeview(
@@ -128,10 +128,10 @@ class DownloaderApp(UiMixin, ThemeMixin, PreferencesMixin, QueueMixin, Downloads
 
         status = tk.StringVar(value=self._t("Loading saved Wi-Fi profiles…"))
         ttk.Label(window, textvariable=status, style="Hint.TLabel").grid(
-            row=2, column=0, sticky="ew", padx=14, pady=(5, 2)
+            row=3, column=0, sticky="ew", padx=14, pady=(5, 2)
         )
         controls = ttk.Frame(window)
-        controls.grid(row=3, column=0, sticky="e", padx=14, pady=12)
+        controls.grid(row=4, column=0, sticky="e", padx=14, pady=12)
         automatic_button = ttk.Button(controls, text=self._t("Enable automatic"))
         automatic_button.pack(side="left", padx=(0, 8))
         manual_button = ttk.Button(controls, text=self._t("Set manual only"))
