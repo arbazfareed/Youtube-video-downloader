@@ -368,6 +368,9 @@ class UiMixin:
             label="Smart Wi-Fi Problem Predictor…", command=self.open_wifi_problem_predictor,
         )
         self.tools_menu.add_command(
+            label="Saved Wi-Fi Password Strength Checker…", command=self.open_wifi_password_strength_checker,
+        )
+        self.tools_menu.add_command(
             label="Wi-Fi QR Code Generator…", command=self.open_wifi_qr_generator,
         )
         self.tools_menu.add_command(
