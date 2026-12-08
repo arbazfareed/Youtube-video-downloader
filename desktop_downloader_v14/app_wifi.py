@@ -257,6 +257,144 @@ class WifiMixin:
         load_list()
 
 
+    def open_wifi_qr_generator(self) -> None:
+        """Generate a local QR code for one saved Wi-Fi profile on explicit request."""
+        if not site_wifi.is_supported():
+            messagebox.showinfo(
+                self._t("Not available here"),
+                self._t("Wi-Fi QR Code Generator is currently available on Windows only."),
+                parent=self.root,
+            )
+            return
+
+        window = tk.Toplevel(self.root)
+        window.title(self._t("Wi-Fi QR Code Generator"))
+        window.transient(self.root)
+        window.geometry("560x560")
+        window.minsize(460, 480)
+        window.columnconfigure(0, weight=1)
+        window.rowconfigure(2, weight=1)
+
+        ttk.Label(
+            window, text=self._t("Share a saved Wi-Fi connection"),
+            font=("Segoe UI", 13, "bold"),
+        ).grid(row=0, column=0, sticky="w", padx=14, pady=(14, 5))
+        ttk.Label(
+            window,
+            text=self._t(
+                "Choose a network saved on this computer. The password is read only after you click Generate. "
+                "Anyone who scans a secured-network QR code may be able to join that network. Keep it private."
+            ),
+            wraplength=520, justify="left", style="Hint.TLabel",
+        ).grid(row=1, column=0, sticky="ew", padx=14, pady=(0, 10))
+
+        body = ttk.Frame(window)
+        body.grid(row=2, column=0, sticky="nsew", padx=14)
+        body.columnconfigure(0, weight=1)
+        body.rowconfigure(1, weight=1)
+        ttk.Label(body, text=self._t("Saved networks")).grid(row=0, column=0, sticky="w")
+        listing = ttk.Treeview(body, columns=("network", "security"), show="headings", height=6, selectmode="browse")
+        listing.heading("network", text=self._t("Network"))
+        listing.heading("security", text=self._t("Security"))
+        listing.column("network", width=280, anchor="w")
+        listing.column("security", width=180, anchor="w")
+        listing.grid(row=1, column=0, sticky="nsew", pady=(4, 8))
+        qr_label = ttk.Label(body, text=self._t("Select a network and generate its QR code."))
+        qr_label.grid(row=2, column=0, pady=8)
+        status = tk.StringVar(value=self._t("Loading saved networks…"))
+        ttk.Label(window, textvariable=status, style="Hint.TLabel").grid(
+            row=3, column=0, sticky="ew", padx=14, pady=(0, 4)
+        )
+        buttons = ttk.Frame(window)
+        buttons.grid(row=4, column=0, sticky="e", padx=14, pady=12)
+        generate = ttk.Button(buttons, text=self._t("Generate QR code"), state="disabled")
+        generate.pack(side="left", padx=(0, 8))
+        ttk.Button(buttons, text=self._t("Close"), command=window.destroy).pack(side="left")
+        profiles: dict[str, object] = {}
+        photo = None
+
+        def load_profiles() -> None:
+            future = self.executor.submit(site_wifi.get_network_overview)
+
+            def finish() -> None:
+                if not window.winfo_exists():
+                    return
+                if not future.done():
+                    self.root.after(150, finish)
+                    return
+                try:
+                    overview = future.result()
+                except Exception as error:
+                    status.set(self._t("Could not load saved networks: {error}").format(error=error))
+                    return
+                profiles.clear()
+                for network in overview.networks:
+                    profiles[network.name] = network
+                    listing.insert("", "end", iid=network.name, values=(
+                        network.name, network.authentication or self._t("Unknown")
+                    ))
+                status.set(self._t("Saved networks: {count}").format(count=len(profiles)))
+                generate.configure(state="normal" if profiles else "disabled")
+                if not profiles:
+                    status.set(self._t("No saved Wi-Fi profiles were found."))
+
+            self.root.after(150, finish)
+
+        def create_qr() -> None:
+            nonlocal photo
+            selected = listing.selection()
+            if not selected:
+                status.set(self._t("Select a saved network first."))
+                return
+            name = selected[0]
+            network = profiles.get(name)
+            if network is None:
+                return
+            generate.configure(state="disabled")
+            status.set(self._t("Preparing a local QR code…"))
+
+            def build_image():
+                import wifi_qr
+                authentication = str(getattr(network, "authentication", "") or "")
+                if "open" in authentication.casefold() or "none" in authentication.casefold():
+                    password = None
+                else:
+                    saved = site_wifi.reveal_password(name)
+                    password = saved.password
+                payload = wifi_qr.build_wifi_qr_payload(name, password, authentication)
+                return wifi_qr.make_wifi_qr_image(payload)
+
+            future = self.executor.submit(build_image)
+
+            def finish() -> None:
+                nonlocal photo
+                if not window.winfo_exists():
+                    return
+                if not future.done():
+                    self.root.after(150, finish)
+                    return
+                generate.configure(state="normal")
+                try:
+                    image = future.result()
+                    image.thumbnail((300, 300))
+                    from PIL import ImageTk
+                    photo = ImageTk.PhotoImage(image)
+                    qr_label.configure(image=photo, text="")
+                    status.set(self._t("QR code created locally. Keep it private; it contains Wi-Fi access details."))
+                except Exception as error:
+                    photo = None
+                    qr_label.configure(image="", text=self._t("No QR code generated."))
+                    status.set(self._t("Could not generate QR code: {error}").format(error=error))
+
+            self.root.after(150, finish)
+
+        generate.configure(command=create_qr)
+        listing.bind("<Double-1>", lambda _event: create_qr())
+        window.bind("<Escape>", lambda _event: window.destroy())
+        window.grab_set()
+        load_profiles()
+
+
     def open_wifi_finder(self) -> None:
         """Show nearby broadcast networks and safe, local recovery availability."""
         if not site_wifi.is_supported():
