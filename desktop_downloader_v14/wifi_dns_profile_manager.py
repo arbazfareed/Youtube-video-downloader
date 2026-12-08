@@ -126,9 +126,13 @@ def read_dns_settings(interface: str) -> dict[str, object]:
     name = _validate_interface(interface)
     script = _payload_script(
         {"interface": name},
-        "$servers = @(Get-DnsClientServerAddress -InterfaceAlias $cfg.interface "
-        "-AddressFamily IPv4 -PolicyStore PersistentStore -ErrorAction Stop | "
-        "Select-Object -First 1 -ExpandProperty ServerAddresses); "
+        "$adapter = Get-NetAdapter -ErrorAction Stop | Where-Object { $_.Name -ceq $cfg.interface } | Select-Object -First 1; "
+        "if (-not $adapter) { throw 'Wi-Fi adapter was not found.' }; "
+        "$registryPath = 'HKLM:\\SYSTEM\\CurrentControlSet\\Services\\Tcpip\\Parameters\\Interfaces\\' + $adapter.InterfaceGuid; "
+        "$entry = Get-ItemProperty -LiteralPath $registryPath -Name NameServer -ErrorAction SilentlyContinue; "
+        "$servers = @(); if ($entry -and $entry.NameServer) { "
+        "$servers = @(Get-DnsClientServerAddress -InterfaceAlias $cfg.interface -AddressFamily IPv4 -ErrorAction Stop | "
+        "Select-Object -First 1 -ExpandProperty ServerAddresses) }; "
         "[pscustomobject]@{ interface = $cfg.interface; servers = @($servers) } | ConvertTo-Json -Compress",
     )
     return parse_dns_settings(_run_powershell(script))
