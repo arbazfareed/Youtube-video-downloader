@@ -444,7 +444,11 @@ would need a separate application and platform-specific packaging.
 - **Retry policy:** In **More settings** > **Connection**, set 1-20 attempts,
   an initial delay from 0-60 seconds, and a maximum backoff delay up to 300
   seconds. Delays grow exponentially and stop at the configured maximum.
-  Values are remembered locally and restored when retrying a saved job.
+  Values are remembered locally and restored when retrying a saved job. If a
+  server replies "too many requests" (HTTP 429) with its own `Retry-After`
+  value, that value is used instead whenever it is longer than the computed
+  backoff, so the app does not keep hammering a server that is asking it to
+  slow down.
 - **Archive extraction:** Enable **Auto-extract archives** in **More settings**
   > **Schedule & files** to unpack supported
   archives after download. Extraction uses a separate folder, refuses to

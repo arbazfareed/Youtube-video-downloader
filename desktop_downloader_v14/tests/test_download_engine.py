@@ -288,6 +288,99 @@ class RequestOptionTests(unittest.TestCase):
             with self.subTest(values=values), self.assertRaises(ValueError):
                 RetryPolicy(**values)
 
+    def test_retry_after_seconds_parses_numeric_header(self):
+        from download_engine import _retry_after_seconds
+
+        response = requests.Response()
+        response.headers["Retry-After"] = "5"
+        self.assertEqual(_retry_after_seconds(response), 5.0)
+
+    def test_retry_after_seconds_parses_http_date_header(self):
+        from email.utils import format_datetime
+        from datetime import datetime, timedelta, timezone
+
+        from download_engine import _retry_after_seconds
+
+        future = datetime.now(timezone.utc) + timedelta(seconds=30)
+        response = requests.Response()
+        response.headers["Retry-After"] = format_datetime(future, usegmt=True)
+        seconds = _retry_after_seconds(response)
+        self.assertIsNotNone(seconds)
+        self.assertAlmostEqual(seconds, 30, delta=2)
+
+    def test_retry_after_seconds_ignores_missing_invalid_past_or_absent_response(self):
+        from download_engine import _retry_after_seconds
+
+        no_header = requests.Response()
+        self.assertIsNone(_retry_after_seconds(no_header))
+
+        garbage = requests.Response()
+        garbage.headers["Retry-After"] = "not-a-date-or-number"
+        self.assertIsNone(_retry_after_seconds(garbage))
+
+        already_past = requests.Response()
+        already_past.headers["Retry-After"] = "-5"
+        self.assertIsNone(_retry_after_seconds(already_past))
+
+        self.assertIsNone(_retry_after_seconds(None))
+
+    def test_retry_after_seconds_is_capped(self):
+        from download_engine import _retry_after_seconds
+
+        response = requests.Response()
+        response.headers["Retry-After"] = "100000"
+        self.assertEqual(_retry_after_seconds(response), 300.0)
+
+    def test_direct_download_honors_retry_after_header_on_429(self):
+        session = Mock()
+        session.headers = {}
+        response = requests.Response()
+        response.status_code = 429
+        response.headers["Retry-After"] = "5"
+        session.get.side_effect = requests.exceptions.HTTPError(response=response)
+        policy = RetryPolicy(attempts=2, base_delay=0, max_delay=0)
+        with (
+            TemporaryDirectory() as folder,
+            patch("download_engine.requests.Session", return_value=session),
+            patch("download_engine._wait_for_retry", return_value=False) as wait_for_retry,
+        ):
+            with self.assertRaisesRegex(RuntimeError, "after 2 attempts"):
+                _download_direct(
+                    "https://example.org/file.bin",
+                    Path(folder),
+                    threading.Event(),
+                    lambda *_args: None,
+                    retry_policy=policy,
+                )
+        # base_delay=0 would normally retry instantly; the server's Retry-After
+        # header must win so we do not hammer a rate-limited server.
+        wait_for_retry.assert_called_once()
+        self.assertEqual(wait_for_retry.call_args.args[1], 5.0)
+
+    def test_direct_download_ignores_retry_after_on_non_429_status(self):
+        session = Mock()
+        session.headers = {}
+        response = requests.Response()
+        response.status_code = 503
+        response.headers["Retry-After"] = "90"
+        session.get.side_effect = requests.exceptions.HTTPError(response=response)
+        policy = RetryPolicy(attempts=2, base_delay=0, max_delay=0)
+        with (
+            TemporaryDirectory() as folder,
+            patch("download_engine.requests.Session", return_value=session),
+            patch("download_engine._wait_for_retry", return_value=False) as wait_for_retry,
+        ):
+            with self.assertRaisesRegex(RuntimeError, "after 2 attempts"):
+                _download_direct(
+                    "https://example.org/file.bin",
+                    Path(folder),
+                    threading.Event(),
+                    lambda *_args: None,
+                    retry_policy=policy,
+                )
+        wait_for_retry.assert_called_once()
+        self.assertEqual(wait_for_retry.call_args.args[1], 0.0)
+
     def test_custom_headers_are_stripped_on_cross_origin_redirect(self):
         from download_engine import _strip_custom_headers_on_cross_origin_redirect
 

@@ -12,6 +12,7 @@ import time
 from collections.abc import Iterable, Mapping
 from concurrent.futures import ThreadPoolExecutor, as_completed
 from dataclasses import dataclass
+from datetime import datetime, timezone
 from pathlib import Path, PurePosixPath
 from typing import Callable
 from urllib.parse import unquote, urljoin, urlsplit
@@ -313,6 +314,31 @@ def _permanent_error_text(error: Exception) -> str:
 def _is_transient_network_error(error: Exception) -> bool:
     message = _clean_terminal_text(error).casefold()
     return any(phrase in message for phrase in TRANSIENT_NETWORK_ERRORS)
+
+
+def _retry_after_seconds(response) -> float | None:
+    """How long a 429 response asked us to wait, honoring RFC 7231's ``Retry-After``.
+
+    Returns ``None`` when the header is absent, unparsable, or already in the past -
+    callers then fall back to the normal exponential backoff."""
+    if response is None:
+        return None
+    value = (response.headers.get("Retry-After") or "").strip()
+    if not value:
+        return None
+    try:
+        seconds = float(value)
+    except ValueError:
+        try:
+            parsed = email.utils.parsedate_to_datetime(value)
+        except (TypeError, ValueError, OverflowError):
+            return None
+        if parsed.tzinfo is None:
+            parsed = parsed.replace(tzinfo=timezone.utc)
+        seconds = (parsed - datetime.now(timezone.utc)).total_seconds()
+    if not math.isfinite(seconds) or seconds <= 0:
+        return None
+    return min(seconds, 300.0)   # never wait longer than a retry policy's own absolute ceiling
 
 
 _SITE_ERROR_ADVICE: tuple[tuple[tuple[str, ...], str], ...] = (
@@ -2086,6 +2112,13 @@ def _download_direct(
                 if attempt + 1 >= retry_policy.attempts:
                     break
                 delay = retry_policy.delay(attempt + 1)
+                if error.response is not None and error.response.status_code == 429:
+                    # The server told us how long to wait; respecting that (when it
+                    # asks for longer than our own backoff) avoids hammering a
+                    # rate-limited server and getting throttled even harder.
+                    retry_after = _retry_after_seconds(error.response)
+                    if retry_after is not None:
+                        delay = max(delay, retry_after)
                 progress(
                     f"Connection lost - retry {attempt + 1}/{retry_policy.attempts} in {delay:g}s",
                     None,
