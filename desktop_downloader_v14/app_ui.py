@@ -371,6 +371,9 @@ class UiMixin:
             label="Saved Wi-Fi Password Strength Checker…", command=self.open_wifi_password_strength_checker,
         )
         self.tools_menu.add_command(
+            label="Encrypted Wi-Fi Profile Backup & Restore…", command=self.open_wifi_profile_backup_restore,
+        )
+        self.tools_menu.add_command(
             label="Wi-Fi QR Code Generator…", command=self.open_wifi_qr_generator,
         )
         self.tools_menu.add_command(
