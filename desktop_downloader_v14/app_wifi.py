@@ -15,6 +15,7 @@ import wifi_password_strength
 import wifi_disconnect_analyzer
 import wifi_autoconnect_manager
 import wifi_dns_profile_manager
+import wifi_captive_portal_detector
 
 
 class WifiMixin:
@@ -3139,3 +3140,80 @@ class WifiMixin:
 
         preset_changed()
         load_adapters()
+
+    def open_wifi_captive_portal_detector(self) -> None:
+        """Run a read-only captive portal check without following sign-in redirects."""
+        detector = wifi_captive_portal_detector
+        window = tk.Toplevel(self.root)
+        window.title(self._t("Wi-Fi Captive Portal Detector"))
+        window.transient(self.root)
+        window.geometry("650x470")
+        window.minsize(520, 380)
+        window.columnconfigure(0, weight=1)
+        window.rowconfigure(2, weight=1)
+
+        ttk.Label(
+            window, text=self._t("Check whether this network needs a sign-in"),
+            font=("Segoe UI", 13, "bold"),
+        ).grid(row=0, column=0, sticky="w", padx=14, pady=(14, 5))
+        ttk.Label(
+            window,
+            text=self._t(
+                "This sends small, unauthenticated checks to standard connectivity endpoints. "
+                "It does not open sign-in pages, follow redirects, read saved passwords, or change settings."
+            ),
+            wraplength=610, justify="left", style="Hint.TLabel",
+        ).grid(row=1, column=0, sticky="ew", padx=14, pady=(0, 10))
+
+        report = tk.Text(window, wrap="word", height=14, padx=10, pady=8, state="disabled")
+        report.grid(row=2, column=0, sticky="nsew", padx=14, pady=6)
+        status = tk.StringVar(value=self._t("Ready to check the current network."))
+        ttk.Label(window, textvariable=status, wraplength=610).grid(
+            row=3, column=0, sticky="ew", padx=14, pady=5
+        )
+        footer = ttk.Frame(window)
+        footer.grid(row=4, column=0, sticky="e", padx=14, pady=12)
+        check_button = ttk.Button(footer, text=self._t("Check now"))
+        check_button.pack(side="left", padx=(0, 8))
+        ttk.Button(footer, text=self._t("Close"), command=window.destroy).pack(side="left")
+        closed = False
+
+        def show_report(lines: list[str]) -> None:
+            if closed or not window.winfo_exists():
+                return
+            report.configure(state="normal")
+            report.delete("1.0", "end")
+            report.insert("1.0", "\n".join(lines))
+            report.configure(state="disabled")
+
+        def run_check() -> None:
+            if closed:
+                return
+            check_button.configure(state="disabled")
+            status.set(self._t("Checking standard connectivity endpoints…"))
+            future = self.executor.submit(detector.run_detection)
+
+            def finish() -> None:
+                if closed or not window.winfo_exists():
+                    return
+                if not future.done():
+                    window.after(150, finish)
+                    return
+                check_button.configure(state="normal")
+                try:
+                    result = future.result()
+                    show_report([self._t(line) for line in detector.build_report(result)])
+                    status.set(self._t("Check complete: {status}").format(status=result["status"]))
+                except Exception as error:
+                    status.set(self._t("Check failed: {reason}").format(reason=error))
+            window.after(150, finish)
+
+        def close_window() -> None:
+            nonlocal closed
+            closed = True
+            window.destroy()
+
+        check_button.configure(command=run_check)
+        window.protocol("WM_DELETE_WINDOW", close_window)
+        window.bind("<Escape>", lambda _event: close_window())
+        run_check()
