@@ -14,6 +14,7 @@ import wifi_problem_predictor as problem_predictor
 import wifi_password_strength
 import wifi_disconnect_analyzer
 import wifi_autoconnect_manager
+import wifi_dns_profile_manager
 
 
 class WifiMixin:
@@ -2997,7 +2998,7 @@ class WifiMixin:
         ttk.Label(body, text=self._t("DNS preset")).grid(row=1, column=0, sticky="w", pady=5)
         preset = tk.StringVar(value="Automatic (DHCP)")
         preset_box = ttk.Combobox(
-            body, textvariable=preset, state="readonly", values=tuple(manager.PRESETS),
+            body, textvariable=preset, state="readonly", values=(*manager.PRESETS, "Custom"),
         )
         preset_box.grid(row=1, column=1, sticky="ew", pady=5)
         ttk.Label(body, text=self._t("Custom IPv4 DNS")).grid(row=2, column=0, sticky="w", pady=5)
