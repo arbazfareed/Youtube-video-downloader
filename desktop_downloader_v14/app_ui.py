@@ -368,6 +368,9 @@ class UiMixin:
             label="Smart Wi-Fi Problem Predictor…", command=self.open_wifi_problem_predictor,
         )
         self.tools_menu.add_command(
+            label="Wi-Fi QR Code Generator…", command=self.open_wifi_qr_generator,
+        )
+        self.tools_menu.add_command(
             label="Local Network Device Change Alerts…", command=self.open_wifi_device_change_alerts,
         )
         self.tools_menu.add_command(
