@@ -18,10 +18,11 @@ class PathMtuDiagnosticTests(unittest.TestCase):
             with self.subTest(target=target), self.assertRaises(ValueError):
                 mtu.validate_target(target)
 
-    def test_accepts_ipv4_ipv6_and_hostname(self):
+    def test_accepts_ipv4_and_hostname_but_rejects_unsupported_ipv6(self):
         self.assertEqual(mtu.validate_target("1.1.1.1"), "1.1.1.1")
-        self.assertEqual(mtu.validate_target("2001:4860:4860::8888"), "2001:4860:4860::8888")
         self.assertEqual(mtu.validate_target("dns.google"), "dns.google")
+        with self.assertRaisesRegex(ValueError, "IPv4 targets only"):
+            mtu.validate_target("2001:4860:4860::8888")
 
     def test_all_sizes_pass_reports_1500_byte_lower_bound(self):
         calls = []
@@ -31,6 +32,7 @@ class PathMtuDiagnosticTests(unittest.TestCase):
         )
         self.assertEqual(result.status, "at_least_1500")
         self.assertEqual(len(calls), 8)
+        self.assertTrue(all(host == "1.1.1.1" for host, _size in calls))
         self.assertEqual(result.lower_bound, 1500)
 
     def test_small_pass_large_fail_reports_cautious_size_limit(self):
