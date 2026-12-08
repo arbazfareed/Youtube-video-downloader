@@ -12,6 +12,7 @@ import site_wifi
 import wifi_internet_health as internet_health
 import wifi_problem_predictor as problem_predictor
 import wifi_password_strength
+import wifi_disconnect_analyzer
 
 
 class WifiMixin:
@@ -2826,7 +2827,7 @@ class WifiMixin:
 
     def open_wifi_disconnect_analyzer(self) -> None:
         """Review recent local Windows WLAN events without changing network settings."""
-        import wifi_disconnect_analyzer as analyzer
+        analyzer = wifi_disconnect_analyzer
 
         if not site_wifi.is_supported():
             messagebox.showinfo(
