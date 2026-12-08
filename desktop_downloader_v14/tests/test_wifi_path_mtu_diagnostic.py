@@ -33,6 +33,7 @@ class PathMtuDiagnosticTests(unittest.TestCase):
         self.assertEqual(result.status, "at_least_1500")
         self.assertEqual(len(calls), 8)
         self.assertTrue(all(host == "1.1.1.1" for host, _size in calls))
+        self.assertTrue(all(host == "1.1.1.1" for host, _size in calls))
         self.assertEqual(result.lower_bound, 1500)
 
     def test_small_pass_large_fail_reports_cautious_size_limit(self):

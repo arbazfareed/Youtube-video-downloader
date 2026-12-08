@@ -34,24 +34,28 @@ class MtuResult:
 
 
 def validate_target(target: str) -> str:
-    """Accept an IP address or conservative DNS hostname; reject shell syntax."""
+    """Accept IPv4 addresses or DNS hostnames; reject shell syntax and IPv6."""
     value = str(target or "").strip()
     if not value or len(value) > 253:
-        raise ValueError("Enter a valid IP address or host name.")
+        raise ValueError("Enter a valid IPv4 address or host name.")
     try:
-        ipaddress.ip_address(value)
-        return value
+        address = ipaddress.ip_address(value)
     except ValueError:
-        pass
+        address = None
+    if address is not None:
+        if address.version != 4:
+            raise ValueError("This Windows Don't Fragment diagnostic currently supports IPv4 targets only.")
+        return value
     label = r"[A-Za-z0-9](?:[A-Za-z0-9-]{0,61}[A-Za-z0-9])?"
-    if not re.fullmatch(rf"(?=.{1,253}$){label}(?:\.{label})*", value):
-        raise ValueError("Enter a valid IP address or DNS host name (no URL or command text).")
+    # Length is checked above; keep quantifier braces out of formatted strings.
+    hostname_pattern = label + r"(?:\." + label + r")*"
+    if not re.fullmatch(hostname_pattern, value):
+        raise ValueError("Enter a valid IPv4 address or DNS host name (no URL or command text).")
     return value
-
 
 def _windows_ping(target: str, payload_size: int, timeout_ms: int = 1500):
     return subprocess.run(
-        ["ping", "-n", "1", "-w", str(timeout_ms), "-f", "-l", str(payload_size), target],
+        ["ping", "-4", "-n", "1", "-w", str(timeout_ms), "-f", "-l", str(payload_size), target],
         capture_output=True, text=True, timeout=(timeout_ms / 1000.0) + 2.0,
         check=False,
     )
