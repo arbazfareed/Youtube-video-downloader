@@ -1096,6 +1096,10 @@ class MediaMixin:
             self._preview_duration_ms = 0
             self._preview_seeking = False
             self._preview_audio_switch = None
+            self._preview_audio_memory_applied = False
+            self._preview_subtitle_memory_applied = False
+            self._preview_last_saved_audio_label = None
+            self._preview_last_saved_subtitle_label = None
             self._schedule_video_preview_poll()
             # Same reason as above: give the preview keyboard focus as soon as it starts playing.
             self._focus_video_preview_surface()
@@ -1658,6 +1662,46 @@ class MediaMixin:
         except Exception:
             pass
 
+    def _track_preference_store(self):
+        store = getattr(self, "_track_preferences", None)
+        if store is None:
+            from track_preferences import TrackPreferenceStore
+
+            store = self._track_preferences = TrackPreferenceStore()
+        return store
+
+    def _track_preference_lookup_audio(self, path) -> str | None:
+        if path is None:
+            return None
+        try:
+            return self._track_preference_store().get_audio(path)
+        except Exception:
+            return None  # remembering a track must never stop a video from playing
+
+    def _track_preference_lookup_subtitle(self, path) -> str | None:
+        if path is None:
+            return None
+        try:
+            return self._track_preference_store().get_subtitle(path)
+        except Exception:
+            return None
+
+    def _save_preview_audio_preference(self, path, label: str) -> None:
+        if path is None:
+            return
+        try:
+            self._track_preference_store().save_audio(path, label)
+        except Exception:
+            pass
+
+    def _save_preview_subtitle_preference(self, path, label) -> None:
+        if path is None:
+            return
+        try:
+            self._track_preference_store().save_subtitle(path, label)
+        except Exception:
+            pass
+
     def _nudge_in_app_player_seek(self, seconds: int) -> None:
         player = getattr(self, "_in_app_player", None)
         if player is None:
@@ -1782,6 +1826,20 @@ class MediaMixin:
             (label for label, track_id in tracks.items() if track_id == active),
             next(iter(tracks)),
         )
+        if not getattr(self, "_preview_audio_memory_applied", False):
+            self._preview_audio_memory_applied = True
+            saved_label = self._track_preference_lookup_audio(
+                getattr(self, "_preview_media_path", None)
+            )
+            if saved_label is not None and saved_label in tracks and tracks[saved_label] != active:
+                self._preview_last_saved_audio_label = saved_label
+                self._choose_video_preview_audio_track(tracks[saved_label])
+                return
+        if selected_track != getattr(self, "_preview_last_saved_audio_label", None):
+            self._preview_last_saved_audio_label = selected_track
+            self._save_preview_audio_preference(
+                getattr(self, "_preview_media_path", None), selected_track
+            )
         variable.set(selected_track)
         if selector is not None:
             selector.configure(
@@ -1817,15 +1875,39 @@ class MediaMixin:
                 status.set(self._t("Subtitle information temporarily unavailable"))
             return
         self._preview_subtitle_tracks = tracks
+        if not getattr(self, "_preview_subtitle_memory_applied", False):
+            self._preview_subtitle_memory_applied = True
+            saved_label = self._track_preference_lookup_subtitle(
+                getattr(self, "_preview_media_path", None)
+            )
+            if saved_label == "" and active != -1:
+                try:
+                    if player.video_set_spu(-1) != -1:
+                        active = -1
+                        self._preview_last_saved_subtitle_label = ""
+                except Exception:
+                    pass
+            elif saved_label and saved_label in tracks and tracks[saved_label] != active:
+                try:
+                    if player.video_set_spu(tracks[saved_label]) != -1:
+                        active = tracks[saved_label]
+                        self._preview_last_saved_subtitle_label = saved_label
+                except Exception:
+                    pass
         if not tracks:
-            variable.set(self._t("Off"))
-            return
-        variable.set(
-            next(
+            current_label = self._t("Off")
+        else:
+            current_label = next(
                 (label for label, track_id in tracks.items() if track_id == active),
                 self._t("Off"),
             )
-        )
+        stored_label = "" if current_label == self._t("Off") else current_label
+        if stored_label != getattr(self, "_preview_last_saved_subtitle_label", None):
+            self._preview_last_saved_subtitle_label = stored_label
+            self._save_preview_subtitle_preference(
+                getattr(self, "_preview_media_path", None), stored_label
+            )
+        variable.set(current_label)
 
     def _set_video_preview_playback_rate(self, _event=None) -> None:
         variable = getattr(self, "_preview_playback_rate", None)

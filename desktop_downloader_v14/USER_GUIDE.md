@@ -104,6 +104,18 @@ Every edit runs in the background, so the window (and the rest of the app) stays
 ffmpeg works, even on a long clip or a big merge. Nothing here is uploaded anywhere; every file it
 reads and writes stays on this computer.
 
+## Smart Player remembers your audio and subtitle choice
+
+When you switch the audio language or turn subtitles on/off/to a different language in the
+embedded Smart Player preview, the app remembers that choice for that exact file (by the track's
+name, not its position in the list, since the same file can list its tracks in a different order
+between plays). The next time you open the same file in the preview, it switches to the audio
+track and subtitle choice you last picked there, instead of always falling back to whatever VLC
+would pick on its own. A file you have never changed tracks on still plays with VLC's own default.
+If a file changes and no longer has the track you last chose, the app simply leaves the default
+alone rather than failing to play. Nothing is sent anywhere; the choice is kept only on this
+computer, alongside the app's other saved playback data.
+
 ## Where to get help
 
 For installation and troubleshooting, follow [SETUP.md](./SETUP.md). For
