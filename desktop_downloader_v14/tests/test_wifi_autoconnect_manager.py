@@ -15,6 +15,8 @@ import wifi_autoconnect_manager as manager
 class WifiAutoConnectManagerTests(unittest.TestCase):
     def test_normalizes_known_modes(self):
         self.assertEqual(manager.normalize_mode("Auto"), "auto")
+        self.assertEqual(manager.normalize_mode("Connect automatically"), "auto")
+        self.assertEqual(manager.normalize_mode("Connect manually"), "manual")
         self.assertEqual(manager.normalize_mode("Manual"), "manual")
         self.assertEqual(manager.normalize_mode("unexpected"), "unknown")
 

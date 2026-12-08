@@ -24,9 +24,9 @@ class AutoConnectManagerError(RuntimeError):
 
 def normalize_mode(value: str) -> str:
     text = str(value or "").strip().casefold()
-    if text in {"auto", "automatic", "automatically"}:
+    if text in {"auto", "automatic", "automatically"} or "automatically" in text:
         return "auto"
-    if text in {"manual", "user"}:
+    if text in {"manual", "user"} or "manually" in text:
         return "manual"
     return "unknown"
 
