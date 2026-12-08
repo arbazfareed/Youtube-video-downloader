@@ -2822,3 +2822,133 @@ class WifiMixin:
 
         load_profiles()
 
+
+
+    def open_wifi_disconnect_analyzer(self) -> None:
+        """Review recent local Windows WLAN events without changing network settings."""
+        import wifi_disconnect_analyzer as analyzer
+
+        if not site_wifi.is_supported():
+            messagebox.showinfo(
+                self._t("Not available here"),
+                self._t("Wi-Fi disconnect history is currently available on Windows only."),
+                parent=self.root,
+            )
+            return
+
+        window = tk.Toplevel(self.root)
+        window.title(self._t("Wi-Fi Disconnect Root-Cause Analyzer"))
+        window.transient(self.root)
+        window.geometry("850x560")
+        window.minsize(650, 430)
+        window.columnconfigure(0, weight=1)
+        window.rowconfigure(2, weight=1)
+
+        ttk.Label(
+            window,
+            text=self._t("Understand recent Wi-Fi connection failures"),
+            font=("Segoe UI", 13, "bold"),
+        ).grid(row=0, column=0, sticky="w", padx=14, pady=(14, 5))
+        ttk.Label(
+            window,
+            text=self._t(
+                "Reads the local Windows WLAN event log only. It does not scan other devices, "
+                "read saved passwords, or change network settings. Findings are clues, not a "
+                "guaranteed diagnosis."
+            ),
+            wraplength=800, justify="left",
+        ).grid(row=1, column=0, sticky="ew", padx=14, pady=(0, 8))
+
+        summary = tk.StringVar(value=self._t("Choose a history range and select Refresh."))
+        ttk.Label(window, textvariable=summary, style="Hint.TLabel", wraplength=800).grid(
+            row=2, column=0, sticky="new", padx=14, pady=(0, 6)
+        )
+        table_frame = ttk.Frame(window)
+        table_frame.grid(row=3, column=0, sticky="nsew", padx=14, pady=4)
+        window.rowconfigure(3, weight=1)
+        table_frame.rowconfigure(0, weight=1)
+        table_frame.columnconfigure(0, weight=1)
+        columns = ("time", "event", "network", "reason")
+        tree = ttk.Treeview(table_frame, columns=columns, show="headings", height=12)
+        for column, label in (
+            ("time", "Time (UTC)"), ("event", "Event"),
+            ("network", "Network"), ("reason", "Reason code"),
+        ):
+            tree.heading(column, text=self._t(label))
+        tree.column("time", width=185, anchor="w")
+        tree.column("event", width=280, anchor="w")
+        tree.column("network", width=190, anchor="w")
+        tree.column("reason", width=120, anchor="w")
+        tree.grid(row=0, column=0, sticky="nsew")
+        scroll = ttk.Scrollbar(table_frame, orient="vertical", command=tree.yview)
+        scroll.grid(row=0, column=1, sticky="ns")
+        tree.configure(yscrollcommand=scroll.set)
+
+        hints = tk.Text(window, height=5, wrap="word", state="disabled")
+        hints.grid(row=4, column=0, sticky="ew", padx=14, pady=(6, 4))
+        controls = ttk.Frame(window)
+        controls.grid(row=5, column=0, sticky="e", padx=14, pady=12)
+        ttk.Label(controls, text=self._t("History")).pack(side="left", padx=(0, 6))
+        days = tk.StringVar(value="7")
+        range_box = ttk.Combobox(
+            controls, textvariable=days, values=("1", "3", "7", "14", "30"),
+            width=5, state="readonly",
+        )
+        range_box.pack(side="left", padx=(0, 10))
+        status = tk.StringVar(value=self._t("Not refreshed yet."))
+        ttk.Label(controls, textvariable=status).pack(side="left", padx=(0, 10))
+        refresh_button = ttk.Button(controls, text=self._t("Refresh"))
+        refresh_button.pack(side="left", padx=(0, 8))
+        ttk.Button(controls, text=self._t("Close"), command=window.destroy).pack(side="left")
+
+        def render(report: dict[str, object]) -> None:
+            for item in tree.get_children():
+                tree.delete(item)
+            events = report.get("events", [])
+            for index, event in enumerate(events):
+                tree.insert(
+                    "", "end", iid=str(index),
+                    values=(event.timestamp, event.label, event.ssid, event.reason_code),
+                )
+            lines = [
+                self._t("Last {days} days: {total} events, {failures} failed attempts, "
+                        "{disconnects} disconnects, {successes} successful connections.").format(
+                    days=report.get("days", days.get()), total=report.get("total", 0),
+                    failures=report.get("failures", 0), disconnects=report.get("disconnects", 0),
+                    successes=report.get("successes", 0),
+                )
+            ]
+            summary.set(lines[0])
+            hints.configure(state="normal")
+            hints.delete("1.0", "end")
+            hints.insert("1.0", "\n".join(
+                f"• {self._t(hint)}" for hint in report.get("hints", [])
+            ))
+            hints.configure(state="disabled")
+            status.set(self._t("Loaded {count} events.").format(count=len(events)))
+
+        def refresh() -> None:
+            refresh_button.configure(state="disabled")
+            status.set(self._t("Reading Windows WLAN event history…"))
+            future = self.executor.submit(analyzer.read_recent_events, int(days.get()), 250)
+
+            def poll() -> None:
+                if not window.winfo_exists():
+                    return
+                if not future.done():
+                    window.after(150, poll)
+                    return
+                refresh_button.configure(state="normal")
+                try:
+                    render(future.result())
+                except Exception as error:
+                    status.set(self._t("Could not read event history."))
+                    messagebox.showerror(
+                        self._t("Wi-Fi event history unavailable"), str(error), parent=window
+                    )
+            window.after(150, poll)
+
+        refresh_button.configure(command=refresh)
+        window.bind("<Escape>", lambda _event: window.destroy())
+        window.grab_set()
+        refresh()
