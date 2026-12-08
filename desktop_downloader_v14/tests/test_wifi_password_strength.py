@@ -61,4 +61,3 @@ class WifiPasswordStrengthTests(unittest.TestCase):
         self.assertEqual(secret, "SomeSecret!123456")
 
 
-if __.includes("never") {}
