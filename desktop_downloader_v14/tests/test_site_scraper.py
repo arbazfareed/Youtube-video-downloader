@@ -1024,13 +1024,32 @@ class AppFlowTests(unittest.TestCase):
 
     def test_batch_run_shows_each_site_and_writes_a_summary(self):
         from unittest import mock
+        import time
         settings = {"urls": [self.base + "/shop", self.base + "/blocked"], "folder": self.out, "formats": ["json"],
                     "follow": "none", "max_pages": 1, "workers": 2, "respect_robots": True,
                     "images": False, "documents": False}
         with mock.patch("site_batch.time.sleep", lambda *_: None):
             self.app._run_site_batch(settings)
-            self._pump(5)
-        folders = [p for p in self.out.iterdir() if p.name.startswith("website-batch-")]
+            # The batch runs in a worker. A fixed five-second wait is flaky on Windows,
+            # especially because this test is inherited and executed a second time.
+            # Wait for the worker's durable completion marker and both summary files.
+            deadline = time.monotonic() + 30
+            folders = []
+            while time.monotonic() < deadline:
+                self.root.update()
+                folders = [p for p in self.out.iterdir() if p.name.startswith("website-batch-")]
+                if len(folders) == 1:
+                    progress = folders[0] / site_batch.PROGRESS_NAME
+                    try:
+                        finished = json.loads(progress.read_text(encoding="utf-8")).get("finished")
+                    except (OSError, ValueError):
+                        finished = False
+                    if finished and (folders[0] / "batch-summary.xlsx").is_file() and (folders[0] / "batch-summary.md").is_file():
+                        break
+                threading.Event().wait(0.02)
+            else:
+                self.fail("batch did not finish and write both summary files within 30 seconds")
+            self._pump(0.5)  # let the UI apply the final per-site statuses
         self.assertEqual(len(folders), 1)
         self.assertTrue((folders[0] / "batch-summary.xlsx").is_file())
         self.assertTrue((folders[0] / "batch-summary.md").is_file())
