@@ -2954,3 +2954,187 @@ class WifiMixin:
         window.bind("<Escape>", lambda _event: window.destroy())
         window.grab_set()
         refresh()
+
+    def open_wifi_dns_profile_manager(self) -> None:
+        """Choose and test IPv4 DNS settings for an active Wi-Fi adapter."""
+        manager = wifi_dns_profile_manager
+        if not site_wifi.is_supported():
+            messagebox.showinfo(
+                self._t("Not available here"),
+                self._t("Wi-Fi DNS Profile Manager is currently available on Windows only."),
+                parent=self.root,
+            )
+            return
+
+        window = tk.Toplevel(self.root)
+        window.title(self._t("Wi-Fi DNS Profile Manager"))
+        window.transient(self.root)
+        window.geometry("650x430")
+        window.minsize(540, 360)
+        window.columnconfigure(0, weight=1)
+
+        ttk.Label(
+            window, text=self._t("Choose DNS servers for this Wi-Fi adapter"),
+            font=("Segoe UI", 13, "bold"),
+        ).grid(row=0, column=0, sticky="w", padx=14, pady=(14, 5))
+        ttk.Label(
+            window,
+            text=self._t(
+                "Select a trusted preset or enter custom IPv4 DNS addresses. "
+                "Changes affect this adapter only. Automatic (DHCP) restores automatic DNS. "
+                "IPv6 DNS settings are not changed. Applying settings may require administrator permission."
+            ),
+            wraplength=610, justify="left",
+        ).grid(row=1, column=0, sticky="ew", padx=14, pady=(0, 12))
+
+        body = ttk.Frame(window)
+        body.grid(row=2, column=0, sticky="ew", padx=14)
+        body.columnconfigure(1, weight=1)
+        ttk.Label(body, text=self._t("Wi-Fi adapter")).grid(row=0, column=0, sticky="w", pady=5)
+        adapter = tk.StringVar()
+        adapter_box = ttk.Combobox(body, textvariable=adapter, state="readonly")
+        adapter_box.grid(row=0, column=1, sticky="ew", pady=5)
+        ttk.Label(body, text=self._t("DNS preset")).grid(row=1, column=0, sticky="w", pady=5)
+        preset = tk.StringVar(value="Automatic (DHCP)")
+        preset_box = ttk.Combobox(
+            body, textvariable=preset, state="readonly", values=tuple(manager.PRESETS),
+        )
+        preset_box.grid(row=1, column=1, sticky="ew", pady=5)
+        ttk.Label(body, text=self._t("Custom IPv4 DNS")).grid(row=2, column=0, sticky="w", pady=5)
+        custom = tk.StringVar()
+        custom_entry = ttk.Entry(body, textvariable=custom)
+        custom_entry.grid(row=2, column=1, sticky="ew", pady=5)
+        ttk.Label(
+            body, text=self._t("Separate addresses with commas, e.g. 1.1.1.1, 1.0.0.1"),
+            style="Hint.TLabel",
+        ).grid(row=3, column=1, sticky="w", pady=(0, 6))
+
+        current = tk.StringVar(value=self._t("Current saved IPv4 DNS: not loaded"))
+        ttk.Label(window, textvariable=current, wraplength=610, style="Hint.TLabel").grid(
+            row=3, column=0, sticky="ew", padx=14, pady=(12, 4))
+        status = tk.StringVar(value=self._t("Loading active Wi-Fi adapters…"))
+        ttk.Label(window, textvariable=status, wraplength=610).grid(
+            row=4, column=0, sticky="ew", padx=14, pady=4)
+
+        actions = ttk.Frame(window)
+        actions.grid(row=5, column=0, sticky="e", padx=14, pady=12)
+        apply_button = ttk.Button(actions, text=self._t("Apply DNS"))
+        apply_button.pack(side="left", padx=(0, 8))
+        test_button = ttk.Button(actions, text=self._t("Test DNS"))
+        test_button.pack(side="left", padx=(0, 8))
+        refresh_button = ttk.Button(actions, text=self._t("Refresh"))
+        refresh_button.pack(side="left", padx=(0, 8))
+        ttk.Button(actions, text=self._t("Close"), command=window.destroy).pack(side="left")
+        busy = False
+        closed = False
+
+        def set_busy(value: bool) -> None:
+            nonlocal busy
+            busy = value
+            state = "disabled" if value else "normal"
+            for button in (apply_button, test_button, refresh_button):
+                button.configure(state=state)
+            adapter_box.configure(state="disabled" if value else "readonly")
+            preset_box.configure(state="disabled" if value else "readonly")
+
+        def run_task(label: str, task, done) -> None:
+            if busy or closed:
+                return
+            set_busy(True)
+            status.set(self._t(label))
+            future = self.executor.submit(task)
+
+            def poll() -> None:
+                if closed or not window.winfo_exists():
+                    return
+                if not future.done():
+                    window.after(150, poll)
+                    return
+                set_busy(False)
+                try:
+                    done(future.result())
+                except Exception as error:
+                    status.set(self._t("Operation failed: {reason}").format(reason=error))
+                    messagebox.showerror(self._t("Wi-Fi DNS operation failed"), str(error), parent=window)
+            window.after(150, poll)
+
+        def show_current(result) -> None:
+            servers = result.get("servers", [])
+            current.set(
+                self._t("Current saved IPv4 DNS: {servers}").format(
+                    servers=", ".join(servers) if servers else self._t("Automatic (DHCP)")
+                )
+            )
+            status.set(self._t("DNS settings loaded for {adapter}.").format(adapter=result.get("interface", "")))
+
+        def load_current() -> None:
+            name = adapter.get().strip()
+            if name:
+                run_task("Reading current DNS settings…",
+                         lambda: manager.read_dns_settings(name), show_current)
+
+        def load_adapters() -> None:
+            def loaded(names) -> None:
+                adapter_box.configure(values=names)
+                if names:
+                    adapter.set(names[0])
+                    load_current()
+                else:
+                    current.set(self._t("No active Wi-Fi adapters were found."))
+                    status.set(self._t("Connect to Wi-Fi and refresh."))
+            run_task("Finding active Wi-Fi adapters…", manager.list_wifi_interfaces, loaded)
+
+        def selected_servers() -> list[str]:
+            if preset.get() == "Custom":
+                values = [part.strip() for part in custom.get().split(",") if part.strip()]
+                return manager.validate_dns_servers(values)
+            if preset.get() not in manager.PRESETS:
+                raise ValueError("Choose a listed DNS preset or Custom.")
+            return list(manager.PRESETS[preset.get()])
+
+        def apply_selected() -> None:
+            name = adapter.get().strip()
+            if not name:
+                status.set(self._t("Choose a Wi-Fi adapter first."))
+                return
+            try:
+                servers = selected_servers()
+            except ValueError as error:
+                messagebox.showerror(self._t("Invalid DNS servers"), str(error), parent=window)
+                return
+            description = ", ".join(servers) if servers else self._t("Automatic (DHCP)")
+            if not messagebox.askyesno(
+                self._t("Confirm DNS change"),
+                self._t("Apply {servers} to {adapter}?").format(servers=description, adapter=name),
+                parent=window,
+            ):
+                return
+
+            def applied(result) -> None:
+                show_current(result)
+                status.set(self._t("DNS settings updated. Use Test DNS to check name resolution."))
+            run_task("Applying DNS settings…",
+                     lambda: manager.apply_dns_profile(name, servers), applied)
+
+        def test_dns() -> None:
+            def tested(addresses) -> None:
+                status.set(self._t("DNS test passed. example.com resolved to: {addresses}").format(
+                    addresses=", ".join(addresses)))
+            run_task("Testing DNS resolution…", manager.test_dns_resolution, tested)
+
+        def preset_changed(_event=None) -> None:
+            custom_entry.configure(state="normal" if preset.get() == "Custom" else "disabled")
+        preset_box.bind("<<ComboboxSelected>>", preset_changed)
+        apply_button.configure(command=apply_selected)
+        test_button.configure(command=test_dns)
+        refresh_button.configure(command=load_adapters)
+        window.protocol("WM_DELETE_WINDOW", lambda: close_window())
+        window.bind("<Escape>", lambda _event: close_window())
+
+        def close_window() -> None:
+            nonlocal closed
+            closed = True
+            window.destroy()
+
+        preset_changed()
+        load_adapters()

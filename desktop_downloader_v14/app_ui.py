@@ -392,6 +392,9 @@ class UiMixin:
             label="Wi-Fi Profile Priority Manager…", command=self.open_wifi_profile_priority_manager,
         )
         self.tools_menu.add_command(
+            label="Wi-Fi DNS Profile Manager…", command=self.open_wifi_dns_profile_manager,
+        )
+        self.tools_menu.add_command(
             label="Saved Wi-Fi passwords (this computer)…", command=self.open_wifi_passwords,
         )
         tools_button.configure(menu=self.tools_menu)
