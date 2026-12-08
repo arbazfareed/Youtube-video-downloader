@@ -45,7 +45,7 @@ class WifiDnsProfileManagerTests(unittest.TestCase):
         before = {"interface": "Wi-Fi", "servers": ["1.1.1.1"]}
         with patch.object(manager.platform, "system", return_value="Windows"), \
              patch.object(manager, "read_dns_settings", side_effect=[before, before]), \
-             patch.object(manager, "_write_dns_settings", side_effect=RuntimeError("access denied")) as write:
+             patch.object(manager, "_write_dns_settings", side_effect=[RuntimeError("access denied"), None]) as write:
             with self.assertRaisesRegex(manager.WifiDnsProfileError, "previous IPv4 DNS configuration was restored"):
                 manager.apply_dns_profile("Wi-Fi", ["8.8.8.8"])
         self.assertEqual(write.call_count, 2)
