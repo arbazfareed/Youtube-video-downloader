@@ -69,12 +69,171 @@ from app_site_batch import SiteBatchMixin
 from app_site_rules import SiteRulesMixin
 from app_site_history import SiteHistoryMixin
 from app_wifi import WifiMixin
+import wifi_autoconnect_manager
 from app_video_edit import VideoEditMixin
 from app_theme import ThemeMixin
 from app_ui import UiMixin
 from download_scheduler import DEFAULT_PARALLEL_DOWNLOADS, DownloadScheduler
 
 class DownloaderApp(UiMixin, ThemeMixin, PreferencesMixin, QueueMixin, DownloadsMixin, MediaMixin, EventsMixin, SiteDataMixin, SiteBatchMixin, SiteRulesMixin, SiteHistoryMixin, FitPlannerMixin, WifiMixin, VideoEditMixin):
+    def open_wifi_autoconnect_manager(self) -> None:
+        """Manage automatic connection for saved Wi-Fi profiles without blocking the UI."""
+        if not wifi_autoconnect_manager.platform.system() == "Windows":
+            messagebox.showinfo(
+                self._t("Not available here"),
+                self._t("Saved Wi-Fi auto-connect settings can only be managed on Windows."),
+                parent=self.root,
+            )
+            return
+
+        window = tk.Toplevel(self.root)
+        window.title(self._t("Saved Wi-Fi Auto-Connect Manager"))
+        window.transient(self.root)
+        window.geometry("680x460")
+        window.minsize(520, 360)
+        window.columnconfigure(0, weight=1)
+        window.rowconfigure(2, weight=1)
+
+        ttk.Label(
+            window,
+            text=self._t("Choose how each saved Wi-Fi profile connects"),
+            font=("Segoe UI", 13, "bold"),
+        ).grid(row=0, column=0, sticky="w", padx=14, pady=(14, 5))
+        ttk.Label(
+            window,
+            text=self._t(
+                "Automatic allows Windows to connect to this saved network when appropriate. "
+                "Manual means Windows will not automatically connect to it. This does not connect "
+                "or disconnect now and does not read or show passwords."
+            ),
+            wraplength=640, justify="left",
+        ).grid(row=1, column=0, sticky="ew", padx=14, pady=(0, 10))
+
+        table_frame = ttk.Frame(window)
+        table_frame.grid(row=2, column=0, sticky="nsew", padx=14, pady=4)
+        table_frame.rowconfigure(0, weight=1)
+        table_frame.columnconfigure(0, weight=1)
+        tree = ttk.Treeview(
+            table_frame, columns=("profile", "mode"), show="headings",
+            selectmode="browse",
+        )
+        tree.heading("profile", text=self._t("Saved network"))
+        tree.heading("mode", text=self._t("Connection mode"))
+        tree.column("profile", width=390, anchor="w")
+        tree.column("mode", width=170, anchor="center")
+        tree.grid(row=0, column=0, sticky="nsew")
+        scrollbar = ttk.Scrollbar(table_frame, orient="vertical", command=tree.yview)
+        scrollbar.grid(row=0, column=1, sticky="ns")
+        tree.configure(yscrollcommand=scrollbar.set)
+
+        status = tk.StringVar(value=self._t("Loading saved Wi-Fi profiles…"))
+        ttk.Label(window, textvariable=status, style="Hint.TLabel").grid(
+            row=3, column=0, sticky="ew", padx=14, pady=(5, 2)
+        )
+        controls = ttk.Frame(window)
+        controls.grid(row=4, column=0, sticky="e", padx=14, pady=12)
+        automatic_button = ttk.Button(controls, text=self._t("Enable automatic"))
+        automatic_button.pack(side="left", padx=(0, 8))
+        manual_button = ttk.Button(controls, text=self._t("Set manual only"))
+        manual_button.pack(side="left", padx=(0, 8))
+        refresh_button = ttk.Button(controls, text=self._t("Refresh"))
+        refresh_button.pack(side="left", padx=(0, 8))
+        ttk.Button(controls, text=self._t("Close"), command=window.destroy).pack(side="left")
+
+        profiles: dict[str, str] = {}
+        busy = False
+        closed = False
+
+        def render(items) -> None:
+            profiles.clear()
+            for item in tree.get_children():
+                tree.delete(item)
+            for index, profile in enumerate(items):
+                iid = str(index)
+                profiles[iid] = profile.name
+                mode_label = {
+                    "auto": self._t("Automatic"),
+                    "manual": self._t("Manual only"),
+                }.get(profile.mode, self._t("Unknown"))
+                tree.insert("", "end", iid=iid, values=(profile.name, mode_label))
+            status.set(self._t("Saved profiles found: {count}").format(count=len(items)))
+            if not items:
+                status.set(self._t("No saved Wi-Fi profiles were found."))
+
+        def finish(future, callback) -> None:
+            nonlocal busy
+            if closed or not window.winfo_exists():
+                return
+            if not future.done():
+                window.after(150, lambda: finish(future, callback))
+                return
+            busy = False
+            automatic_button.configure(state="normal")
+            manual_button.configure(state="normal")
+            refresh_button.configure(state="normal")
+            try:
+                callback(future.result())
+            except Exception as error:
+                status.set(self._t("Operation failed: {reason}").format(reason=error))
+                messagebox.showerror(
+                    self._t("Wi-Fi auto-connect settings unavailable"),
+                    str(error), parent=window,
+                )
+
+        def refresh() -> None:
+            nonlocal busy
+            if busy or closed:
+                return
+            busy = True
+            refresh_button.configure(state="disabled")
+            status.set(self._t("Reading saved Wi-Fi profiles…"))
+            future = self.executor.submit(wifi_autoconnect_manager.list_profiles)
+            finish(future, render)
+
+        def set_mode(enabled: bool) -> None:
+            nonlocal busy
+            if busy or closed:
+                return
+            selected = tree.selection()
+            if not selected or selected[0] not in profiles:
+                status.set(self._t("Select a saved Wi-Fi profile first."))
+                return
+            name = profiles[selected[0]]
+            mode_name = self._t("automatic") if enabled else self._t("manual only")
+            if not messagebox.askyesno(
+                self._t("Confirm Wi-Fi setting"),
+                self._t("Set {network} to {mode}? This will not connect or disconnect now.").format(
+                    network=name, mode=mode_name,
+                ),
+                parent=window,
+            ):
+                return
+            busy = True
+            automatic_button.configure(state="disabled")
+            manual_button.configure(state="disabled")
+            refresh_button.configure(state="disabled")
+            status.set(self._t("Updating the selected saved profile…"))
+            future = self.executor.submit(wifi_autoconnect_manager.set_auto_connect, name, enabled)
+
+            def updated(_result) -> None:
+                status.set(self._t("Saved profile setting updated."))
+                refresh()
+
+            finish(future, updated)
+
+        automatic_button.configure(command=lambda: set_mode(True))
+        manual_button.configure(command=lambda: set_mode(False))
+        refresh_button.configure(command=refresh)
+
+        def close_window() -> None:
+            nonlocal closed
+            closed = True
+            window.destroy()
+
+        window.protocol("WM_DELETE_WINDOW", close_window)
+        window.bind("<Escape>", lambda _event: close_window())
+        refresh()
+
     def __init__(self, root: tk.Tk) -> None:
         self.root = root
         self.root.title("Smart Downloader 14")

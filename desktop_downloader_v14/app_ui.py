@@ -386,6 +386,9 @@ class UiMixin:
             label="Wi-Fi Disconnect Root-Cause Analyzer…", command=self.open_wifi_disconnect_analyzer,
         )
         self.tools_menu.add_command(
+            label="Saved Wi-Fi Auto-Connect Manager…", command=self.open_wifi_autoconnect_manager,
+        )
+        self.tools_menu.add_command(
             label="Saved Wi-Fi passwords (this computer)…", command=self.open_wifi_passwords,
         )
         tools_button.configure(menu=self.tools_menu)

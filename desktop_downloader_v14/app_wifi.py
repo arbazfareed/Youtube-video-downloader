@@ -13,6 +13,7 @@ import wifi_internet_health as internet_health
 import wifi_problem_predictor as problem_predictor
 import wifi_password_strength
 import wifi_disconnect_analyzer
+import wifi_autoconnect_manager
 
 
 class WifiMixin:
@@ -1134,7 +1135,7 @@ class WifiMixin:
         report.configure(state="disabled")
 
         controls = ttk.Frame(window)
-        controls.grid(row=3, column=0, sticky="e", padx=14, pady=12)
+        controls.grid(row=4, column=0, sticky="e", padx=14, pady=12)
         start_button = ttk.Button(controls, text=self._t("Start monitoring"))
         start_button.pack(side="left", padx=(0, 8))
         ttk.Button(controls, text=self._t("Close"), command=window.destroy).pack(side="left")
