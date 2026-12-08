@@ -3217,3 +3217,120 @@ class WifiMixin:
         window.protocol("WM_DELETE_WINDOW", close_window)
         window.bind("<Escape>", lambda _event: close_window())
         run_check()
+
+
+    def open_wifi_path_mtu_diagnostic(self) -> None:
+        """Run a bounded, read-only path-MTU check away from Tk's event thread."""
+        import wifi_path_mtu_diagnostic as path_mtu
+
+        if not site_wifi.is_supported():
+            messagebox.showinfo(
+                self._t("Not available here"),
+                self._t("Wi-Fi Path MTU Diagnostic is currently available on Windows only."),
+                parent=self.root,
+            )
+            return
+
+        window = tk.Toplevel(self.root)
+        window.title(self._t("Wi-Fi Path MTU & Fragmentation Diagnostic"))
+        window.transient(self.root)
+        window.geometry("720x560")
+        window.minsize(560, 420)
+        window.columnconfigure(0, weight=1)
+        window.rowconfigure(3, weight=1)
+
+        ttk.Label(
+            window, text=self._t("Check whether larger network packets reach a target"),
+            font=("Segoe UI", 13, "bold"),
+        ).grid(row=0, column=0, sticky="w", padx=14, pady=(12, 6))
+        ttk.Label(
+            window,
+            text=self._t(
+                "Uses eight bounded ICMP probes with Don't Fragment enabled. "
+                "A size-related failure can also be caused by ICMP filtering; results are advisory."
+            ),
+            wraplength=680, justify="left", style="Hint.TLabel",
+        ).grid(row=1, column=0, sticky="ew", padx=14, pady=(0, 8))
+
+        target_row = ttk.Frame(window)
+        target_row.grid(row=2, column=0, sticky="ew", padx=14, pady=4)
+        target_row.columnconfigure(1, weight=1)
+        ttk.Label(target_row, text=self._t("Target IP or host")).grid(
+            row=0, column=0, sticky="w", padx=(0, 8)
+        )
+        target = tk.StringVar(value="1.1.1.1")
+        target_entry = ttk.Entry(target_row, textvariable=target)
+        target_entry.grid(row=0, column=1, sticky="ew")
+
+        report = tk.Text(window, wrap="word", height=16, padx=12, pady=10, state="disabled")
+        report.grid(row=3, column=0, sticky="nsew", padx=14, pady=6)
+        status = tk.StringVar(value=self._t("Ready. No probes have been sent."))
+        ttk.Label(window, textvariable=status, style="Hint.TLabel").grid(
+            row=4, column=0, sticky="ew", padx=14, pady=4
+        )
+        footer = ttk.Frame(window)
+        footer.grid(row=5, column=0, sticky="e", padx=14, pady=12)
+        run_button = ttk.Button(footer, text=self._t("Run diagnostic"))
+        run_button.pack(side="left", padx=(0, 8))
+        ttk.Button(footer, text=self._t("Close"), command=window.destroy).pack(side="left")
+
+        closed = False
+
+        def show_report(lines: list[str]) -> None:
+            if closed or not window.winfo_exists():
+                return
+            report.configure(state="normal")
+            report.delete("1.0", "end")
+            report.insert("1.0", "\n\n".join(self._t(line) for line in lines))
+            report.configure(state="disabled")
+
+        def run_check() -> None:
+            if closed:
+                return
+            try:
+                host = path_mtu.validate_target(target.get())
+            except ValueError as error:
+                messagebox.showwarning(self._t("Invalid target"), self._t(str(error)), parent=window)
+                return
+            approved = messagebox.askyesno(
+                self._t("Send diagnostic probes?"),
+                self._t(
+                    "Send up to eight ICMP ping probes to {target}? The test does not change "
+                    "network settings, but the target or network may log these requests."
+                ).format(target=host),
+                parent=window,
+            )
+            if not approved:
+                return
+            run_button.configure(state="disabled")
+            target_entry.configure(state="disabled")
+            status.set(self._t("Testing packet sizes in the background…"))
+            future = self.executor.submit(path_mtu.run_mtu_diagnostic, host)
+
+            def finish() -> None:
+                if closed or not window.winfo_exists():
+                    return
+                if not future.done():
+                    window.after(150, finish)
+                    return
+                run_button.configure(state="normal")
+                target_entry.configure(state="normal")
+                try:
+                    result = future.result()
+                    show_report(path_mtu.build_report(result))
+                    status.set(self._t("Diagnostic complete: {status}").format(status=result.status))
+                except Exception as error:
+                    status.set(self._t("Diagnostic failed: {reason}").format(reason=error))
+
+            window.after(150, finish)
+
+        def close_window() -> None:
+            nonlocal closed
+            closed = True
+            window.destroy()
+
+        run_button.configure(command=run_check)
+        window.protocol("WM_DELETE_WINDOW", close_window)
+        window.bind("<Escape>", lambda _event: close_window())
+        window.grab_set()
+        target_entry.focus_set()
