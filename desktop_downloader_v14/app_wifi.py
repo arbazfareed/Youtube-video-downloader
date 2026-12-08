@@ -6,7 +6,7 @@ event loop. No network command is allowed to block the UI thread.
 from __future__ import annotations
 
 import tkinter as tk
-from tkinter import messagebox, ttk
+from tkinter import filedialog, messagebox, simpledialog, ttk
 
 import site_wifi
 import wifi_internet_health as internet_health
@@ -2624,3 +2624,201 @@ class WifiMixin:
             "ping_average_ms": health.get("ping_average_ms"),
             "health_status": str(health.get("status", "")),
         }
+
+
+    def open_wifi_profile_backup_restore(self) -> None:
+        """Back up selected local WLAN profiles in an authenticated encrypted file."""
+        import wifi_profile_backup as profile_backup
+
+        if not site_wifi.is_supported():
+            messagebox.showinfo(
+                self._t("Not available here"),
+                self._t("Wi-Fi profile backup and restore is currently available on Windows only."),
+                parent=self.root,
+            )
+            return
+
+        window = tk.Toplevel(self.root)
+        window.title(self._t("Encrypted Wi-Fi Profile Backup & Restore"))
+        window.transient(self.root)
+        window.geometry("700x500")
+        window.minsize(560, 400)
+        window.columnconfigure(0, weight=1)
+        window.rowconfigure(2, weight=1)
+
+        ttk.Label(
+            window,
+            text=self._t("Protect saved Wi-Fi profiles with encryption"),
+            font=("Segoe UI", 13, "bold"),
+        ).grid(row=0, column=0, sticky="w", padx=14, pady=(14, 5))
+        ttk.Label(
+            window,
+            text=self._t(
+                "Select profiles to back up. Passwords are included only inside an encrypted file. "
+                "Choose a strong backup passphrase and keep it safe; it cannot be recovered. "
+                "Restore imports profiles but does not automatically connect to any network."
+            ),
+            wraplength=650, justify="left",
+        ).grid(row=1, column=0, sticky="ew", padx=14, pady=(0, 10))
+
+        list_frame = ttk.Frame(window)
+        list_frame.grid(row=2, column=0, sticky="nsew", padx=14, pady=4)
+        list_frame.rowconfigure(0, weight=1)
+        list_frame.columnconfigure(0, weight=1)
+        profiles = tk.Listbox(list_frame, selectmode="extended", exportselection=False)
+        profiles.grid(row=0, column=0, sticky="nsew")
+        scroll = ttk.Scrollbar(list_frame, orient="vertical", command=profiles.yview)
+        scroll.grid(row=0, column=1, sticky="ns")
+        profiles.configure(yscrollcommand=scroll.set)
+
+        status = tk.StringVar(value=self._t("Loading saved Wi-Fi profiles…"))
+        ttk.Label(window, textvariable=status, style="Hint.TLabel").grid(
+            row=3, column=0, sticky="ew", padx=14, pady=(6, 2)
+        )
+        controls = ttk.Frame(window)
+        controls.grid(row=4, column=0, sticky="e", padx=14, pady=12)
+        backup_button = ttk.Button(controls, text=self._t("Back up selected…"))
+        backup_button.pack(side="left", padx=(0, 8))
+        restore_button = ttk.Button(controls, text=self._t("Restore from file…"))
+        restore_button.pack(side="left", padx=(0, 8))
+        ttk.Button(controls, text=self._t("Close"), command=window.destroy).pack(side="left")
+
+        names: list[str] = []
+        closed = False
+
+        def poll(future, callback) -> None:
+            if closed or not window.winfo_exists():
+                return
+            if not future.done():
+                window.after(150, lambda: poll(future, callback))
+                return
+            try:
+                callback(future.result())
+            except Exception as error:
+                status.set(self._t("Operation failed: {reason}").format(reason=error))
+                messagebox.showerror(self._t("Wi-Fi profile operation failed"), str(error), parent=window)
+
+        def load_profiles() -> None:
+            future = self.executor.submit(site_wifi.list_profile_names)
+
+            def loaded(result: list[str]) -> None:
+                names[:] = list(result)
+                profiles.delete(0, "end")
+                for name in names:
+                    profiles.insert("end", name)
+                status.set(self._t("Saved profiles found: {count}").format(count=len(names)))
+                if not names:
+                    backup_button.configure(state="disabled")
+            poll(future, loaded)
+
+        def backup_selected() -> None:
+            indexes = profiles.curselection()
+            selected = [names[index] for index in indexes]
+            if not selected:
+                status.set(self._t("Select at least one saved profile to back up."))
+                return
+            passphrase = simpledialog.askstring(
+                self._t("Backup passphrase"),
+                self._t("Create a strong passphrase (at least 12 characters). It is not stored."),
+                show="*", parent=window,
+            )
+            if passphrase is None:
+                return
+            confirmation = simpledialog.askstring(
+                self._t("Confirm backup passphrase"),
+                self._t("Enter the same backup passphrase again."),
+                show="*", parent=window,
+            )
+            if confirmation is None:
+                return
+            if passphrase != confirmation:
+                status.set(self._t("Passphrases did not match. Nothing was exported."))
+                return
+            if len(passphrase) < 12:
+                status.set(self._t("Use a passphrase with at least 12 characters."))
+                return
+            destination = filedialog.asksaveasfilename(
+                parent=window, title=self._t("Save encrypted Wi-Fi backup"),
+                defaultextension=".wifibackup",
+                filetypes=[(self._t("Encrypted Wi-Fi backup"), "*.wifibackup"), (self._t("All files"), "*.*")],
+            )
+            if not destination:
+                return
+            backup_button.configure(state="disabled")
+            restore_button.configure(state="disabled")
+            status.set(self._t("Exporting selected profiles and encrypting the backup…"))
+            future = self.executor.submit(
+                profile_backup.backup_profiles, selected, passphrase, destination
+            )
+            passphrase = None
+            confirmation = None
+
+            def completed(result) -> None:
+                backup_button.configure(state="normal")
+                restore_button.configure(state="normal")
+                status.set(self._t("Encrypted backup created for {count} profiles.").format(count=result["count"]))
+                messagebox.showinfo(
+                    self._t("Backup complete"),
+                    self._t("The backup is encrypted. Keep your passphrase separate from the backup file."),
+                    parent=window,
+                )
+            poll(future, completed)
+
+        def restore_selected() -> None:
+            source = filedialog.askopenfilename(
+                parent=window, title=self._t("Select encrypted Wi-Fi backup"),
+                filetypes=[(self._t("Encrypted Wi-Fi backup"), "*.wifibackup"), (self._t("All files"), "*.*")],
+            )
+            if not source:
+                return
+            passphrase = simpledialog.askstring(
+                self._t("Backup passphrase"),
+                self._t("Enter the passphrase used when this backup was created."),
+                show="*", parent=window,
+            )
+            if passphrase is None:
+                return
+            try:
+                preview = profile_backup.inspect_backup(source, passphrase)
+            except Exception as error:
+                status.set(self._t("Could not open backup: {reason}").format(reason=error))
+                messagebox.showerror(self._t("Backup unavailable"), str(error), parent=window)
+                return
+            names_preview = preview["profile_names"]
+            if not messagebox.askyesno(
+                self._t("Confirm profile restore"),
+                self._t("Import {count} Wi-Fi profiles? Existing profiles may be updated. This will not connect automatically.\n\n{names}").format(
+                    count=len(names_preview), names="\n".join(names_preview)
+                ),
+                parent=window,
+            ):
+                return
+            backup_button.configure(state="disabled")
+            restore_button.configure(state="disabled")
+            status.set(self._t("Restoring encrypted profiles…"))
+            future = self.executor.submit(profile_backup.restore_profiles, source, passphrase)
+            passphrase = None
+
+            def restored(result) -> None:
+                backup_button.configure(state="normal")
+                restore_button.configure(state="normal")
+                status.set(self._t("Restored {count} profiles.").format(count=result["count"]))
+                messagebox.showinfo(
+                    self._t("Restore complete"),
+                    self._t("Profiles were imported. Windows will use them when you choose to connect."),
+                    parent=window,
+                )
+            poll(future, restored)
+
+        backup_button.configure(command=backup_selected)
+        restore_button.configure(command=restore_selected)
+        window.protocol("WM_DELETE_WINDOW", lambda: close_window())
+        window.bind("<Escape>", lambda _event: close_window())
+
+        def close_window() -> None:
+            nonlocal closed
+            closed = True
+            window.destroy()
+
+        load_profiles()
+
