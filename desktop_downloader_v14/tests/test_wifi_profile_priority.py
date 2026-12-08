@@ -43,7 +43,7 @@ class WifiProfilePriorityTests(unittest.TestCase):
              patch.object(manager, "_run", return_value="All User Profile : Home\n") as run:
             with self.assertRaisesRegex(ValueError, "duplicate"):
                 manager.set_profile_order("Wi-Fi", ["Home", "home"])
-        run.assert_called_once()
+        run.assert_not_called()
 
     def test_rejects_control_characters(self):
         with self.assertRaises(ValueError):
