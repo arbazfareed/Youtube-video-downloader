@@ -14,6 +14,7 @@ import wifi_problem_predictor as problem_predictor
 import wifi_password_strength
 import wifi_disconnect_analyzer
 import wifi_event_correlator
+import wifi_incident_report
 import wifi_autoconnect_manager
 import wifi_dns_profile_manager
 import wifi_captive_portal_detector
@@ -2905,9 +2906,37 @@ class WifiMixin:
         ttk.Label(controls, textvariable=status).pack(side="left", padx=(0, 10))
         refresh_button = ttk.Button(controls, text=self._t("Refresh"))
         refresh_button.pack(side="left", padx=(0, 8))
+        export_button = ttk.Button(controls, text=self._t("Export private report"), state="disabled")
+        export_button.pack(side="left", padx=(0, 8))
         ttk.Button(controls, text=self._t("Close"), command=window.destroy).pack(side="left")
 
+        latest_report: dict[str, object] | None = None
+
+        def export_current() -> None:
+            if latest_report is None:
+                return
+            destination = filedialog.asksaveasfilename(
+                parent=window, title=self._t("Export Wi-Fi incident report"),
+                defaultextension=".json", filetypes=[("JSON report", "*.json")],
+                initialfile="wifi-incident-report.json",
+            )
+            if not destination:
+                return
+            try:
+                wifi_incident_report.export_report(latest_report, destination)
+            except Exception as error:
+                messagebox.showerror(
+                    self._t("Could not export report"), str(error), parent=window
+                )
+                return
+            status.set(self._t("Private report exported. Network names were redacted."))
+
+        export_button.configure(command=export_current)
+
         def render(report: dict[str, object]) -> None:
+            nonlocal latest_report
+            latest_report = report
+            export_button.configure(state="normal")
             for item in tree.get_children():
                 tree.delete(item)
             events = report.get("events", [])
