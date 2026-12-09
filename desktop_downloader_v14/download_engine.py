@@ -1910,7 +1910,8 @@ def _download_direct(
             if downloaded_result is not None:
                 return str(_convert_to_mp3_if_needed(Path(downloaded_result), mode))
 
-        for attempt in range(retry_policy.attempts):
+        consecutive_failures = 0
+        while True:
             _wait_until_resumed(cancel_event, resume_event)
             headers = {}
             partial = target.with_name(target.name + ".part") if target else None
@@ -2109,9 +2110,15 @@ def _download_direct(
                     and error.response.status_code != 429
                 ):
                     raise RuntimeError(f"Direct download was rejected: {error}") from error
-                if attempt + 1 >= retry_policy.attempts:
+                # A retry that actually grew the partial file before dropping again is a
+                # flaky-but-progressing connection, not a dead one: do not let it eat into
+                # the same fixed budget as a retry that made no progress at all, or a big
+                # file over a bad connection could be abandoned while still inching along.
+                new_size = partial.stat().st_size if partial and partial.exists() else 0
+                consecutive_failures = 1 if new_size > existing else consecutive_failures + 1
+                if consecutive_failures >= retry_policy.attempts:
                     break
-                delay = retry_policy.delay(attempt + 1)
+                delay = retry_policy.delay(consecutive_failures)
                 if error.response is not None and error.response.status_code == 429:
                     # The server told us how long to wait; respecting that (when it
                     # asks for longer than our own backoff) avoids hammering a
@@ -2120,11 +2127,11 @@ def _download_direct(
                     if retry_after is not None:
                         delay = max(delay, retry_after)
                 progress(
-                    f"Connection lost - retry {attempt + 1}/{retry_policy.attempts} in {delay:g}s",
+                    f"Connection lost - retry {consecutive_failures}/{retry_policy.attempts} in {delay:g}s",
                     None,
                     _progress_details(
                         str(target) if target else suggested_name,
-                        partial.stat().st_size if partial and partial.exists() else 0,
+                        new_size,
                         None,
                     ),
                 )

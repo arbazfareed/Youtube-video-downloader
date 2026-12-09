@@ -634,6 +634,31 @@ class _DisconnectingResponse(_FakeResponse):
         raise requests.ConnectionError("connection dropped")
 
 
+class _DisconnectingRangeResponse(_FakeResponse):
+    """Like _RangeResponse, but drops the connection after delivering only part of
+    the range - a flaky-but-progressing retry, as opposed to one that gets nothing."""
+
+    def __init__(self, payload, start, end, total):
+        self.payload = payload
+        self.status_code = 206
+        self.headers = {"Content-Range": f"bytes {start}-{end}/{total}"}
+
+    def iter_content(self, chunk_size):
+        yield self.payload
+        raise requests.ConnectionError("connection dropped again")
+
+
+class _ImmediatelyDisconnectingResponse(_FakeResponse):
+    """Drops the connection before delivering any bytes at all - no progress."""
+
+    status_code = 200
+    headers = {"Content-Length": "6", "Content-Type": "application/octet-stream"}
+
+    def iter_content(self, chunk_size):
+        raise requests.ConnectionError("connection dropped immediately")
+        yield b""   # pragma: no cover - unreachable; keeps this a generator function
+
+
 class _RecordingSession(_FakeSession):
     def __init__(self, *responses):
         super().__init__()
@@ -2006,6 +2031,60 @@ class DownloadEngineTests(unittest.TestCase):
                 [{"Range": "bytes=0-0"}, {}, {"Range": "bytes=3-"}],
             )
             self.assertEqual(Path(result).read_bytes(), b"abcdef")
+
+    def test_retry_budget_resets_when_each_attempt_makes_progress(self):
+        # Three connection drops in a row would exceed a budget of 2 attempts - but
+        # each one delivers new bytes before dropping, so none of them should be
+        # held against that budget, and the download should still finish.
+        with TemporaryDirectory() as folder:
+            directory = Path(folder)
+            (directory / "archive.bin.part").touch()   # pre-existing partial skips the probe
+            session = _RecordingSession(
+                _DisconnectingResponse(),
+                _DisconnectingRangeResponse(b"d", 3, 5, 6),
+                _DisconnectingRangeResponse(b"e", 4, 5, 6),
+                _RangeResponse(b"f", 5, 5, 6),
+            )
+            policy = RetryPolicy(attempts=2, base_delay=0, max_delay=0)
+            with (
+                patch("download_engine.requests.Session", return_value=session),
+                patch("download_engine._wait_for_retry", return_value=False),
+            ):
+                result = _download_direct(
+                    "https://example.org/archive.bin",
+                    directory,
+                    threading.Event(),
+                    lambda *_args: None,
+                    retry_policy=policy,
+                )
+            self.assertEqual(Path(result).read_bytes(), b"abcdef")
+            self.assertEqual(len(session.request_headers), 4)
+
+    def test_retry_budget_still_stops_without_any_progress(self):
+        # A connection that never delivers a single byte must still be abandoned
+        # after the configured number of attempts; progress-based resets must not
+        # turn the budget into an unbounded retry loop.
+        with TemporaryDirectory() as folder:
+            directory = Path(folder)
+            (directory / "archive.bin.part").touch()
+            session = _RecordingSession(
+                _ImmediatelyDisconnectingResponse(),
+                _ImmediatelyDisconnectingResponse(),
+            )
+            policy = RetryPolicy(attempts=2, base_delay=0, max_delay=0)
+            with (
+                patch("download_engine.requests.Session", return_value=session),
+                patch("download_engine._wait_for_retry", return_value=False),
+            ):
+                with self.assertRaisesRegex(RuntimeError, "after 2 attempts"):
+                    _download_direct(
+                        "https://example.org/archive.bin",
+                        directory,
+                        threading.Event(),
+                        lambda *_args: None,
+                        retry_policy=policy,
+                    )
+            self.assertEqual(len(session.request_headers), 2)
 
     def test_resume_continues_when_server_returns_valid_short_range(self):
         with TemporaryDirectory() as folder:

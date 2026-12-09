@@ -448,7 +448,11 @@ would need a separate application and platform-specific packaging.
   server replies "too many requests" (HTTP 429) with its own `Retry-After`
   value, that value is used instead whenever it is longer than the computed
   backoff, so the app does not keep hammering a server that is asking it to
-  slow down.
+  slow down. A dropped connection that is still making real progress (a
+  flaky connection that keeps advancing a few bytes between drops) does not
+  count against the configured attempt limit the same way a connection that
+  makes no progress at all does, so a large file over a poor connection is
+  not abandoned while it is still inching along.
 - **Archive extraction:** Enable **Auto-extract archives** in **More settings**
   > **Schedule & files** to unpack supported
   archives after download. Extraction uses a separate folder, refuses to
