@@ -13,6 +13,7 @@ import wifi_internet_health as internet_health
 import wifi_problem_predictor as problem_predictor
 import wifi_password_strength
 import wifi_disconnect_analyzer
+import wifi_event_correlator
 import wifi_autoconnect_manager
 import wifi_dns_profile_manager
 import wifi_captive_portal_detector
@@ -2830,7 +2831,7 @@ class WifiMixin:
 
     def open_wifi_disconnect_analyzer(self) -> None:
         """Review recent local Windows WLAN events without changing network settings."""
-        analyzer = wifi_disconnect_analyzer
+        analyzer = wifi_event_correlator
 
         if not site_wifi.is_supported():
             messagebox.showinfo(
@@ -2872,16 +2873,17 @@ class WifiMixin:
         window.rowconfigure(3, weight=1)
         table_frame.rowconfigure(0, weight=1)
         table_frame.columnconfigure(0, weight=1)
-        columns = ("time", "event", "network", "reason")
+        columns = ("time", "event", "source", "network", "reason")
         tree = ttk.Treeview(table_frame, columns=columns, show="headings", height=12)
         for column, label in (
-            ("time", "Time (UTC)"), ("event", "Event"),
+            ("time", "Time (UTC)"), ("event", "Event"), ("source", "Source"),
             ("network", "Network"), ("reason", "Reason code"),
         ):
             tree.heading(column, text=self._t(label))
         tree.column("time", width=185, anchor="w")
-        tree.column("event", width=280, anchor="w")
-        tree.column("network", width=190, anchor="w")
+        tree.column("event", width=240, anchor="w")
+        tree.column("source", width=170, anchor="w")
+        tree.column("network", width=160, anchor="w")
         tree.column("reason", width=120, anchor="w")
         tree.grid(row=0, column=0, sticky="nsew")
         scroll = ttk.Scrollbar(table_frame, orient="vertical", command=tree.yview)
@@ -2912,7 +2914,7 @@ class WifiMixin:
             for index, event in enumerate(events):
                 tree.insert(
                     "", "end", iid=str(index),
-                    values=(event.timestamp, event.label, event.ssid, event.reason_code),
+                    values=(event.timestamp, event.label, event.source, event.ssid, event.reason_code),
                 )
             lines = [
                 self._t("Last {days} days: {total} events, {failures} failed attempts, "
@@ -2929,12 +2931,16 @@ class WifiMixin:
                 f"• {self._t(hint)}" for hint in report.get("hints", [])
             ))
             hints.configure(state="disabled")
-            status.set(self._t("Loaded {count} events.").format(count=len(events)))
+            warnings = report.get("warnings", [])
+            if warnings:
+                status.set(self._t("Loaded {count} events; some logs were unavailable.").format(count=len(events)))
+            else:
+                status.set(self._t("Loaded {count} events from WLAN, System, and DNS logs.").format(count=len(events)))
 
         def refresh() -> None:
             refresh_button.configure(state="disabled")
-            status.set(self._t("Reading Windows WLAN event history…"))
-            future = self.executor.submit(analyzer.read_recent_events, int(days.get()), 250)
+            status.set(self._t("Correlating WLAN, DHCP, DNS, and adapter event history…"))
+            future = self.executor.submit(analyzer.read_diagnostic_timeline, int(days.get()), 250)
 
             def poll() -> None:
                 if not window.winfo_exists():
