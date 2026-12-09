@@ -3707,7 +3707,7 @@ class WifiMixin:
                 try:
                     result = future.result()
                     lines = universal_network_doctor.build_report(result)
-                    show_report("\\n\\n".join(self._t(line) for line in lines))
+                    show_report("\n\n".join(self._t(line) for line in lines))
                     status.set(self._t("Diagnosis complete: {state}.").format(state=result["status"].replace("_", " ").title()))
                 except Exception as error:
                     status.set(self._t("Diagnosis could not complete."))
