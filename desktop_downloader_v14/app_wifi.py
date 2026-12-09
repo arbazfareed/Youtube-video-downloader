@@ -1367,6 +1367,7 @@ class WifiMixin:
     def open_wifi_speed_latency_monitor(self) -> None:
         """Run a user-approved, bounded internet speed and latency test."""
         import wifi_speed_monitor
+        import wifi_quality_history
 
         if not site_wifi.is_supported():
             messagebox.showinfo(
@@ -1411,6 +1412,8 @@ class WifiMixin:
         buttons.grid(row=3, column=0, sticky="e", padx=14, pady=12)
         run_button = ttk.Button(buttons, text=self._t("Run again"))
         run_button.pack(side="left", padx=(0, 8))
+        history_button = ttk.Button(buttons, text=self._t("View history"))
+        history_button.pack(side="left", padx=(0, 8))
         ttk.Button(buttons, text=self._t("Close"), command=window.destroy).pack(side="left")
 
         def show_report(value: str) -> None:
@@ -1441,14 +1444,28 @@ class WifiMixin:
                     result = future.result()
                     lines = wifi_speed_monitor.build_report(result)
                     show_report("\n\n".join(self._t(line) for line in lines))
-                    status.set(self._t("Measurement complete. Results are a one-time snapshot."))
+                    if result.get("status") in {"complete", "partial"}:
+                        saved = wifi_quality_history.save_record(result)
+                        status.set(self._t("Measurement complete. Aggregate results saved locally; {count} records retained.").format(count=len(saved)))
+                    else:
+                        status.set(self._t("Measurement complete. No usable measurement was available to save."))
                 except Exception as error:
                     status.set(self._t("Speed test could not complete."))
                     show_report(self._t("Could not measure this connection: {reason}").format(reason=error))
 
             self.root.after(150, poll)
 
+        def show_history() -> None:
+            records = wifi_quality_history.load_history()
+            lines = wifi_quality_history.build_report(records)
+            messagebox.showinfo(
+                self._t("Wi-Fi Quality History"),
+                "\n\n".join(self._t(line) for line in lines),
+                parent=window,
+            )
+
         run_button.configure(command=run_test)
+        history_button.configure(command=show_history)
         window.bind("<Escape>", lambda _event: window.destroy())
         window.grab_set()
         run_test()
