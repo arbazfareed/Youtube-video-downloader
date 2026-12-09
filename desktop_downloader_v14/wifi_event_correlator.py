@@ -57,7 +57,7 @@ def parse_infrastructure_events(xml_output: str, source: str) -> list[TimelineEv
     if not xml_output or not xml_output.strip():
         return []
     cleaned = xml_output.lstrip("\ufeff")
-    cleaned = re.sub(r"^\\s*<\\?xml[^?]*\\?>", "", cleaned, count=1, flags=re.IGNORECASE)
+    cleaned = re.sub(r"^\s*<\?xml[^?]*\?>", "", cleaned, count=1, flags=re.IGNORECASE)
     try:
         root = ET.fromstring(cleaned)
     except ET.ParseError:
