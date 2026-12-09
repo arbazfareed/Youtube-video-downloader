@@ -1027,9 +1027,22 @@ class AppFlowTests(unittest.TestCase):
         settings = {"urls": [self.base + "/shop", self.base + "/blocked"], "folder": self.out, "formats": ["json"],
                     "follow": "none", "max_pages": 1, "workers": 2, "respect_robots": True,
                     "images": False, "documents": False}
-        with mock.patch("site_batch.time.sleep", lambda *_: None):
+        # Capture the actual worker Future and wait for it directly. This tests the
+        # worker's completion contract instead of guessing how long Windows CI needs.
+        submitted = []
+        original_submit = self.app.executor.submit
+
+        def capture_submit(function, *args, **kwargs):
+            future = original_submit(function, *args, **kwargs)
+            submitted.append(future)
+            return future
+
+        with mock.patch("site_batch.time.sleep", lambda *_: None), \
+                mock.patch.object(self.app.executor, "submit", side_effect=capture_submit):
             self.app._run_site_batch(settings)
-            self._pump(5)
+            self.assertEqual(len(submitted), 1, "batch worker was not submitted")
+            submitted[0].result(timeout=30)  # propagates worker exceptions to this test
+        self._pump(1)  # process the UI completion callback after the worker has finished
         folders = [p for p in self.out.iterdir() if p.name.startswith("website-batch-")]
         self.assertEqual(len(folders), 1)
         self.assertTrue((folders[0] / "batch-summary.xlsx").is_file())
@@ -1037,7 +1050,6 @@ class AppFlowTests(unittest.TestCase):
         tree = self.app._site_batch_tree
         statuses = [tree.item(i, "values")[1] for i in tree.get_children()]
         self.assertEqual(statuses, ["Saved", "Failed"])
-
     def test_an_unfinished_batch_can_be_continued_from_the_window(self):
         from unittest import mock
         import site_batch
