@@ -347,6 +347,9 @@ class UiMixin:
             label="Wi-Fi Security & Threat Detection Center…", command=self.open_wifi_threat_center,
         )
         self.tools_menu.add_command(
+            label="Wi-Fi Threat Watchtower…", command=self.open_wifi_threat_watchtower,
+        )
+        self.tools_menu.add_command(
             label="Wi-Fi Adapter & Driver Health…", command=self.open_wifi_adapter_health,
         )
         self.tools_menu.add_command(

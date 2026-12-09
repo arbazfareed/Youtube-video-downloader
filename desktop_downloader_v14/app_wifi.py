@@ -3478,3 +3478,160 @@ class WifiMixin:
         window.grab_set()
         assess_now()
 
+    def open_wifi_threat_watchtower(self) -> None:
+        """Continuously watch trusted Wi-Fi metadata and retain local alert history."""
+        import wifi_evil_twin_detection as evil_twin
+        import wifi_threat_center as threat_center
+        import wifi_threat_watchtower as watchtower
+
+        if not site_wifi.is_supported():
+            messagebox.showinfo(
+                self._t("Not available here"),
+                self._t("Wi-Fi Threat Watchtower is currently available on Windows only."),
+                parent=self.root,
+            )
+            return
+
+        window = tk.Toplevel(self.root)
+        window.title(self._t("Wi-Fi Threat Watchtower"))
+        window.transient(self.root)
+        window.geometry("860x620")
+        window.minsize(640, 460)
+        window.columnconfigure(0, weight=1)
+        window.rowconfigure(1, weight=1)
+
+        ttk.Label(
+            window, text=self._t("Continuous passive monitoring of trusted Wi-Fi networks"),
+            font=("Segoe UI", 14, "bold"),
+        ).grid(row=0, column=0, sticky="w", padx=14, pady=(12, 5))
+        report = tk.Text(window, wrap="word", padx=12, pady=10, state="disabled")
+        report.grid(row=1, column=0, sticky="nsew", padx=14, pady=6)
+        status = tk.StringVar(value=self._t("Monitoring is stopped."))
+        ttk.Label(window, textvariable=status, style="Hint.TLabel").grid(
+            row=2, column=0, sticky="ew", padx=14, pady=4
+        )
+        controls = ttk.Frame(window)
+        controls.grid(row=3, column=0, sticky="ew", padx=14, pady=12)
+        ttk.Label(controls, text=self._t("Scan interval (seconds):")).pack(side="left")
+        interval_var = tk.StringVar(value="30")
+        interval_box = ttk.Spinbox(controls, from_=15, to=3600, increment=5, width=7, textvariable=interval_var)
+        interval_box.pack(side="left", padx=(6, 12))
+        start_button = ttk.Button(controls, text=self._t("Start monitoring"))
+        start_button.pack(side="left", padx=(0, 8))
+        stop_button = ttk.Button(controls, text=self._t("Stop"), state="disabled")
+        stop_button.pack(side="left", padx=(0, 8))
+        history_button = ttk.Button(controls, text=self._t("View alert history"))
+        history_button.pack(side="left", padx=(0, 8))
+        close_button = ttk.Button(controls, text=self._t("Close"))
+        close_button.pack(side="right")
+
+        monitor = None
+        closed = False
+
+        def show(lines: list[str]) -> None:
+            if closed or not window.winfo_exists():
+                return
+            report.configure(state="normal")
+            report.delete("1.0", "end")
+            report.insert("1.0", "\n\n".join(self._t(line) for line in lines))
+            report.configure(state="disabled")
+
+        def scan():
+            overview = site_wifi.get_network_overview()
+            output = site_wifi._run(["wlan", "show", "networks", "mode=bssid"])
+            names = [item.name for item in overview.networks]
+            nearby = site_wifi.parse_nearby_networks(output, saved_profile_names=names)
+            trusted = evil_twin.load_trusted_networks()
+            return threat_center.assess(overview, nearby, trusted)
+
+        def on_update(result, new_rows, error) -> None:
+            def update_ui() -> None:
+                if closed or not window.winfo_exists():
+                    return
+                if error is not None:
+                    status.set(self._t("Scan failed: {reason}").format(reason=error))
+                    return
+                score = result.get("risk_score")
+                score_text = self._t("not scored") if score is None else f"{score}/100"
+                status.set(self._t(
+                    "Monitoring active | {verdict} | Risk: {score} | New alerts: {count}"
+                ).format(verdict=result.get("verdict", "UNKNOWN"),
+                         score=score_text, count=len(new_rows)))
+                if new_rows:
+                    lines = ["NEW WI-FI SECURITY FINDINGS", ""]
+                    for row in new_rows:
+                        lines.extend([
+                            f"{row['level'].upper()}: {row['title']}",
+                            row["detail"],
+                            f"Evidence: {row['source']}",
+                            f"Recorded: {row['timestamp']}",
+                            "",
+                        ])
+                    show(lines)
+                elif result:
+                    show(threat_center.build_report(result))
+            try:
+                self.root.after(0, update_ui)
+            except Exception:
+                pass
+
+        def start_monitoring() -> None:
+            nonlocal monitor
+            if monitor is not None and monitor.running:
+                return
+            try:
+                seconds = int(interval_var.get())
+                if seconds < 15 or seconds > 3600:
+                    raise ValueError
+            except (TypeError, ValueError):
+                messagebox.showwarning(
+                    self._t("Invalid interval"),
+                    self._t("Choose a scan interval between 15 and 3600 seconds."),
+                    parent=window,
+                )
+                return
+            monitor = watchtower.ThreatWatchtower(
+                scan=scan, on_update=on_update, interval_seconds=seconds,
+            )
+            start_button.configure(state="disabled")
+            stop_button.configure(state="normal")
+            interval_box.configure(state="disabled")
+            status.set(self._t("Starting first passive scan…"))
+            monitor.start()
+
+        def stop_monitoring() -> None:
+            nonlocal monitor
+            if monitor is not None:
+                monitor.stop(timeout=0.5)
+                monitor = None
+            start_button.configure(state="normal")
+            stop_button.configure(state="disabled")
+            interval_box.configure(state="normal")
+            status.set(self._t("Monitoring stopped. Local alert history is preserved."))
+
+        def view_history() -> None:
+            rows = watchtower.load_history()
+            show(watchtower.format_history(rows))
+
+        def close_window() -> None:
+            nonlocal closed
+            closed = True
+            if monitor is not None:
+                monitor.stop(timeout=0.5)
+            window.destroy()
+
+        start_button.configure(command=start_monitoring)
+        stop_button.configure(command=stop_monitoring)
+        history_button.configure(command=view_history)
+        close_button.configure(command=close_window)
+        window.protocol("WM_DELETE_WINDOW", close_window)
+        window.bind("<Escape>", lambda _event: close_window())
+        window.grab_set()
+        show([
+            "Watchtower is stopped until you press Start monitoring.",
+            "It passively reads Windows WLAN profile and nearby broadcast metadata at your chosen interval.",
+            "New findings are stored in a bounded local history. Repeated identical findings do not create duplicate alerts until they disappear and return.",
+            "No Wi-Fi passwords, traffic, or device probes are used. No network settings are changed.",
+            "A warning is an indicator to verify, not proof of an attack.",
+        ])
+
