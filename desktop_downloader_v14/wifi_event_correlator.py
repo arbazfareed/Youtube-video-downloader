@@ -6,10 +6,11 @@ proof that a DHCP, DNS, or driver event caused a disconnect.
 from __future__ import annotations
 
 import platform
+import re
 import subprocess
 import xml.etree.ElementTree as ET
 from dataclasses import dataclass
-from datetime import datetime, timedelta
+from datetime import datetime, timedelta, timezone
 from typing import Iterable
 
 import wifi_disconnect_analyzer as wlan_analyzer
@@ -45,7 +46,8 @@ def _parse_timestamp(value: str) -> datetime | None:
     if not value:
         return None
     try:
-        return datetime.fromisoformat(value.replace("Z", "+00:00"))
+        parsed = datetime.fromisoformat(value.replace("Z", "+00:00"))
+        return parsed.replace(tzinfo=timezone.utc) if parsed.tzinfo is None else parsed
     except (TypeError, ValueError):
         return None
 
@@ -55,15 +57,20 @@ def parse_infrastructure_events(xml_output: str, source: str) -> list[TimelineEv
     if not xml_output or not xml_output.strip():
         return []
     cleaned = xml_output.lstrip("\ufeff")
+    cleaned = re.sub(r"^\\s*<\\?xml[^?]*\\?>", "", cleaned, count=1, flags=re.IGNORECASE)
     try:
-        root = ET.fromstring("<Events>" + cleaned + "</Events>")
-    except ET.ParseError as error:
-        raise ValueError("The Windows network event log returned malformed XML.") from error
+        root = ET.fromstring(cleaned)
+    except ET.ParseError:
+        try:
+            root = ET.fromstring("<Events>" + cleaned + "</Events>")
+        except ET.ParseError as error:
+            raise ValueError("The Windows network event log returned malformed XML.") from error
 
+    nodes = [root] if _local_name(root.tag) == "Event" else [
+        node for node in root.iter() if _local_name(node.tag) == "Event"
+    ]
     parsed: list[TimelineEvent] = []
-    for node in root:
-        if _local_name(node.tag) != "Event":
-            continue
+    for node in nodes:
         system = next((child for child in node if _local_name(child.tag) == "System"), None)
         if system is None:
             continue
