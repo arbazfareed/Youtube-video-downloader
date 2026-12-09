@@ -3513,10 +3513,9 @@ class WifiMixin:
         controls = ttk.Frame(window)
         controls.grid(row=3, column=0, sticky="ew", padx=14, pady=12)
         ttk.Label(controls, text=self._t("Scan interval (seconds):")).pack(side="left")
-        interval = tk.StringVar(value="30")
-        ttk.Spinbox(controls, from_=15, to=3600, increment=5, width=7, textvariable=interval).pack(
-            side="left", padx=(6, 12)
-        )
+        interval_var = tk.StringVar(value="30")
+        interval_box = ttk.Spinbox(controls, from_=15, to=3600, increment=5, width=7, textvariable=interval_var)
+        interval_box.pack(side="left", padx=(6, 12))
         start_button = ttk.Button(controls, text=self._t("Start monitoring"))
         start_button.pack(side="left", padx=(0, 8))
         stop_button = ttk.Button(controls, text=self._t("Stop"), state="disabled")
@@ -3581,7 +3580,7 @@ class WifiMixin:
             if monitor is not None and monitor.running:
                 return
             try:
-                seconds = int(interval.get())
+                seconds = int(interval_var.get())
                 if seconds < 15 or seconds > 3600:
                     raise ValueError
             except (TypeError, ValueError):
@@ -3596,7 +3595,7 @@ class WifiMixin:
             )
             start_button.configure(state="disabled")
             stop_button.configure(state="normal")
-            interval.configure(state="disabled")
+            interval_box.configure(state="disabled")
             status.set(self._t("Starting first passive scan…"))
             monitor.start()
 
@@ -3607,7 +3606,7 @@ class WifiMixin:
                 monitor = None
             start_button.configure(state="normal")
             stop_button.configure(state="disabled")
-            interval.configure(state="normal")
+            interval_box.configure(state="normal")
             status.set(self._t("Monitoring stopped. Local alert history is preserved."))
 
         def view_history() -> None:
