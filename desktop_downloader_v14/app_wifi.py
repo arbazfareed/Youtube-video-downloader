@@ -1444,8 +1444,8 @@ class WifiMixin:
                     result = future.result()
                     lines = wifi_speed_monitor.build_report(result)
                     show_report("\n\n".join(self._t(line) for line in lines))
-                    saved = wifi_quality_history.save_record(result)
-                    if saved and result.get("status") in {"complete", "partial"}:
+                    if result.get("status") in {"complete", "partial"}:
+                        saved = wifi_quality_history.save_record(result)
                         status.set(self._t("Measurement complete. Aggregate results saved locally; {count} records retained.").format(count=len(saved)))
                     else:
                         status.set(self._t("Measurement complete. No usable measurement was available to save."))
