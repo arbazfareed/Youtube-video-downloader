@@ -3369,3 +3369,112 @@ class WifiMixin:
         window.bind("<Escape>", lambda _event: close_window())
         window.grab_set()
         target_entry.focus_set()
+
+    def open_wifi_threat_center(self) -> None:
+        """Run a unified, read-only assessment using existing Wi-Fi evidence sources."""
+        import wifi_threat_center as threat_center
+        import wifi_evil_twin_detection as evil_twin
+
+        if not site_wifi.is_supported():
+            messagebox.showinfo(
+                self._t("Not available here"),
+                self._t("Wi-Fi Security & Threat Detection Center is currently available on Windows only."),
+                parent=self.root,
+            )
+            return
+
+        window = tk.Toplevel(self.root)
+        window.title(self._t("Wi-Fi Security & Threat Detection Center"))
+        window.transient(self.root)
+        window.geometry("860x620")
+        window.minsize(640, 460)
+        window.columnconfigure(0, weight=1)
+        window.rowconfigure(1, weight=1)
+
+        ttk.Label(
+            window, text=self._t("One evidence-based view of your Wi-Fi security"),
+            font=("Segoe UI", 14, "bold"),
+        ).grid(row=0, column=0, sticky="w", padx=14, pady=(12, 5))
+        report = tk.Text(window, wrap="word", padx=12, pady=10, state="disabled")
+        report.grid(row=1, column=0, sticky="nsew", padx=14, pady=6)
+        status = tk.StringVar(value=self._t("Ready to assess local Wi-Fi metadata."))
+        ttk.Label(window, textvariable=status, style="Hint.TLabel").grid(
+            row=2, column=0, sticky="ew", padx=14, pady=4
+        )
+        controls = ttk.Frame(window)
+        controls.grid(row=3, column=0, sticky="e", padx=14, pady=12)
+        refresh_button = ttk.Button(controls, text=self._t("Run assessment"))
+        refresh_button.pack(side="left", padx=(0, 8))
+        ttk.Button(
+            controls, text=self._t("Trusted AP settings…"),
+            command=self.open_wifi_evil_twin_detection,
+        ).pack(side="left", padx=(0, 8))
+        ttk.Button(
+            controls, text=self._t("Live connection monitor…"),
+            command=self.open_wifi_connection_security_monitor,
+        ).pack(side="left", padx=(0, 8))
+        ttk.Button(
+            controls, text=self._t("Gateway/DNS monitor…"),
+            command=self.open_wifi_gateway_dns_monitor,
+        ).pack(side="left", padx=(0, 8))
+        close_button = ttk.Button(controls, text=self._t("Close"))
+        close_button.pack(side="left")
+
+        closed = False
+
+        def show(lines: list[str]) -> None:
+            if closed or not window.winfo_exists():
+                return
+            report.configure(state="normal")
+            report.delete("1.0", "end")
+            report.insert("1.0", "\n\n".join(self._t(line) for line in lines))
+            report.configure(state="disabled")
+
+        def assess_now() -> None:
+            if closed:
+                return
+            refresh_button.configure(state="disabled")
+            status.set(self._t("Reading saved profiles and nearby broadcast metadata in the background…"))
+
+            def collect():
+                overview = site_wifi.get_network_overview()
+                output = site_wifi._run(["wlan", "show", "networks", "mode=bssid"])
+                names = [item.name for item in overview.networks]
+                nearby = site_wifi.parse_nearby_networks(output, saved_profile_names=names)
+                trusted = evil_twin.load_trusted_networks()
+                return threat_center.assess(overview, nearby, trusted)
+
+            future = self.executor.submit(collect)
+
+            def poll() -> None:
+                if closed or not window.winfo_exists():
+                    return
+                if not future.done():
+                    window.after(150, poll)
+                    return
+                refresh_button.configure(state="normal")
+                try:
+                    result = future.result()
+                    show(threat_center.build_report(result))
+                    score = result["risk_score"]
+                    score_text = self._t("not scored") if score is None else f"{score}/100"
+                    status.set(self._t(
+                        "Assessment complete: {verdict} | Risk score: {score}"
+                    ).format(verdict=result["verdict"], score=score_text))
+                except Exception as error:
+                    show([self._t("Assessment failed: {reason}").format(reason=error)])
+                    status.set(self._t("Could not complete the security assessment."))
+            window.after(150, poll)
+
+        def close_window() -> None:
+            nonlocal closed
+            closed = True
+            window.destroy()
+
+        refresh_button.configure(command=assess_now)
+        close_button.configure(command=close_window)
+        window.protocol("WM_DELETE_WINDOW", close_window)
+        window.bind("<Escape>", lambda _event: close_window())
+        window.grab_set()
+        assess_now()
+
