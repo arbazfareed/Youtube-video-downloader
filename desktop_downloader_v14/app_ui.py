@@ -311,6 +311,9 @@ class UiMixin:
         )
         self.tools_menu.add_separator()
         self.tools_menu.add_command(
+            label="Universal Network Path Doctor…", command=self.open_universal_network_doctor,
+        )
+        self.tools_menu.add_command(
             label="Wi-Fi & Home IT Assistant…", command=self.open_wifi_finder,
         )
         self.tools_menu.add_command(
