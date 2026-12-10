@@ -1,6 +1,6 @@
-"""Remember which audio track and subtitle choice a person last picked for each video, so the
-Smart Player can restore them the next time that same file is opened - instead of always falling
-back to whatever VLC picks by default.
+"""Remember which audio track, subtitle choice, volume and playback speed a person last picked
+for each video, so the Smart Player can restore them the next time that same file is opened -
+instead of always falling back to whatever VLC picks by default.
 
 Tracks are remembered by their label (the name VLC itself reports, such as a language name), not
 by their numeric index, because the same video can report its tracks in a different order between
@@ -90,5 +90,49 @@ class TrackPreferenceStore:
             data = self._read()
             entry = data.setdefault(self._key(media), {})
             entry["subtitle"] = label or ""
+            entry["saved"] = time.time()
+            self._write(data)
+
+    def get_volume(self, media: Path | str) -> int | None:
+        """The last preview volume (0-100) chosen for this file, or None if none was ever saved."""
+        entry = self._read().get(self._key(media))
+        if not isinstance(entry, dict):
+            return None
+        value = entry.get("volume")
+        if not isinstance(value, int) or isinstance(value, bool):
+            return None
+        if value < 0 or value > 100:
+            return None
+        return value
+
+    def get_speed(self, media: Path | str) -> str | None:
+        """The last playback speed label (such as "1.0x") chosen, or None if none was ever saved."""
+        entry = self._read().get(self._key(media))
+        if not isinstance(entry, dict):
+            return None
+        value = entry.get("speed")
+        return value if isinstance(value, str) and value else None
+
+    def save_volume(self, media: Path | str, volume: int) -> None:
+        try:
+            volume = int(volume)
+        except (TypeError, ValueError):
+            return
+        if volume < 0 or volume > 100:
+            return
+        with self._lock:
+            data = self._read()
+            entry = data.setdefault(self._key(media), {})
+            entry["volume"] = volume
+            entry["saved"] = time.time()
+            self._write(data)
+
+    def save_speed(self, media: Path | str, speed: str) -> None:
+        if not speed:
+            return
+        with self._lock:
+            data = self._read()
+            entry = data.setdefault(self._key(media), {})
+            entry["speed"] = speed
             entry["saved"] = time.time()
             self._write(data)

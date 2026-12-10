@@ -116,6 +116,13 @@ If a file changes and no longer has the track you last chose, the app simply lea
 alone rather than failing to play. Nothing is sent anywhere; the choice is kept only on this
 computer, alongside the app's other saved playback data.
 
+It also remembers the volume level and playback speed you last used for each file in the embedded
+preview, the same way. Change the volume slider or pick a different speed from the playback-speed
+menu and, the next time you open that same file in the preview, it starts at the volume and speed
+you left it at instead of always resetting to whatever the previous file happened to be using. A
+file you have never adjusted still starts at whatever volume/speed the preview currently has. This
+is scoped to the embedded preview only; the separate Smart VLC window is unaffected.
+
 ## Where to get help
 
 For installation and troubleshooting, follow [SETUP.md](./SETUP.md). For
