@@ -1080,6 +1080,15 @@ class MediaMixin:
             self.preview_video_placeholder.place(
                 relx=0.5, rely=0.5, anchor="center",
             )
+            saved_volume = self._track_preference_lookup_volume(path)
+            if saved_volume is not None:
+                self.preview_player_volume.set(saved_volume)
+                volume_label = getattr(self, "preview_player_volume_label", None)
+                if volume_label is not None:
+                    volume_label.configure(text=f"{saved_volume}%")
+            saved_speed = self._track_preference_lookup_speed(path)
+            if saved_speed is not None and saved_speed in _IN_APP_PLAYBACK_RATES:
+                self._preview_playback_rate.set(saved_speed)
             player.audio_set_mute(False)
             player.audio_set_volume(self.preview_player_volume.get())
             if player.play() == -1:
@@ -1702,6 +1711,38 @@ class MediaMixin:
         except Exception:
             pass
 
+    def _track_preference_lookup_volume(self, path) -> int | None:
+        if path is None:
+            return None
+        try:
+            return self._track_preference_store().get_volume(path)
+        except Exception:
+            return None  # remembering a volume must never stop a video from playing
+
+    def _track_preference_lookup_speed(self, path) -> str | None:
+        if path is None:
+            return None
+        try:
+            return self._track_preference_store().get_speed(path)
+        except Exception:
+            return None
+
+    def _save_preview_volume_preference(self, path, volume: int) -> None:
+        if path is None:
+            return
+        try:
+            self._track_preference_store().save_volume(path, volume)
+        except Exception:
+            pass
+
+    def _save_preview_speed_preference(self, path, speed: str) -> None:
+        if path is None:
+            return
+        try:
+            self._track_preference_store().save_speed(path, speed)
+        except Exception:
+            pass
+
     def _nudge_in_app_player_seek(self, seconds: int) -> None:
         player = getattr(self, "_in_app_player", None)
         if player is None:
@@ -1774,6 +1815,9 @@ class MediaMixin:
         status = getattr(self, "preview_video_status", None)
         if status is not None:
             status.set("")
+        self._save_preview_volume_preference(
+            getattr(self, "_preview_media_path", None), volume
+        )
 
     def _refresh_video_preview_audio_tracks(self, force: bool = False) -> None:
         player = getattr(self, "_preview_vlc_player", None)
@@ -1958,6 +2002,9 @@ class MediaMixin:
         status = getattr(self, "preview_video_status", None)
         if status is not None:
             status.set("")
+        self._save_preview_speed_preference(
+            getattr(self, "_preview_media_path", None), selected
+        )
 
     def _choose_video_preview_audio_track(self, track_id: int) -> None:
         player = getattr(self, "_preview_vlc_player", None)
