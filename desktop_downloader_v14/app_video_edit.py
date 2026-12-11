@@ -18,6 +18,7 @@ from tkinter import filedialog, messagebox, ttk
 
 import video_editor
 from app_support import AUDIO_MEDIA_EXTENSIONS, PLAYABLE_MEDIA_EXTENSIONS, VIDEO_MEDIA_EXTENSIONS
+from window_accessibility import make_status_readout_focusable, make_toplevel_accessible
 
 _VIDEO_FILETYPES = [
     ("Video files", " ".join(f"*{ext}" for ext in sorted(VIDEO_MEDIA_EXTENSIONS))),
@@ -60,8 +61,9 @@ class VideoEditMixin:
         ).grid(row=0, column=0, sticky="we")
 
         status = tk.StringVar(value="")
-        ttk.Label(window, textvariable=status, style="Hint.TLabel").grid(
-            row=0, column=0, sticky="e", padx=12)
+        status_label = ttk.Label(window, textvariable=status, style="Hint.TLabel")
+        status_label.grid(row=0, column=0, sticky="e", padx=12)
+        make_status_readout_focusable(status_label)
 
         body = ttk.Frame(window)
         body.grid(row=1, column=0, sticky="nsew", padx=12)
@@ -76,8 +78,9 @@ class VideoEditMixin:
 
         clip_buttons = ttk.Frame(body)
         clip_buttons.grid(row=1, column=0, columnspan=2, sticky="we", pady=(4, 10))
-        ttk.Button(clip_buttons, text=self._t("Add clip(s)…"),
-                   command=lambda: add_clips()).pack(side="left")
+        add_clips_button = ttk.Button(clip_buttons, text=self._t("Add clip(s)…"),
+                                       command=lambda: add_clips())
+        add_clips_button.pack(side="left")
         ttk.Button(clip_buttons, text=self._t("Remove"),
                    command=lambda: remove_selected()).pack(side="left", padx=(8, 0))
         ttk.Button(clip_buttons, text=self._t("Move up"),
@@ -349,6 +352,7 @@ class VideoEditMixin:
         window.update_idletasks()
         window.geometry("+%d+%d" % (self.root.winfo_rootx() + 60, self.root.winfo_rooty() + 40))
         window.grab_set()
+        make_toplevel_accessible(window, initial_focus=add_clips_button)
 
     def open_video_editor_for_selected(self) -> None:
         """Entry point from the Tools & utilities menu: starts with the currently selected

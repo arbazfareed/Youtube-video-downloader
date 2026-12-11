@@ -18,6 +18,7 @@ import wifi_incident_report
 import wifi_autoconnect_manager
 import wifi_dns_profile_manager
 import wifi_captive_portal_detector
+from window_accessibility import make_status_readout_focusable, make_toplevel_accessible
 
 
 class WifiMixin:
@@ -44,10 +45,12 @@ class WifiMixin:
         ).grid(row=0, column=0, sticky="w", padx=14, pady=(12, 4))
 
         overview = tk.StringVar(value=self._t("Checking the current Wi-Fi connection…"))
-        ttk.Label(
+        overview_label = ttk.Label(
             window, textvariable=overview, justify="left", wraplength=710,
             padding=(12, 8), style="Hint.TLabel",
-        ).grid(row=1, column=0, sticky="ew", padx=12)
+        )
+        overview_label.grid(row=1, column=0, sticky="ew", padx=12)
+        make_status_readout_focusable(overview_label)
 
         controls = ttk.Frame(window)
         controls.grid(row=2, column=0, sticky="ew", padx=14, pady=(8, 6))
@@ -58,8 +61,9 @@ class WifiMixin:
         search_entry = ttk.Entry(controls, textvariable=search)
         search_entry.grid(row=0, column=1, sticky="ew")
         status = tk.StringVar(value=self._t("Loading…"))
-        ttk.Label(controls, textvariable=status).grid(
-            row=0, column=2, sticky="e", padx=(10, 0))
+        status_label = ttk.Label(controls, textvariable=status)
+        status_label.grid(row=0, column=2, sticky="e", padx=(10, 0))
+        make_status_readout_focusable(status_label)
 
         table_frame = ttk.Frame(window)
         table_frame.grid(row=3, column=0, sticky="nsew", padx=14)
@@ -158,11 +162,11 @@ class WifiMixin:
 
         search.trace_add("write", lambda *_: render_rows())
         refresh_button.configure(command=refresh)
-        window.bind("<Escape>", lambda _event: window.destroy())
         window.update_idletasks()
         window.geometry("+%d+%d" % (
             self.root.winfo_rootx() + 50, self.root.winfo_rooty() + 40))
         window.grab_set()
+        make_toplevel_accessible(window, initial_focus=search_entry)
         refresh()
 
     def open_wifi_passwords(self) -> None:
@@ -189,8 +193,9 @@ class WifiMixin:
         ).grid(row=0, column=0, sticky="we")
 
         status = tk.StringVar(value=self._t("Reading the saved networks…"))
-        ttk.Label(window, textvariable=status, style="Hint.TLabel").grid(
-            row=1, column=0, sticky="e", padx=12)
+        status_label = ttk.Label(window, textvariable=status, style="Hint.TLabel")
+        status_label.grid(row=1, column=0, sticky="e", padx=12)
+        make_status_readout_focusable(status_label)
 
         tree = ttk.Treeview(window, columns=("network", "password"), show="headings", selectmode="browse")
         tree.heading("network", text=self._t("Network"))
@@ -261,6 +266,7 @@ class WifiMixin:
         window.update_idletasks()
         window.geometry("+%d+%d" % (self.root.winfo_rootx() + 80, self.root.winfo_rooty() + 60))
         window.grab_set()
+        make_toplevel_accessible(window, initial_focus=tree)
         load_list()
 
 

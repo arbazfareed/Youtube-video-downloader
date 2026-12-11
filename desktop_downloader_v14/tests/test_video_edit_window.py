@@ -197,6 +197,49 @@ class VideoEditWindowTests(unittest.TestCase):
             merge_mock.assert_not_called()
         self.assertEqual(self.popups[0][0], "showinfo")
 
+    def test_escape_closes_the_window(self):
+        """The window must close on Escape, the same way the Settings window already does,
+        instead of only responding to a mouse click on the Close button. ``focus_force`` (rather
+        than the ``focus_set`` the app itself uses) just makes the keyboard focus this depends on
+        deterministic under a test runner with no window manager; it is not part of the thing
+        being tested."""
+        self.app.open_video_editor()
+        dialog = self._dialog()
+        self.assertIn(dialog, self.root.winfo_children())
+        # A transient window mirrors its (hidden, in this test) parent's mapped state; make it
+        # visible so it can actually receive the keyboard focus this test depends on.
+        dialog.deiconify()
+        dialog.focus_force()
+        self._pump(0.1)
+        dialog.event_generate("<Escape>")
+        self._pump()
+        self.assertNotIn(dialog, self.root.winfo_children())
+
+    def test_add_clips_button_gets_initial_keyboard_focus(self):
+        """So Tab immediately starts moving through the window's controls, the same way the main
+        window gives its own controls a sensible starting focus, the window must ask the "Add
+        clip(s)…" button to take focus as soon as it opens."""
+        import app_video_edit
+
+        with mock.patch.object(
+            app_video_edit, "make_toplevel_accessible", wraps=app_video_edit.make_toplevel_accessible,
+        ) as accessible:
+            self.app.open_video_editor()
+            dialog = self._dialog()
+            add_clips_button = self._button(dialog, "Add clip(s)…")
+            accessible.assert_called_once()
+            self.assertIs(accessible.call_args.kwargs["initial_focus"], add_clips_button)
+
+    def test_status_readout_is_focusable_for_assistive_technology(self):
+        """A screen reader user tabbing through the window must be able to land on the status
+        text, the same way the main window's progress status label already can (see app_ui.py);
+        a plain ttk.Label defaults to not focusable."""
+        self.app.open_video_editor()
+        dialog = self._dialog()
+        labels = [w for w in self._walk(dialog) if w.winfo_class() == "TLabel"]
+        status_labels = [w for w in labels if str(w.cget("takefocus")) in ("1", "true", "True")]
+        self.assertTrue(status_labels, "no focusable status label found in the Edit video window")
+
 
 if __name__ == "__main__":
     unittest.main()

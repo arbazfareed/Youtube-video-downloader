@@ -185,5 +185,86 @@ class WifiWindowTests(unittest.TestCase):
             self.assertEqual(rows[1][0], "Cafe Guest")
             self.assertEqual(rows[1][5], "Not saved on this PC")
 
+    def test_passwords_window_closes_on_escape(self):
+        with mock.patch.object(site_wifi, "is_supported", return_value=True), \
+                mock.patch.object(site_wifi, "list_profile_names", return_value=[]):
+            self.app.open_wifi_passwords()
+            dialog = [w for w in self.root.winfo_children() if w.winfo_class() == "Toplevel"][-1]
+            self._pump_until(lambda: True, timeout=1)
+            # A transient window mirrors its (hidden, in this test) parent's mapped state; make
+            # it visible so it can actually receive the keyboard focus this test depends on.
+            dialog.deiconify()
+            dialog.focus_force()
+            self._pump(0.1)
+            dialog.event_generate("<Escape>")
+            self._pump()
+            self.assertNotIn(dialog, self.root.winfo_children())
+
+    def test_passwords_window_status_readout_is_focusable(self):
+        with mock.patch.object(site_wifi, "is_supported", return_value=True), \
+                mock.patch.object(site_wifi, "list_profile_names", return_value=[]):
+            self.app.open_wifi_passwords()
+            dialog = [w for w in self.root.winfo_children() if w.winfo_class() == "Toplevel"][-1]
+            labels = [w for w in self._walk(dialog) if w.winfo_class() == "TLabel"]
+            focusable = [w for w in labels if str(w.cget("takefocus")) in ("1", "true", "True")]
+            self.assertTrue(focusable, "no focusable status label in the Saved Wi-Fi passwords window")
+
+    def test_passwords_window_initial_focus_goes_to_the_network_list(self):
+        import app_wifi
+
+        with mock.patch.object(site_wifi, "is_supported", return_value=True), \
+                mock.patch.object(site_wifi, "list_profile_names", return_value=[]), \
+                mock.patch.object(
+                    app_wifi, "make_toplevel_accessible", wraps=app_wifi.make_toplevel_accessible,
+                ) as accessible:
+            self.app.open_wifi_passwords()
+            dialog = [w for w in self.root.winfo_children() if w.winfo_class() == "Toplevel"][-1]
+            tree = [w for w in self._walk(dialog) if w.winfo_class() == "Treeview"][0]
+            accessible.assert_called_once()
+            self.assertIs(accessible.call_args.kwargs["initial_focus"], tree)
+
+    def test_network_manager_closes_on_escape(self):
+        with mock.patch.object(site_wifi, "is_supported", return_value=True), \
+                mock.patch.object(site_wifi, "get_network_overview") as overview_mock:
+            overview_mock.return_value = site_wifi.WifiOverview(networks=[])
+            self.app.open_wifi_manager()
+            dialog = [w for w in self.root.winfo_children() if w.winfo_class() == "Toplevel"][-1]
+            self._pump_until(lambda: True, timeout=1)
+            dialog.deiconify()
+            dialog.focus_force()
+            self._pump(0.1)
+            dialog.event_generate("<Escape>")
+            self._pump()
+            self.assertNotIn(dialog, self.root.winfo_children())
+
+    def test_network_manager_overview_and_status_readouts_are_focusable(self):
+        with mock.patch.object(site_wifi, "is_supported", return_value=True), \
+                mock.patch.object(site_wifi, "get_network_overview") as overview_mock:
+            overview_mock.return_value = site_wifi.WifiOverview(networks=[])
+            self.app.open_wifi_manager()
+            dialog = [w for w in self.root.winfo_children() if w.winfo_class() == "Toplevel"][-1]
+            labels = [w for w in self._walk(dialog) if w.winfo_class() == "TLabel"]
+            focusable = [w for w in labels if str(w.cget("takefocus")) in ("1", "true", "True")]
+            self.assertGreaterEqual(
+                len(focusable), 2,
+                "expected both the connection overview and the status readout to be focusable",
+            )
+
+    def test_network_manager_initial_focus_goes_to_the_search_field(self):
+        import app_wifi
+
+        with mock.patch.object(site_wifi, "is_supported", return_value=True), \
+                mock.patch.object(site_wifi, "get_network_overview") as overview_mock, \
+                mock.patch.object(
+                    app_wifi, "make_toplevel_accessible", wraps=app_wifi.make_toplevel_accessible,
+                ) as accessible:
+            overview_mock.return_value = site_wifi.WifiOverview(networks=[])
+            self.app.open_wifi_manager()
+            dialog = [w for w in self.root.winfo_children() if w.winfo_class() == "Toplevel"][-1]
+            search_entry = [w for w in self._walk(dialog) if w.winfo_class() == "TEntry"][0]
+            accessible.assert_called_once()
+            self.assertIs(accessible.call_args.kwargs["initial_focus"], search_entry)
+
+
 if __name__ == "__main__":
     unittest.main()
