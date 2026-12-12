@@ -83,28 +83,66 @@ def _snapshot(networks: list[Any]) -> dict[str, dict[str, Any]]:
     return dict(list(sorted(result.items()))[:MAX_ACCESS_POINTS])
 
 
-def _valid_state(raw: Any) -> dict[str, Any]:
-    if not isinstance(raw, dict):
-        return {}
-    baseline = raw.get("baseline")
-    events = raw.get("events")
-    if not isinstance(baseline, dict) or not isinstance(events, list):
-        return {}
-    clean_baseline = {}
-    for key, row in baseline.items():
-        if (isinstance(key, str) and len(key) == 64 and isinstance(row, dict)
-                and all(k in row for k in _REQUIRED)):
-            clean_baseline[key] = {k: row[k] for k in _REQUIRED}
+def _empty_state() -> dict[str, Any]:
+    """Return a complete state shape, including when no usable file exists."""
     return {
         "version": 1,
-        "baseline": clean_baseline,
-        "events": [row for row in events[-MAX_EVENTS:] if isinstance(row, dict)],
-        "pending": raw.get("pending", {}) if isinstance(raw.get("pending"), dict) else {},
-        "missing": raw.get("missing", {}) if isinstance(raw.get("missing"), dict) else {},
-        "connection": raw.get("connection") if isinstance(raw.get("connection"), bool) else None,
-        "observations": max(0, int(raw.get("observations", 0) or 0)),
+        "baseline": {},
+        "events": [],
+        "pending": {},
+        "missing": {},
+        "connection": None,
+        "observations": 0,
     }
 
+
+def _safe_nonnegative_int(value: Any, default: int = 0) -> int:
+    try:
+        return max(0, int(value))
+    except (TypeError, ValueError, OverflowError):
+        return default
+
+
+def _valid_state(raw: Any) -> dict[str, Any]:
+    # Always return the complete schema. Callers can safely inspect state even
+    # after a missing, truncated, or older/corrupt history file.
+    state = _empty_state()
+    if not isinstance(raw, dict):
+        return state
+
+    baseline = raw.get("baseline")
+    if isinstance(baseline, dict):
+        for key, row in baseline.items():
+            if (isinstance(key, str) and len(key) == 64 and isinstance(row, dict)
+                    and all(k in row for k in _REQUIRED)):
+                state["baseline"][key] = {k: row[k] for k in _REQUIRED}
+
+    events = raw.get("events")
+    if isinstance(events, list):
+        state["events"] = [
+            {
+                "timestamp": str(row.get("timestamp", "")),
+                "kind": str(row.get("kind", "event")),
+                "title": str(row.get("title", "Event")),
+                "detail": str(row.get("detail", "")),
+            }
+            for row in events[-MAX_EVENTS:]
+            if isinstance(row, dict)
+        ]
+
+    for field in ("pending", "missing"):
+        values = raw.get(field)
+        if isinstance(values, dict):
+            state[field] = {
+                str(key): (bool(value) if field == "missing" and str(key).endswith(":reported")
+                           else _safe_nonnegative_int(value))
+                for key, value in values.items()
+                if isinstance(key, str)
+            }
+
+    state["connection"] = raw.get("connection") if isinstance(raw.get("connection"), bool) else None
+    state["observations"] = _safe_nonnegative_int(raw.get("observations", 0))
+    return state
 
 def load_state(path: str | Path | None = None) -> dict[str, Any]:
     target = Path(path) if path is not None else history_path()
