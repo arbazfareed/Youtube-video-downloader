@@ -120,6 +120,12 @@ Larger text and a high-contrast palette are also available. Screen-reader
 announcements and Urdu text shaping depend on the operating system, screen
 reader, fonts, and Tk version; verify those combinations manually.
 
+The app's many secondary tool windows (Edit video, the Wi-Fi tools, and the
+rest) share the same baseline: Escape closes a window, a sensible control
+gets keyboard focus as soon as it opens, and each window's status readout
+can receive keyboard focus for assistive-technology reading, the same way
+the main window's progress status already does.
+
 The **Play in app** action opens a separate, resizable **Smart VLC** window and
 leaves the downloader's **Media preview** available. Click **Play in app** again
 for the same selected video to pause/resume it. **Browse local media** opens a
