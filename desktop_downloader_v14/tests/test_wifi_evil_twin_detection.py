@@ -72,6 +72,29 @@ class EvilTwinDetectionTests(unittest.TestCase):
         trusted = {"HomeWiFi": {"bssids": ["AA:BB:CC:DD:EE:01"], "authentication": "WPA2", "encryption": "CCMP"}}
         self.assertEqual(detector.analyze([observed], trusted)[0].level, "review")
 
+    def test_network_without_baseline_is_reported_as_unverified(self):
+        observed = SimpleNamespace(
+            name="GuestWiFi", bssids=("AA:BB:CC:DD:EE:09",),
+            authentication="WPA2-Personal", encryption="CCMP",
+        )
+        findings = detector.analyze([observed], {})
+        self.assertEqual(len(findings), 1)
+        self.assertEqual(findings[0].level, "info")
+        self.assertEqual(findings[0].summary, "Not yet in trusted baseline")
+        report = " ".join(detector.build_report(findings)).casefold()
+        self.assertIn("not evidence of an attack", report)
+        self.assertIn("trust selected network", report)
+
+    def test_network_without_baseline_and_without_bssid_requests_detailed_scan(self):
+        observed = SimpleNamespace(
+            name="GuestWiFi", bssids=(),
+            authentication="WPA2-Personal", encryption="CCMP",
+        )
+        findings = detector.analyze([observed], {})
+        self.assertEqual(findings[0].level, "info")
+        self.assertEqual(findings[0].bssid, "")
+        self.assertIn("detailed access-point scan", findings[0].detail)
+
     def test_hidden_network_is_not_flagged(self):
         observed = SimpleNamespace(name="<Hidden network>", bssids=("AA:BB:CC:DD:EE:02",))
         self.assertEqual(detector.analyze([observed], {}), [])
