@@ -58,7 +58,11 @@ def _run(args: list[str]) -> str:
     except (OSError, subprocess.SubprocessError) as error:
         raise WifiUnavailable(f"Could not run the Windows network tool: {error}") from error
     if result.returncode != 0:
-        raise WifiUnavailable(result.stderr.strip() or "The Windows network tool returned an error.")
+        detail = (result.stderr or result.stdout or "").strip()
+        detail = detail[:500] if detail else "Windows provided no diagnostic text."
+        raise WifiUnavailable(
+            f"netsh exited with code {result.returncode}. {detail}"
+        )
     return result.stdout
 
 
@@ -176,6 +180,45 @@ def parse_nearby_networks(
         ))
 
     return networks
+
+
+def scan_broadcast_networks() -> list[WifiNearbyNetwork]:
+    """Scan visible Wi-Fi broadcasts, retrying without BSSID detail if needed.
+
+    This deliberately does not enumerate saved profiles or inspect credentials.
+    The fallback still returns SSID/security metadata when a driver cannot
+    provide per-access-point BSSID details.
+    """
+    if not is_supported():
+        raise WifiUnavailable("Nearby Wi-Fi scanning is currently available on Windows only.")
+
+    errors: list[str] = []
+    commands = (
+        ["wlan", "show", "networks", "mode=bssid"],
+        ["wlan", "show", "networks"],
+    )
+    for args in commands:
+        try:
+            output = _run(args)
+        except WifiUnavailable as error:
+            errors.append(f"{' '.join(args)}: {error}")
+            continue
+
+        networks = parse_nearby_networks(output)
+        if networks:
+            return networks
+        # A successful empty result from the simpler command is a valid
+        # observation: Windows currently reports no visible SSIDs.
+        if args == commands[-1]:
+            return []
+
+    details = " | ".join(errors) or "Windows returned no scan details."
+    raise WifiUnavailable(
+        "Windows could not scan nearby Wi-Fi networks. Check that the Wi-Fi "
+        "adapter is enabled, Airplane mode is off, and the WLAN AutoConfig "
+        "service is running. You can also try scanning from Windows Wi-Fi "
+        f"settings. Diagnostic details: {details}"
+    )
 
 
 def has_saved_password(name: str) -> bool:
