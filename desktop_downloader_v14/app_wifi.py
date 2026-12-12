@@ -4102,9 +4102,14 @@ class WifiMixin:
             render()
             status.set(self._t("Analysis refreshed using the latest local quality history."))
 
+        def close_window() -> None:
+            nonlocal closed
+            closed = True
+            window.destroy()
+
         collect_button.configure(command=collect)
         refresh_button.configure(command=refresh)
-        window.protocol("WM_DELETE_WINDOW", lambda: (globals(), window.destroy())[-1])
-        window.bind("<Escape>", lambda _event: window.destroy())
+        window.protocol("WM_DELETE_WINDOW", close_window)
+        window.bind("<Escape>", lambda _event: close_window())
         window.grab_set()
         render()
