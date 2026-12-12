@@ -1082,8 +1082,8 @@ class WifiMixin:
             def collect():
                 overview = site_wifi.get_network_overview()
                 # Read broadcast metadata only; do not inspect saved key material.
-                output = site_wifi._run(["wlan", "show", "networks", "mode=bssid"])
-                nearby = site_wifi.parse_nearby_networks(output)
+                names = [item.name for item in overview.networks]
+                nearby = site_wifi.scan_broadcast_networks(saved_profile_names=names)
                 return overview, nearby
 
             future = self.executor.submit(collect)
@@ -1263,8 +1263,7 @@ class WifiMixin:
             status.set(self._t("Reading nearby broadcast channels…"))
 
             def collect():
-                output = site_wifi._run(["wlan", "show", "networks", "mode=bssid"])
-                return site_wifi.parse_nearby_networks(output)
+                return site_wifi.scan_broadcast_networks()
 
             future = self.executor.submit(collect)
 
@@ -3469,9 +3468,8 @@ class WifiMixin:
 
             def collect():
                 overview = site_wifi.get_network_overview()
-                output = site_wifi._run(["wlan", "show", "networks", "mode=bssid"])
                 names = [item.name for item in overview.networks]
-                nearby = site_wifi.parse_nearby_networks(output, saved_profile_names=names)
+                nearby = site_wifi.scan_broadcast_networks(saved_profile_names=names)
                 trusted = evil_twin.load_trusted_networks()
                 return threat_center.assess(overview, nearby, trusted)
 
@@ -3900,14 +3898,13 @@ class WifiMixin:
                 return
             report.configure(state="normal")
             report.delete("1.0", "end")
-            report.insert("1.0", "\\n".join(self._t(line) for line in engine.report_lines()))
+            report.insert("1.0", "\n".join(self._t(line) for line in engine.report_lines()))
             report.configure(state="disabled")
 
         def capture_environment():
             # Deliberately avoid scan_nearby_networks(): that helper also checks
             # locally saved-key availability. This feature needs broadcast metadata only.
-            output = site_wifi._run(["wlan", "show", "networks", "mode=bssid"])
-            networks = site_wifi.parse_nearby_networks(output)
+            networks = site_wifi.scan_broadcast_networks()
             interface = site_wifi._fields(site_wifi._run(["wlan", "show", "interfaces"]))
             connected = interface.get("state", "").casefold() == "connected"
             return networks, connected
@@ -4078,8 +4075,7 @@ class WifiMixin:
             status.set(self._t("Reading passive nearby Wi-Fi broadcast metadata…"))
 
             def capture():
-                output = site_wifi._run(["wlan", "show", "networks", "mode=bssid"])
-                return site_wifi.parse_nearby_networks(output)
+                return site_wifi.scan_broadcast_networks()
 
             future = self.executor.submit(capture)
 
