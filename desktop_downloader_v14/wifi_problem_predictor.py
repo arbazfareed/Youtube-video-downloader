@@ -3,6 +3,8 @@ from __future__ import annotations
 from dataclasses import dataclass
 from datetime import datetime
 
+from wifi_timestamps import normalize_timestamp
+
 @dataclass(frozen=True)
 class ProblemSample:
     timestamp: str
@@ -36,7 +38,7 @@ class WifiProblemPredictor:
         dns_value = observation.get("dns_ok")
         dns_ok = dns_value if isinstance(dns_value, bool) else None
         sample = ProblemSample(
-            timestamp=(timestamp or datetime.now().astimezone()).astimezone().isoformat(timespec="seconds"),
+            timestamp=normalize_timestamp(timestamp),
             connected=connected, ssid=str(observation.get("ssid") or ""),
             signal_percent=signal, dns_ok=dns_ok,
             ping_replies=max(0, min(5, int(observation.get("ping_replies", 0) or 0))),

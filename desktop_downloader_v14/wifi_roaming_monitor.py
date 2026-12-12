@@ -8,6 +8,8 @@ from __future__ import annotations
 from dataclasses import dataclass
 from datetime import datetime
 
+from wifi_timestamps import normalize_timestamp
+
 
 @dataclass(frozen=True)
 class RoamingSample:
@@ -44,7 +46,7 @@ class WifiRoamingMonitor:
     def observe(self, overview, timestamp: datetime | None = None) -> RoamingSample:
         connected = self._value(getattr(overview, "state", "")).casefold() == "connected"
         sample = RoamingSample(
-            timestamp=(timestamp or datetime.now().astimezone()).astimezone().isoformat(timespec="seconds"),
+            timestamp=normalize_timestamp(timestamp),
             connected=connected,
             ssid=self._value(getattr(overview, "connected_ssid", "")) if connected else "",
             bssid=self._value(getattr(overview, "bssid", "")).casefold() if connected else "",

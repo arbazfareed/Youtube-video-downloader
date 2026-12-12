@@ -10,6 +10,8 @@ from datetime import datetime
 import re
 from statistics import mean, median
 
+from wifi_timestamps import normalize_timestamp
+
 
 def parse_signal_percent(value: str) -> int | None:
     """Parse a Windows signal percentage; reject missing or out-of-range values."""
@@ -63,7 +65,7 @@ class WifiCoverageSurvey:
             location=label,
             ssid=str(ssid or "").strip(),
             signal_percent=percent,
-            timestamp=(timestamp or datetime.now().astimezone()).astimezone().isoformat(timespec="seconds"),
+            timestamp=normalize_timestamp(timestamp),
         )
         self.samples.append(sample)
         if len(self.samples) > self.max_samples:
