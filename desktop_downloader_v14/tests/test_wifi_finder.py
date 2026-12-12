@@ -137,6 +137,18 @@ class NearbyWifiParserTests(unittest.TestCase):
             with self.assertRaisesRegex(site_wifi.WifiUnavailable, "WLAN AutoConfig"):
                 site_wifi.scan_broadcast_networks()
 
+    def test_broadcast_scanner_preserves_saved_profile_metadata_on_fallback(self):
+        fallback = """SSID 1 : Home
+    Authentication : WPA2-Personal
+    Encryption : CCMP
+"""
+        with mock.patch.object(site_wifi, "is_supported", return_value=True), \
+                mock.patch.object(site_wifi, "_run", side_effect=[
+                    site_wifi.WifiUnavailable("BSSID scan unsupported"), fallback
+                ]):
+            networks = site_wifi.scan_broadcast_networks(saved_profile_names=["Home"])
+        self.assertTrue(networks[0].saved_on_this_pc)
+
     def test_broadcast_scanner_accepts_empty_successful_scan(self):
         with mock.patch.object(site_wifi, "is_supported", return_value=True), \
                 mock.patch.object(site_wifi, "_run", side_effect=["", ""]):
