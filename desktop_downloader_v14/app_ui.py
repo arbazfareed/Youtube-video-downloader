@@ -357,6 +357,10 @@ class UiMixin:
             label="Wi-Fi Threat Watchtower…", command=self.open_wifi_threat_watchtower,
         )
         self.tools_menu.add_command(
+            label="Wi-Fi Environment Change Intelligence…",
+            command=self.open_wifi_environment_drift_intelligence,
+        )
+        self.tools_menu.add_command(
             label="Wi-Fi Adapter & Driver Health…", command=self.open_wifi_adapter_health,
         )
         self.tools_menu.add_command(
