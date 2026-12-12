@@ -11,6 +11,7 @@ from tkinter import filedialog, messagebox, simpledialog, ttk
 import site_wifi
 import wifi_internet_health as internet_health
 import wifi_problem_predictor as problem_predictor
+import network_failure_intelligence as failure_intelligence
 import wifi_password_strength
 import wifi_disconnect_analyzer
 import wifi_event_correlator
@@ -3659,6 +3660,119 @@ class WifiMixin:
         ])
 
 
+
+    def open_network_failure_intelligence(self) -> None:
+        """Show cross-platform network trend warnings from bounded local samples."""
+        import universal_network_doctor
+
+        window = tk.Toplevel(self.root)
+        window.title(self._t("Network Failure Prediction & Root-Cause Intelligence"))
+        window.transient(self.root)
+        window.geometry("780x570")
+        window.minsize(600, 430)
+        window.columnconfigure(0, weight=1)
+        window.rowconfigure(1, weight=1)
+
+        ttk.Label(
+            window,
+            text=self._t("Detect recurring failures before they become persistent"),
+            font=("Segoe UI", 13, "bold"),
+        ).grid(row=0, column=0, sticky="w", padx=14, pady=(12, 6))
+        report = tk.Text(window, wrap="word", padx=12, pady=10, state="disabled")
+        report.grid(row=1, column=0, sticky="nsew", padx=14, pady=6)
+        status = tk.StringVar(value=self._t("Ready. Collect several samples to establish a trend."))
+        ttk.Label(window, textvariable=status, style="Hint.TLabel").grid(
+            row=2, column=0, sticky="ew", padx=14, pady=4
+        )
+        controls = ttk.Frame(window)
+        controls.grid(row=3, column=0, sticky="e", padx=14, pady=12)
+        collect_button = ttk.Button(controls, text=self._t("Collect sample"))
+        collect_button.pack(side="left", padx=(0, 8))
+        start_button = ttk.Button(controls, text=self._t("Start 60-second monitoring"))
+        start_button.pack(side="left", padx=(0, 8))
+        stop_button = ttk.Button(controls, text=self._t("Stop"), state="disabled")
+        stop_button.pack(side="left", padx=(0, 8))
+        ttk.Button(controls, text=self._t("Close"), command=window.destroy).pack(side="left")
+
+        records = failure_intelligence.load_history()
+        running = False
+        closed = False
+        busy = False
+
+        def render() -> None:
+            report.configure(state="normal")
+            report.delete("1.0", "end")
+            report.insert("1.0", "\n".join(failure_intelligence.build_report(records)))
+            report.configure(state="disabled")
+
+        def schedule_next() -> None:
+            if running and not closed:
+                window.after(60000, collect)
+
+        def collect() -> None:
+            nonlocal busy, records
+            if closed or busy:
+                return
+            busy = True
+            collect_button.configure(state="disabled")
+            status.set(self._t("Running DNS, TCP, HTTPS and captive-portal checks…"))
+            future = self.executor.submit(
+                universal_network_doctor.run_diagnostics, timeout=2.5
+            )
+
+            def finish() -> None:
+                nonlocal busy, records
+                if closed or not window.winfo_exists():
+                    return
+                if not future.done():
+                    window.after(150, finish)
+                    return
+                busy = False
+                collect_button.configure(state="normal")
+                try:
+                    result = future.result()
+                    records = failure_intelligence.save_record(result)
+                    assessment = failure_intelligence.assess(records)
+                    status.set(self._t("Sample saved · {count} total · {risk} risk").format(
+                        count=len(records), risk=assessment["risk"].upper()
+                    ))
+                    render()
+                except Exception as error:
+                    status.set(self._t("Sample failed: {reason}").format(reason=error))
+                schedule_next()
+
+            window.after(150, finish)
+
+        def start() -> None:
+            nonlocal running
+            if running:
+                return
+            running = True
+            start_button.configure(state="disabled")
+            stop_button.configure(state="normal")
+            status.set(self._t("Monitoring every 60 seconds. Samples are stored locally."))
+            collect()
+
+        def stop() -> None:
+            nonlocal running
+            running = False
+            start_button.configure(state="normal")
+            stop_button.configure(state="disabled")
+            status.set(self._t("Monitoring stopped. Existing local history is preserved."))
+            render()
+
+        def close() -> None:
+            nonlocal running, closed
+            running = False
+            closed = True
+            window.destroy()
+
+        collect_button.configure(command=collect)
+        start_button.configure(command=start)
+        stop_button.configure(command=stop)
+        window.protocol("WM_DELETE_WINDOW", close)
+        window.bind("<Escape>", lambda _event: close())
+        render()
 
     def open_universal_network_doctor(self) -> None:
         """Run cross-platform DNS, TCP, HTTPS, and captive-portal diagnostics."""
