@@ -3567,9 +3567,8 @@ class WifiMixin:
 
         def scan():
             overview = site_wifi.get_network_overview()
-            output = site_wifi._run(["wlan", "show", "networks", "mode=bssid"])
             names = [item.name for item in overview.networks]
-            nearby = site_wifi.parse_nearby_networks(output, saved_profile_names=names)
+            nearby = site_wifi.scan_broadcast_networks(saved_profile_names=names)
             trusted = evil_twin.load_trusted_networks()
             return threat_center.assess(overview, nearby, trusted)
 
