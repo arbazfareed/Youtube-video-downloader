@@ -3681,9 +3681,9 @@ class WifiMixin:
         report = tk.Text(window, wrap="word", padx=12, pady=10, state="disabled")
         report.grid(row=1, column=0, sticky="nsew", padx=14, pady=6)
         status = tk.StringVar(value=self._t("Ready. Collect several samples to establish a trend."))
-        ttk.Label(window, textvariable=status, style="Hint.TLabel").grid(
-            row=2, column=0, sticky="ew", padx=14, pady=4
-        )
+        status_label = ttk.Label(window, textvariable=status, style="Hint.TLabel")
+        status_label.grid(row=2, column=0, sticky="ew", padx=14, pady=4)
+        make_status_readout_focusable(status_label)
         controls = ttk.Frame(window)
         controls.grid(row=3, column=0, sticky="e", padx=14, pady=12)
         collect_button = ttk.Button(controls, text=self._t("Collect sample"))
@@ -3772,6 +3772,8 @@ class WifiMixin:
         stop_button.configure(command=stop)
         window.protocol("WM_DELETE_WINDOW", close)
         window.bind("<Escape>", lambda _event: close())
+        window.grab_set()
+        make_toplevel_accessible(window, initial_focus=collect_button)
         render()
 
     def open_universal_network_doctor(self) -> None:
