@@ -22,6 +22,18 @@ import wifi_captive_portal_detector
 from window_accessibility import make_status_readout_focusable, make_toplevel_accessible
 
 
+def _wifi_signal_sort_key(network: site_wifi.WifiNearbyNetwork) -> int:
+    """Signal strength as a sortable number, strongest first.
+
+    netsh reports signal as a "NN%" string (or leaves it blank for a network whose
+    strength it could not read). A network with no readable signal is sorted after
+    every network whose strength is known, rather than wherever netsh happened to
+    list it, so a blank reading never outranks a weak-but-known one.
+    """
+    digits = "".join(ch for ch in network.signal if ch.isdigit())
+    return int(digits) if digits else -1
+
+
 class WifiMixin:
     def open_wifi_manager(self) -> None:
         if not site_wifi.is_supported():
@@ -749,7 +761,7 @@ class WifiMixin:
                         self._t("Wi-Fi scan unavailable"), str(error), parent=window
                     )
                     return
-                nearby[:] = result
+                nearby[:] = sorted(result, key=_wifi_signal_sort_key, reverse=True)
                 render_rows()
                 status.set(self._t("Networks found: {count}").format(count=len(nearby)))
 

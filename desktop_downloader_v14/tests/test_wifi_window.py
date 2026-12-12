@@ -202,6 +202,29 @@ class WifiWindowTests(unittest.TestCase):
             self.assertEqual(rows[1][0], "Cafe Guest")
             self.assertEqual(rows[1][5], "Not saved on this PC")
 
+    def test_smart_wifi_finder_sorts_nearby_networks_strongest_signal_first(self):
+        """netsh lists nearby broadcasts in whatever order it happened to observe them, which
+        makes it hard to see at a glance which network is actually worth joining. The window
+        should show the strongest signal first, and a network whose signal couldn't be read at
+        all last - never ahead of a network with a known, if weak, signal."""
+        nearby = [
+            site_wifi.WifiNearbyNetwork(name="Weak", signal="12%"),
+            site_wifi.WifiNearbyNetwork(name="Unknown-Signal", signal=""),
+            site_wifi.WifiNearbyNetwork(name="Strong", signal="97%"),
+            site_wifi.WifiNearbyNetwork(name="Medium", signal="55%"),
+        ]
+        with mock.patch.object(site_wifi, "is_supported", return_value=True), \
+                mock.patch.object(site_wifi, "scan_nearby_networks", return_value=nearby):
+            self.app.open_wifi_finder()
+            dialog = [w for w in self.root.winfo_children() if w.winfo_class() == "Toplevel"][-1]
+            tree = [w for w in self._walk(dialog) if w.winfo_class() == "Treeview"][0]
+            self._pump_until(
+                lambda: len(tree.get_children()) == 4,
+                message="nearby Wi-Fi scan results did not load",
+            )
+            names_in_order = [tree.item(item, "values")[0] for item in tree.get_children()]
+        self.assertEqual(names_in_order, ["Strong", "Medium", "Weak", "Unknown-Signal"])
+
     def test_smart_wifi_finder_can_reveal_a_saved_networks_password_on_request(self):
         """The nearby-networks list only says a password is saved; clicking "Show password"
         reveals it in place, the same way the dedicated "Saved passwords…" window does, instead
