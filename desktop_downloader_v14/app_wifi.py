@@ -1816,8 +1816,7 @@ class WifiMixin:
             status.set(self._t("Reading nearby broadcast metadata…"))
 
             def collect():
-                output = site_wifi._run(["wlan", "show", "networks", "mode=bssid"])
-                networks = site_wifi.parse_nearby_networks(output)
+                networks = site_wifi.scan_broadcast_networks()
                 trusted = detector.load_trusted_networks()
                 return networks, detector.analyze(networks, trusted)
 
@@ -1837,9 +1836,17 @@ class WifiMixin:
                     network_picker.configure(values=labels)
                     if labels:
                         network_picker.current(0)
-                    report_lines = detector.build_report(findings)
+                    if networks:
+                        report_lines = detector.build_report(findings)
+                        status.set(self._t("Scan complete · {count} access points found. Review warnings; this tool cannot prove a network is malicious.").format(count=len(networks)))
+                    else:
+                        report_lines = [
+                            self._t("Windows completed the scan but reported no nearby access points."),
+                            self._t("Check that Wi-Fi is enabled, Airplane mode is off, and the adapter is working. Try again near your router."),
+                            self._t("If Windows Settings can see networks but this report cannot, update the Wi-Fi adapter driver."),
+                        ]
+                        status.set(self._t("Scan complete · no access points reported."))
                     show("\n\n".join(report_lines))
-                    status.set(self._t("Scan complete. Review warnings; this tool cannot prove a network is malicious."))
                     trust_button.configure(state="normal" if networks else "disabled")
                 except Exception as error:
                     status.set(self._t("Wi-Fi scan could not complete."))
