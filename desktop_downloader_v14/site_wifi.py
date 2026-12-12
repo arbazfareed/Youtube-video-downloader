@@ -182,7 +182,9 @@ def parse_nearby_networks(
     return networks
 
 
-def scan_broadcast_networks() -> list[WifiNearbyNetwork]:
+def scan_broadcast_networks(
+    saved_profile_names: tuple[str, ...] | list[str] = (),
+) -> list[WifiNearbyNetwork]:
     """Scan visible Wi-Fi broadcasts, retrying without BSSID detail if needed.
 
     This deliberately does not enumerate saved profiles or inspect credentials.
@@ -204,7 +206,7 @@ def scan_broadcast_networks() -> list[WifiNearbyNetwork]:
             errors.append(f"{' '.join(args)}: {error}")
             continue
 
-        networks = parse_nearby_networks(output)
+        networks = parse_nearby_networks(output, saved_profile_names=saved_profile_names)
         if networks:
             return networks
         # A successful empty result from the simpler command is a valid
