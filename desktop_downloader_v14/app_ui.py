@@ -361,6 +361,10 @@ class UiMixin:
             command=self.open_wifi_environment_drift_intelligence,
         )
         self.tools_menu.add_command(
+            label="Wi-Fi Interference Pattern Intelligence…",
+            command=self.open_wifi_interference_intelligence,
+        )
+        self.tools_menu.add_command(
             label="Wi-Fi Adapter & Driver Health…", command=self.open_wifi_adapter_health,
         )
         self.tools_menu.add_command(
