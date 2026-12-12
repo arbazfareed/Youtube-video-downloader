@@ -103,7 +103,28 @@ class EnvironmentDriftTests(unittest.TestCase):
 
     def test_malformed_history_is_ignored(self):
         self.path.write_text("{broken", encoding="utf-8")
-        self.assertFalse(drift.EnvironmentDrift(self.path).has_baseline)
+        loaded = drift.EnvironmentDrift(self.path)
+        self.assertFalse(loaded.has_baseline)
+        self.assertEqual(loaded.state["baseline"], {})
+        self.assertEqual(loaded.state["events"], [])
+        with self.assertRaises(ValueError):
+            loaded.observe([self.ap])
+
+    def test_missing_or_wrong_shaped_history_returns_complete_empty_state(self):
+        self.path.write_text('{"unexpected": true}', encoding="utf-8")
+        loaded = drift.EnvironmentDrift(self.path)
+        self.assertFalse(loaded.has_baseline)
+        self.assertEqual(loaded.state["baseline"], {})
+        self.assertEqual(loaded.state["observations"], 0)
+
+    def test_invalid_observation_counter_does_not_break_history_loading(self):
+        self.path.write_text(
+            '{"baseline": {}, "events": [], "observations": "not-a-number"}',
+            encoding="utf-8",
+        )
+        loaded = drift.EnvironmentDrift(self.path)
+        self.assertFalse(loaded.has_baseline)
+        self.assertEqual(loaded.state["observations"], 0)
 
 
 if __name__ == "__main__":
