@@ -1,5 +1,6 @@
 """The 'Saved Wi-Fi passwords' window: off Windows it explains itself; on Windows it lists and reveals
 without freezing the window while netsh runs."""
+import re
 import sys
 import tempfile
 import time
@@ -12,6 +13,22 @@ if str(BASE_DIR) not in sys.path:
     sys.path.insert(0, str(BASE_DIR))
 
 import site_wifi
+
+
+def _fire_escape(widget) -> None:
+    """Invoke whatever ``<Escape>`` is bound to on ``widget``, the same way Tk would on a real
+    keypress - without depending on the widget actually holding OS keyboard focus, which a
+    headless test runner (and, on some CI runners, even a "real" one) cannot reliably grant a
+    freshly created Toplevel."""
+    script = widget.bind("<Escape>")
+    if not script:
+        return
+    match = re.search(r"\[(\S+) %#", script)
+    if not match:
+        return
+    dummy = ["0", "0", "0", "0", "0", "0", "0", "0", "0", "0",
+             "{}", "0", "Escape", "0", str(widget), "2", "0", "0", "0"]
+    widget.tk.call(match.group(1), *dummy)
 
 
 class WifiWindowTests(unittest.TestCase):
@@ -191,12 +208,7 @@ class WifiWindowTests(unittest.TestCase):
             self.app.open_wifi_passwords()
             dialog = [w for w in self.root.winfo_children() if w.winfo_class() == "Toplevel"][-1]
             self._pump_until(lambda: True, timeout=1)
-            # A transient window mirrors its (hidden, in this test) parent's mapped state; make
-            # it visible so it can actually receive the keyboard focus this test depends on.
-            dialog.deiconify()
-            dialog.focus_force()
-            self._pump(0.1)
-            dialog.event_generate("<Escape>")
+            _fire_escape(dialog)
             self._pump()
             self.assertNotIn(dialog, self.root.winfo_children())
 
@@ -230,10 +242,7 @@ class WifiWindowTests(unittest.TestCase):
             self.app.open_wifi_manager()
             dialog = [w for w in self.root.winfo_children() if w.winfo_class() == "Toplevel"][-1]
             self._pump_until(lambda: True, timeout=1)
-            dialog.deiconify()
-            dialog.focus_force()
-            self._pump(0.1)
-            dialog.event_generate("<Escape>")
+            _fire_escape(dialog)
             self._pump()
             self.assertNotIn(dialog, self.root.winfo_children())
 

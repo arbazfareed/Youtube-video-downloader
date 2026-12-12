@@ -1,5 +1,6 @@
 """The 'Edit video' window: builds its clip list, and runs every edit (trim, thumbnail, audio
 removal, merge) on the background executor so a slow ffmpeg call never freezes the window."""
+import re
 import sys
 import tempfile
 import threading
@@ -14,6 +15,25 @@ if str(BASE_DIR) not in sys.path:
     sys.path.insert(0, str(BASE_DIR))
 
 import video_editor
+
+
+def _fire_escape(widget) -> None:
+    """Invoke whatever ``<Escape>`` is bound to on ``widget``, the same way Tk would on a real
+    keypress - without depending on the widget actually holding OS keyboard focus, which a
+    headless test runner (and, on some CI runners, even a "real" one) cannot reliably grant a
+    freshly created Toplevel."""
+    script = widget.bind("<Escape>")
+    if not script:
+        return
+    match = re.search(r"\[(\S+) %#", script)
+    if not match:
+        return
+    # 19 dummy substitution values, one per %-field Tk fills in for a real KeyPress event
+    # (%# %b %f %h %k %s %t %w %x %y %A %E %K %N %W %T %X %Y %D); their values do not matter
+    # here, only that they are shaped the way Tk's own event dispatcher expects.
+    dummy = ["0", "0", "0", "0", "0", "0", "0", "0", "0", "0",
+             "{}", "0", "Escape", "0", str(widget), "2", "0", "0", "0"]
+    widget.tk.call(match.group(1), *dummy)
 
 
 class VideoEditWindowTests(unittest.TestCase):
@@ -199,19 +219,11 @@ class VideoEditWindowTests(unittest.TestCase):
 
     def test_escape_closes_the_window(self):
         """The window must close on Escape, the same way the Settings window already does,
-        instead of only responding to a mouse click on the Close button. ``focus_force`` (rather
-        than the ``focus_set`` the app itself uses) just makes the keyboard focus this depends on
-        deterministic under a test runner with no window manager; it is not part of the thing
-        being tested."""
+        instead of only responding to a mouse click on the Close button."""
         self.app.open_video_editor()
         dialog = self._dialog()
         self.assertIn(dialog, self.root.winfo_children())
-        # A transient window mirrors its (hidden, in this test) parent's mapped state; make it
-        # visible so it can actually receive the keyboard focus this test depends on.
-        dialog.deiconify()
-        dialog.focus_force()
-        self._pump(0.1)
-        dialog.event_generate("<Escape>")
+        _fire_escape(dialog)
         self._pump()
         self.assertNotIn(dialog, self.root.winfo_children())
 
