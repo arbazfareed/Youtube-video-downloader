@@ -117,7 +117,7 @@ class NearbyWifiParserTests(unittest.TestCase):
 
     def test_broadcast_scanner_falls_back_when_bssid_scan_fails(self):
         fallback = """SSID 1 : Guest\n    Authentication : WPA2-Personal\n    Encryption : CCMP\n"""
-        with mock.patch.object(site_wifi, "is_supported", return_value=True), \\
+        with mock.patch.object(site_wifi, "is_supported", return_value=True), \
                 mock.patch.object(site_wifi, "_run", side_effect=[
                     site_wifi.WifiUnavailable("BSSID scan unsupported"), fallback
                 ]) as run:
@@ -129,7 +129,7 @@ class NearbyWifiParserTests(unittest.TestCase):
         self.assertEqual(run.call_args_list[1].args[0], ["wlan", "show", "networks"])
 
     def test_broadcast_scanner_reports_actionable_error_when_both_commands_fail(self):
-        with mock.patch.object(site_wifi, "is_supported", return_value=True), \\
+        with mock.patch.object(site_wifi, "is_supported", return_value=True), \
                 mock.patch.object(site_wifi, "_run", side_effect=[
                     site_wifi.WifiUnavailable("exit code 1"),
                     site_wifi.WifiUnavailable("adapter unavailable"),
@@ -138,7 +138,7 @@ class NearbyWifiParserTests(unittest.TestCase):
                 site_wifi.scan_broadcast_networks()
 
     def test_broadcast_scanner_accepts_empty_successful_scan(self):
-        with mock.patch.object(site_wifi, "is_supported", return_value=True), \\
+        with mock.patch.object(site_wifi, "is_supported", return_value=True), \
                 mock.patch.object(site_wifi, "_run", side_effect=["", ""]):
             self.assertEqual(site_wifi.scan_broadcast_networks(), [])
 
