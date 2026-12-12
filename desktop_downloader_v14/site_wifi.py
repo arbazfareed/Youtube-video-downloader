@@ -237,22 +237,25 @@ def has_saved_password(name: str) -> bool:
 
 
 def scan_nearby_networks() -> list[WifiNearbyNetwork]:
-    """List nearby broadcast metadata and check matching local profiles only.
+    """List nearby broadcasts using the resilient scanner and check local keys only.
 
-    No nearby network is connected to, probed, guessed, or attacked. A password
-    availability result refers exclusively to a credential already stored on
-    this computer; it says nothing about an unknown neighbour's password.
+    The shared scanner first requests BSSID details and retries with the
+    simpler SSID/security scan when drivers reject detailed output. Password
+    availability refers exclusively to a credential already stored on this PC.
+    No nearby network is connected to, probed, guessed, or attacked.
     """
     if not is_supported():
         raise WifiUnavailable("Nearby Wi-Fi scanning is currently available on Windows only.")
+
     saved_names = list_profile_names()
-    output = _run(["wlan", "show", "networks", "mode=bssid"])
-    networks = parse_nearby_networks(output, saved_names)
+    networks = scan_broadcast_networks(saved_profile_names=saved_names)
     for network in networks:
         if network.saved_on_this_pc:
             try:
                 network.saved_password_available = has_saved_password(network.name)
             except WifiUnavailable:
+                # Preserve the distinction between an absent local profile key
+                # and a local check that Windows could not complete.
                 network.saved_password_available = None
         else:
             network.saved_password_available = False
