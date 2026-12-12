@@ -314,6 +314,10 @@ class UiMixin:
             label="Universal Network Path Doctor…", command=self.open_universal_network_doctor,
         )
         self.tools_menu.add_command(
+            label="Network Failure Prediction & Root-Cause Intelligence…",
+            command=self.open_network_failure_intelligence,
+        )
+        self.tools_menu.add_command(
             label="Wi-Fi & Home IT Assistant…", command=self.open_wifi_finder,
         )
         self.tools_menu.add_command(
