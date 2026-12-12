@@ -121,6 +121,25 @@ def analyze(observations: Iterable, trusted: dict) -> list[Finding]:
             continue
         record = trusted.get(name)
         if not record:
+            valid_bssids = sorted({
+                item for value in (_value(network, "bssids", ()) or ())
+                if (item := normalize_bssid(str(value)))
+            })
+            identity = valid_bssids[0] if valid_bssids else ""
+            if valid_bssids:
+                detail = (
+                    "This network has not been explicitly added to your trusted baseline. "
+                    "Select it and use 'Trust selected network' only after verifying it "
+                    "belongs to you. This is an unverified observation, not evidence of an attack."
+                )
+            else:
+                detail = (
+                    "No trusted baseline exists and Windows did not provide a usable BSSID. "
+                    "A detailed access-point scan is required before this network can be trusted or compared."
+                )
+            findings.append(Finding(
+                name, identity, "info", "Not yet in trusted baseline", detail
+            ))
             continue
         known = {item for value in record.get("bssids", ())
                  if (item := normalize_bssid(str(value)))}
