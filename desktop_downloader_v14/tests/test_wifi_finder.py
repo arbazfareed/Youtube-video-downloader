@@ -115,6 +115,33 @@ class NearbyWifiParserTests(unittest.TestCase):
         self.assertNotIn("never-display-this-secret", repr(networks))
         self.assertFalse(any(hasattr(network, "password") for network in networks))
 
+    def test_broadcast_scanner_falls_back_when_bssid_scan_fails(self):
+        fallback = """SSID 1 : Guest\n    Authentication : WPA2-Personal\n    Encryption : CCMP\n"""
+        with mock.patch.object(site_wifi, "is_supported", return_value=True), \\
+                mock.patch.object(site_wifi, "_run", side_effect=[
+                    site_wifi.WifiUnavailable("BSSID scan unsupported"), fallback
+                ]) as run:
+            networks = site_wifi.scan_broadcast_networks()
+        self.assertEqual(len(networks), 1)
+        self.assertEqual(networks[0].name, "Guest")
+        self.assertEqual(networks[0].bssids, ())
+        self.assertEqual(run.call_count, 2)
+        self.assertEqual(run.call_args_list[1].args[0], ["wlan", "show", "networks"])
+
+    def test_broadcast_scanner_reports_actionable_error_when_both_commands_fail(self):
+        with mock.patch.object(site_wifi, "is_supported", return_value=True), \\
+                mock.patch.object(site_wifi, "_run", side_effect=[
+                    site_wifi.WifiUnavailable("exit code 1"),
+                    site_wifi.WifiUnavailable("adapter unavailable"),
+                ]):
+            with self.assertRaisesRegex(site_wifi.WifiUnavailable, "WLAN AutoConfig"):
+                site_wifi.scan_broadcast_networks()
+
+    def test_broadcast_scanner_accepts_empty_successful_scan(self):
+        with mock.patch.object(site_wifi, "is_supported", return_value=True), \\
+                mock.patch.object(site_wifi, "_run", side_effect=["", ""]):
+            self.assertEqual(site_wifi.scan_broadcast_networks(), [])
+
     def test_scanner_refuses_non_windows_platform(self):
         with mock.patch.object(site_wifi, "is_supported", return_value=False), \
                 mock.patch.object(site_wifi, "_run") as run:
