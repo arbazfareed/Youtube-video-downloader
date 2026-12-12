@@ -3840,3 +3840,166 @@ class WifiMixin:
         run_button.configure(command=run_check)
         window.bind("<Escape>", lambda _event: window.destroy())
         window.grab_set()
+
+    def open_wifi_environment_drift_intelligence(self) -> None:
+        """Learn a local wireless baseline and explain persistent environment changes."""
+        import wifi_environment_drift as drift
+
+        if not site_wifi.is_supported():
+            messagebox.showinfo(
+                self._t("Not available here"),
+                self._t("Wi-Fi Environment Change Intelligence is currently available on Windows only."),
+                parent=self.root,
+            )
+            return
+
+        window = tk.Toplevel(self.root)
+        window.title(self._t("Wi-Fi Environment Change Intelligence"))
+        window.transient(self.root)
+        window.geometry("850x600")
+        window.minsize(640, 460)
+        window.columnconfigure(0, weight=1)
+        window.rowconfigure(1, weight=1)
+
+        ttk.Label(
+            window,
+            text=self._t("Learn your wireless environment and detect persistent changes"),
+            font=("Segoe UI", 14, "bold"),
+        ).grid(row=0, column=0, sticky="w", padx=14, pady=(12, 5))
+        report = tk.Text(window, wrap="word", padx=12, pady=10, state="disabled")
+        report.grid(row=1, column=0, sticky="nsew", padx=14, pady=6)
+        status = tk.StringVar(value=self._t("Establish a baseline before starting monitoring."))
+        ttk.Label(window, textvariable=status, style="Hint.TLabel").grid(
+            row=2, column=0, sticky="ew", padx=14, pady=4
+        )
+        controls = ttk.Frame(window)
+        controls.grid(row=3, column=0, sticky="ew", padx=14, pady=12)
+        baseline_button = ttk.Button(controls, text=self._t("Establish / reset baseline"))
+        baseline_button.pack(side="left", padx=(0, 8))
+        start_button = ttk.Button(controls, text=self._t("Start monitoring"))
+        start_button.pack(side="left", padx=(0, 8))
+        stop_button = ttk.Button(controls, text=self._t("Stop"), state="disabled")
+        stop_button.pack(side="left", padx=(0, 8))
+        close_button = ttk.Button(controls, text=self._t("Close"))
+        close_button.pack(side="right")
+
+        engine = drift.EnvironmentDrift()
+        running = False
+        busy = False
+        closed = False
+
+        def show_report() -> None:
+            if closed or not window.winfo_exists():
+                return
+            report.configure(state="normal")
+            report.delete("1.0", "end")
+            report.insert("1.0", "\\n".join(self._t(line) for line in engine.report_lines()))
+            report.configure(state="disabled")
+
+        def capture_environment():
+            # Deliberately avoid scan_nearby_networks(): that helper also checks
+            # locally saved-key availability. This feature needs broadcast metadata only.
+            output = site_wifi._run(["wlan", "show", "networks", "mode=bssid"])
+            networks = site_wifi.parse_nearby_networks(output)
+            interface = site_wifi._fields(site_wifi._run(["wlan", "show", "interfaces"]))
+            connected = interface.get("state", "").casefold() == "connected"
+            return networks, connected
+
+        def establish() -> None:
+            nonlocal busy
+            if busy or closed:
+                return
+            busy = True
+            baseline_button.configure(state="disabled")
+            start_button.configure(state="disabled")
+            status.set(self._t("Capturing passive nearby Wi-Fi metadata…"))
+            future = self.executor.submit(capture_environment)
+
+            def finish() -> None:
+                nonlocal busy
+                if closed or not window.winfo_exists():
+                    return
+                if not future.done():
+                    window.after(150, finish)
+                    return
+                busy = False
+                baseline_button.configure(state="normal")
+                start_button.configure(state="normal" if engine.has_baseline else "disabled")
+                try:
+                    networks, connected = future.result()
+                    engine.establish_baseline(networks, connected=connected)
+                    status.set(self._t("Baseline saved locally · {count} access points").format(count=len(engine.state["baseline"])))
+                    start_button.configure(state="normal")
+                    show_report()
+                except Exception as error:
+                    status.set(self._t("Baseline failed: {reason}").format(reason=error))
+            window.after(150, finish)
+
+        def poll() -> None:
+            nonlocal busy
+            if closed or not running or busy or not window.winfo_exists():
+                return
+            busy = True
+            status.set(self._t("Observing nearby wireless environment…"))
+            future = self.executor.submit(capture_environment)
+
+            def finish() -> None:
+                nonlocal busy
+                if closed or not window.winfo_exists():
+                    return
+                if not future.done():
+                    window.after(150, finish)
+                    return
+                busy = False
+                try:
+                    networks, connected = future.result()
+                    events = engine.observe(networks, connected=connected)
+                    status.set(self._t("Monitoring active · {count} nearby access points · {events} new events").format(
+                        count=len(networks), events=len(events)
+                    ))
+                    show_report()
+                except Exception as error:
+                    status.set(self._t("Observation failed: {reason}").format(reason=error))
+                if running and not closed:
+                    window.after(30000, poll)
+            window.after(150, finish)
+
+        def start() -> None:
+            nonlocal running
+            if not engine.has_baseline:
+                messagebox.showinfo(
+                    self._t("Baseline required"),
+                    self._t("Establish a baseline first so changes can be compared with your normal environment."),
+                    parent=window,
+                )
+                return
+            running = True
+            start_button.configure(state="disabled")
+            stop_button.configure(state="normal")
+            baseline_button.configure(state="disabled")
+            status.set(self._t("Monitoring every 30 seconds."))
+            poll()
+
+        def stop() -> None:
+            nonlocal running
+            running = False
+            start_button.configure(state="normal" if engine.has_baseline else "disabled")
+            stop_button.configure(state="disabled")
+            baseline_button.configure(state="normal")
+            status.set(self._t("Monitoring stopped. Your local baseline and timeline are preserved."))
+
+        def close() -> None:
+            nonlocal running, closed
+            running = False
+            closed = True
+            window.destroy()
+
+        baseline_button.configure(command=establish)
+        start_button.configure(command=start, state="normal" if engine.has_baseline else "disabled")
+        stop_button.configure(command=stop)
+        close_button.configure(command=close)
+        window.protocol("WM_DELETE_WINDOW", close)
+        window.bind("<Escape>", lambda _event: close())
+        window.grab_set()
+        show_report()
+
