@@ -612,6 +612,10 @@ class WifiMixin:
         ).pack(side="left", fill="x", expand=True)
         scan_button = ttk.Button(footer, text=self._t("Scan nearby networks"))
         scan_button.pack(side="right", padx=(8, 0))
+        show_password_button = ttk.Button(
+            footer, text=self._t("Show password"), state="disabled",
+        )
+        show_password_button.pack(side="right", padx=(8, 0))
         ttk.Button(
             footer, text=self._t("Saved passwords…"),
             command=self.open_wifi_passwords,
@@ -666,6 +670,58 @@ class WifiMixin:
                         network.bssids[0] if network.bssids else self._t("Unknown"),
                     ),
                 )
+            update_show_password_button()
+
+        def selected_network() -> site_wifi.WifiNearbyNetwork | None:
+            selected = tree.selection()
+            if not selected:
+                return None
+            index = int(selected[0])
+            if index < 0 or index >= len(nearby):
+                return None
+            return nearby[index]
+
+        def update_show_password_button(*_args) -> None:
+            network = selected_network()
+            show_password_button.configure(
+                state="normal" if network is not None and network.saved_password_available else "disabled"
+            )
+
+        def show_selected_password() -> None:
+            selected = tree.selection()
+            network = selected_network()
+            if network is None or not network.saved_password_available:
+                return
+            row_id = selected[0]
+            show_password_button.configure(state="disabled")
+            status.set(self._t("Reading the saved password…"))
+            future = self.executor.submit(site_wifi.reveal_password, network.name)
+
+            def check() -> None:
+                if not window.winfo_exists():
+                    return
+                if not future.done():
+                    self.root.after(150, check)
+                    return
+                status.set(self._t("Networks found: {count}").format(count=len(nearby)))
+                update_show_password_button()
+                try:
+                    revealed = future.result()
+                except site_wifi.WifiUnavailable as error:
+                    messagebox.showerror(
+                        self._t("Could not read this network"), str(error), parent=window
+                    )
+                    return
+                if not tree.exists(row_id):
+                    return
+                saved_label = (
+                    self._t("Saved password: {password}").format(password=revealed.password)
+                    if revealed.password
+                    else self._t("(no saved password — an open network)")
+                )
+                tree.set(row_id, "saved", saved_label)
+
+            self.root.after(150, check)
 
         def scan() -> None:
             scan_button.configure(state="disabled")
@@ -700,6 +756,8 @@ class WifiMixin:
             self.root.after(150, check)
 
         scan_button.configure(command=scan)
+        show_password_button.configure(command=show_selected_password)
+        tree.bind("<<TreeviewSelect>>", update_show_password_button)
         search.trace_add("write", lambda *_: render_rows())
         window.bind("<Escape>", lambda _event: window.destroy())
         window.update_idletasks()
