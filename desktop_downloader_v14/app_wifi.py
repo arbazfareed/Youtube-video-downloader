@@ -4003,3 +4003,113 @@ class WifiMixin:
         window.grab_set()
         show_report()
 
+
+
+    def open_wifi_interference_intelligence(self) -> None:
+        """Estimate nearby-channel contention and correlate it with local quality history."""
+        import wifi_interference_intelligence as interference
+        import wifi_quality_history
+
+        if not site_wifi.is_supported():
+            messagebox.showinfo(
+                self._t("Not available here"),
+                self._t("Wi-Fi Interference Pattern Intelligence currently uses Windows WLAN metadata."),
+                parent=self.root,
+            )
+            return
+
+        window = tk.Toplevel(self.root)
+        window.title(self._t("Wi-Fi Interference Pattern Intelligence"))
+        window.transient(self.root)
+        window.geometry("820x560")
+        window.minsize(620, 440)
+        window.columnconfigure(0, weight=1)
+        window.rowconfigure(1, weight=1)
+
+        ttk.Label(
+            window,
+            text=self._t("Estimate nearby channel overlap and compare it with your own connection quality"),
+            font=("Segoe UI", 13, "bold"), wraplength=770,
+        ).grid(row=0, column=0, sticky="w", padx=14, pady=(14, 6))
+        report = tk.Text(window, wrap="word", padx=12, pady=10, state="disabled")
+        report.grid(row=1, column=0, sticky="nsew", padx=14, pady=6)
+        status = tk.StringVar(value=self._t("Collect a passive environment sample to begin."))
+        status_label = ttk.Label(window, textvariable=status, style="Hint.TLabel")
+        status_label.grid(row=2, column=0, sticky="ew", padx=14, pady=5)
+        make_status_readout_focusable(status_label)
+        controls = ttk.Frame(window)
+        controls.grid(row=3, column=0, sticky="ew", padx=14, pady=12)
+        collect_button = ttk.Button(controls, text=self._t("Collect environment sample"))
+        collect_button.pack(side="left", padx=(0, 8))
+        refresh_button = ttk.Button(controls, text=self._t("Refresh analysis"))
+        refresh_button.pack(side="left", padx=(0, 8))
+        ttk.Button(controls, text=self._t("Close"), command=window.destroy).pack(side="right")
+
+        samples = interference.load_history()
+        latest = samples[-1] if samples else None
+        busy = False
+        closed = False
+
+        def render() -> None:
+            if closed or not window.winfo_exists():
+                return
+            lines = interference.build_report(
+                latest, samples, wifi_quality_history.load_history()
+            )
+            report.configure(state="normal")
+            report.delete("1.0", "end")
+            report.insert("1.0", "\n".join(self._t(line) for line in lines))
+            report.configure(state="disabled")
+
+        def collect() -> None:
+            nonlocal busy, latest, samples
+            if busy or closed:
+                return
+            busy = True
+            collect_button.configure(state="disabled")
+            refresh_button.configure(state="disabled")
+            status.set(self._t("Reading passive nearby Wi-Fi broadcast metadata…"))
+
+            def capture():
+                output = site_wifi._run(["wlan", "show", "networks", "mode=bssid"])
+                return site_wifi.parse_nearby_networks(output)
+
+            future = self.executor.submit(capture)
+
+            def finish() -> None:
+                nonlocal busy, latest, samples
+                if closed or not window.winfo_exists():
+                    return
+                if not future.done():
+                    window.after(150, finish)
+                    return
+                busy = False
+                collect_button.configure(state="normal")
+                refresh_button.configure(state="normal")
+                try:
+                    networks = future.result()
+                    latest = interference.summarize_environment(networks)
+                    samples = interference.save_sample(latest)
+                    status.set(self._t("Saved anonymous channel counts for {count} visible access points.").format(
+                        count=latest["access_point_count"]
+                    ))
+                    render()
+                except Exception as error:
+                    status.set(self._t("Could not collect a sample: {reason}").format(reason=error))
+            window.after(150, finish)
+
+        def refresh() -> None:
+            render()
+            status.set(self._t("Analysis refreshed using the latest local quality history."))
+
+        def close_window() -> None:
+            nonlocal closed
+            closed = True
+            window.destroy()
+
+        collect_button.configure(command=collect)
+        refresh_button.configure(command=refresh)
+        window.protocol("WM_DELETE_WINDOW", close_window)
+        window.bind("<Escape>", lambda _event: close_window())
+        window.grab_set()
+        render()
