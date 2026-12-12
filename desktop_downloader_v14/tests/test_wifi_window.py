@@ -202,6 +202,77 @@ class WifiWindowTests(unittest.TestCase):
             self.assertEqual(rows[1][0], "Cafe Guest")
             self.assertEqual(rows[1][5], "Not saved on this PC")
 
+    def test_smart_wifi_finder_can_reveal_a_saved_networks_password_on_request(self):
+        """The nearby-networks list only says a password is saved; clicking "Show password"
+        reveals it in place, the same way the dedicated "Saved passwords…" window does, instead
+        of making the person reopen a separate window and re-find the same network there."""
+        nearby = [
+            site_wifi.WifiNearbyNetwork(
+                name="Home Network", authentication="WPA2-Personal", encryption="CCMP",
+                signal="92%", channel="36", bssids=("10:20:30:40:50:60",),
+                saved_on_this_pc=True, saved_password_available=True,
+            ),
+            site_wifi.WifiNearbyNetwork(
+                name="Cafe Guest", authentication="Open", encryption="None",
+                signal="54%", channel="6", bssids=("AA:BB:CC:DD:EE:FF",),
+                saved_on_this_pc=False,
+            ),
+        ]
+        with mock.patch.object(site_wifi, "is_supported", return_value=True), \
+                mock.patch.object(site_wifi, "scan_nearby_networks", return_value=nearby), \
+                mock.patch.object(site_wifi, "reveal_password",
+                                  return_value=site_wifi.WifiNetwork("Home Network", "correct horse battery staple")) as reveal:
+            self.app.open_wifi_finder()
+            dialog = [w for w in self.root.winfo_children() if w.winfo_class() == "Toplevel"][-1]
+            tree = [w for w in self._walk(dialog) if w.winfo_class() == "Treeview"][0]
+            self._pump_until(lambda: len(tree.get_children()) == 2, message="nearby Wi-Fi scan results did not load")
+            show_password = [
+                w for w in self._walk(dialog)
+                if w.winfo_class() == "TButton" and str(w.cget("text")) == "Show password"
+            ][0]
+
+            # Nothing is selected yet, and a network with no saved password can't be revealed.
+            self.assertEqual(str(show_password.cget("state")), "disabled")
+            tree.selection_set("1")  # Cafe Guest: not saved on this PC
+            self._pump()
+            self.assertEqual(str(show_password.cget("state")), "disabled")
+
+            tree.selection_set("0")  # Home Network: saved_password_available=True
+            self._pump()
+            self.assertEqual(str(show_password.cget("state")), "normal")
+            show_password.invoke()
+            self._pump_until(
+                lambda: tree.set("0", "saved") == "Saved password: correct horse battery staple",
+                message="the revealed password never appeared in the nearby-networks list",
+            )
+        reveal.assert_called_once_with("Home Network")
+        # Revealing one row's password never touches the other row.
+        self.assertEqual(tree.set("1", "saved"), "Not saved on this PC")
+
+    def test_smart_wifi_finder_reports_a_netsh_failure_while_revealing_a_password(self):
+        nearby = [site_wifi.WifiNearbyNetwork(
+            name="Home Network", saved_on_this_pc=True, saved_password_available=True,
+        )]
+        with mock.patch.object(site_wifi, "is_supported", return_value=True), \
+                mock.patch.object(site_wifi, "scan_nearby_networks", return_value=nearby), \
+                mock.patch.object(site_wifi, "reveal_password",
+                                  side_effect=site_wifi.WifiUnavailable("netsh failed")):
+            self.app.open_wifi_finder()
+            dialog = [w for w in self.root.winfo_children() if w.winfo_class() == "Toplevel"][-1]
+            tree = [w for w in self._walk(dialog) if w.winfo_class() == "Treeview"][0]
+            self._pump_until(lambda: len(tree.get_children()) == 1, message="nearby Wi-Fi scan results did not load")
+            tree.selection_set("0")
+            self._pump()
+            show_password = [
+                w for w in self._walk(dialog)
+                if w.winfo_class() == "TButton" and str(w.cget("text")) == "Show password"
+            ][0]
+            show_password.invoke()
+            self._pump_until(lambda: self.popups, message="the netsh failure was never reported")
+        self.assertEqual(self.popups[0][0], "showerror")
+        # The button is usable again rather than left disabled after the failure.
+        self._pump_until(lambda: str(show_password.cget("state")) == "normal")
+
     def test_passwords_window_closes_on_escape(self):
         with mock.patch.object(site_wifi, "is_supported", return_value=True), \
                 mock.patch.object(site_wifi, "list_profile_names", return_value=[]):
