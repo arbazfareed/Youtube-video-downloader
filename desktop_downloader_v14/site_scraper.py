@@ -1101,13 +1101,145 @@ def safe_get(session: requests.Session, url: str, *, max_redirects: int = 5, pro
         raise
 
 
+MAX_SCROLL_ROUNDS = 20          # a hard ceiling regardless of what a caller asks for
+SCROLL_SETTLE_ROUNDS = 2        # consecutive no-taller-than-before rounds before we stop scrolling
+SCROLL_PAUSE_SECONDS = 1.0      # time to let lazily-loaded content arrive after each scroll
+DEFAULT_SCROLL_ROUNDS = 8       # used by Fetcher when the "scroll for more" option is on
+
+
+def _browser_base_flags(browser: str, port: int, profile: str) -> list[str]:
+    """Flags shared by every headless launch: safe-network routing plus a quiet, disposable profile."""
+    return [
+        browser, "--headless=new", "--disable-gpu", "--no-sandbox", "--hide-scrollbars", "--mute-audio",
+        "--no-first-run", "--disable-extensions", f"--user-data-dir={profile}",
+        # Every request goes through our checking proxy - even ones to this computer (<-loopback>) - and the
+        # browser may not look names up by itself, so there is no way around the check.
+        f"--proxy-server=http://127.0.0.1:{port}", "--proxy-bypass-list=<-loopback>",
+        "--host-resolver-rules=MAP * ~NOTFOUND , EXCLUDE 127.0.0.1",
+        "--force-webrtc-ip-handling-policy=disable_non_proxied_udp", "--webrtc-ip-handling-policy=disable_non_proxied_udp",
+        "--disable-background-networking", "--disable-component-update", "--disable-sync", "--no-pings",
+        "--disable-default-apps", "--disable-domain-reliability", "--disable-breakpad",
+        "--disable-features=OptimizationHints,Translate,MediaRouter,NetworkPrediction",
+        f"--user-agent={BROWSER_UA}",
+    ]
+
+
+def _render_once(base_flags: list[str], url: str, timeout: float, wait_ms: int,
+                  cancelled: Callable[[], bool] | None) -> str:
+    """The previous, one-shot behaviour: load, wait a fixed (virtual) time budget, dump the DOM, exit.
+    Cannot see content that only appears once a page is scrolled further down."""
+    command = [*base_flags, f"--virtual-time-budget={wait_ms}", "--dump-dom", url]
+    try:
+        process = subprocess.Popen(command, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, stdin=subprocess.DEVNULL)
+    except OSError as error:
+        raise ScrapeError(f"The browser could not be started: {error}", "no_browser") from error
+    deadline = time.monotonic() + timeout
+    output = b""
+    try:
+        while True:
+            try:
+                output, _ = process.communicate(timeout=0.3)
+                break
+            except subprocess.TimeoutExpired:
+                if cancelled and cancelled():
+                    raise ScrapeError("The website scraping operation was cancelled.", "cancelled") from None
+                if time.monotonic() > deadline:
+                    raise ScrapeError("The browser took too long to load the page.", "network") from None
+    finally:
+        if process.poll() is None:
+            process.kill()
+            try:
+                process.communicate(timeout=5)
+            except (subprocess.TimeoutExpired, OSError):
+                pass
+    return output.decode("utf-8", errors="replace")
+
+
+def _render_with_scrolling(base_flags: list[str], profile: str, url: str, timeout: float, wait_ms: int,
+                           scroll_rounds: int, cancelled: Callable[[], bool] | None) -> str:
+    """Load the page under real control (DevTools Protocol, over the browser's local debugging
+    port) instead of the one-shot ``--dump-dom`` path, so it can be scrolled to the bottom
+    repeatedly - picking up "infinite scroll" content that only loads once a page is scrolled
+    this far - before its final HTML is read back."""
+    import site_render_cdp
+    command = [*base_flags, "--remote-debugging-port=0", "--remote-debugging-address=127.0.0.1", "about:blank"]
+    try:
+        process = subprocess.Popen(command, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, stdin=subprocess.DEVNULL)
+    except OSError as error:
+        raise ScrapeError(f"The browser could not be started: {error}", "no_browser") from error
+
+    def check_alive() -> None:
+        if cancelled and cancelled():
+            raise ScrapeError("The website scraping operation was cancelled.", "cancelled")
+        if process.poll() is not None:
+            raise ScrapeError("The browser closed unexpectedly while reading this page.", "network")
+
+    session = None
+    try:
+        check_alive()
+        try:
+            port = site_render_cdp.read_devtools_port(profile, timeout=min(10.0, timeout))
+            session = site_render_cdp.CDPSession(port, timeout=min(10.0, timeout))
+        except site_render_cdp.CDPError as error:
+            raise ScrapeError(f"The browser could not be controlled for scrolling: {error}", "network") from error
+        session.navigate(url, timeout=timeout)
+        load_deadline = time.monotonic() + max(1.0, wait_ms / 1000)
+        while time.monotonic() < load_deadline:
+            check_alive()
+            try:
+                if session.evaluate("document.readyState") == "complete":
+                    break
+            except site_render_cdp.CDPError:
+                pass            # the new document is still being set up right after navigation; try again
+            time.sleep(0.1)
+        previous_height = -1
+        settled = 0
+        for _ in range(min(max(1, scroll_rounds), MAX_SCROLL_ROUNDS)):
+            check_alive()
+            try:
+                session.evaluate("window.scrollTo(0, document.body.scrollHeight)")
+                time.sleep(SCROLL_PAUSE_SECONDS)
+                height = session.evaluate("document.body.scrollHeight")
+            except site_render_cdp.CDPError:
+                break           # the page's own script broke mid-scroll; read back whatever it has so far
+            if not isinstance(height, (int, float)):
+                break
+            if height <= previous_height:
+                settled += 1
+                if settled >= SCROLL_SETTLE_ROUNDS:
+                    break
+            else:
+                settled = 0
+            previous_height = height
+        try:
+            html = session.evaluate("document.documentElement.outerHTML")
+        except site_render_cdp.CDPError as error:
+            raise ScrapeError(f"The page could not be read back after scrolling: {error}", "network") from error
+        return html if isinstance(html, str) else ""
+    finally:
+        if session is not None:
+            session.close()
+        if process.poll() is None:
+            process.kill()
+            try:
+                process.communicate(timeout=5)
+            except (subprocess.TimeoutExpired, OSError):
+                pass
+
+
 def render_with_browser(url: str, timeout: float = 45.0, wait_ms: int = 8000, browser: str | None = None,
-                        cancelled: Callable[[], bool] | None = None, blocked: list[str] | None = None) -> str:
+                        cancelled: Callable[[], bool] | None = None, blocked: list[str] | None = None,
+                        scroll_rounds: int = 0) -> str:
     """The page's HTML after its JavaScript has run, using the installed browser headlessly.
 
     Safe-network mode: the browser can only reach the internet through :mod:`site_render_proxy`, which
     refuses every private, local or reserved destination (for the page itself, its scripts and images, its
     fetch/XHR calls and its redirects).  Anything refused is added to ``blocked`` when a list is passed.
+
+    ``scroll_rounds`` (0 by default) asks the page to be scrolled to the bottom up to that many times,
+    pausing after each scroll for content that only loads once the page is scrolled this far - the
+    common "infinite scroll" pattern. 0 keeps the previous one-shot behaviour (load, wait, read) exactly
+    as it was.
     """
     # Cancellation may already have been requested before a browser process exists.
     # Check before browser discovery/startup as well as while waiting for the process;
@@ -1123,49 +1255,16 @@ def render_with_browser(url: str, timeout: float = 45.0, wait_ms: int = 8000, br
     _validate_public_url(url)
     with site_render_proxy.SafeProxy(deadline_seconds=timeout + 15) as proxy, \
             tempfile.TemporaryDirectory(prefix="sd-render-", ignore_cleanup_errors=True) as profile:
-        port = proxy.port
-        command = [
-            browser, "--headless=new", "--disable-gpu", "--no-sandbox", "--hide-scrollbars", "--mute-audio",
-            "--no-first-run", "--disable-extensions", f"--user-data-dir={profile}",
-            # Every request goes through our checking proxy - even ones to this computer (<-loopback>) - and the
-            # browser may not look names up by itself, so there is no way around the check.
-            f"--proxy-server=http://127.0.0.1:{port}", "--proxy-bypass-list=<-loopback>",
-            "--host-resolver-rules=MAP * ~NOTFOUND , EXCLUDE 127.0.0.1",
-            "--force-webrtc-ip-handling-policy=disable_non_proxied_udp", "--webrtc-ip-handling-policy=disable_non_proxied_udp",
-            "--disable-background-networking", "--disable-component-update", "--disable-sync", "--no-pings",
-            "--disable-default-apps", "--disable-domain-reliability", "--disable-breakpad",
-            "--disable-features=OptimizationHints,Translate,MediaRouter,NetworkPrediction",
-            f"--virtual-time-budget={wait_ms}", f"--user-agent={BROWSER_UA}", "--dump-dom", url,
-        ]
-        try:
-            process = subprocess.Popen(command, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, stdin=subprocess.DEVNULL)
-        except OSError as error:
-            raise ScrapeError(f"The browser could not be started: {error}", "no_browser") from error
-        deadline = time.monotonic() + timeout
-        output = b""
-        try:
-            while True:
-                try:
-                    output, _ = process.communicate(timeout=0.3)
-                    break
-                except subprocess.TimeoutExpired:
-                    if cancelled and cancelled():
-                        raise ScrapeError("The website scraping operation was cancelled.", "cancelled") from None
-                    if time.monotonic() > deadline:
-                        raise ScrapeError("The browser took too long to load the page.", "network") from None
-        finally:
-            if process.poll() is None:
-                process.kill()
-                try:
-                    process.communicate(timeout=5)
-                except (subprocess.TimeoutExpired, OSError):
-                    pass
+        base_flags = _browser_base_flags(browser, proxy.port, profile)
+        if scroll_rounds > 0:
+            html = _render_with_scrolling(base_flags, profile, url, timeout, wait_ms, scroll_rounds, cancelled)
+        else:
+            html = _render_once(base_flags, url, timeout, wait_ms, cancelled)
         if blocked is not None:
             blocked.extend(proxy.blocked)
         too_big = proxy.bytes > proxy.max_bytes
     if too_big:
         raise ScrapeError("The page and everything it loaded were larger than the safety limit.", "size_limit")
-    html = output.decode("utf-8", errors="replace")
     if "<html" not in html.casefold():
         raise ScrapeError("The browser could not load the page (no content came back).", "network")
     return html
@@ -1176,8 +1275,9 @@ class Fetcher:
 
     def __init__(self, headers: dict[str, str] | None = None, respect_robots: bool = True,
                  timeout: float = 20.0, session: requests.Session | None = None, render: bool = False,
-                 cancelled: Callable[[], bool] | None = None) -> None:
+                 cancelled: Callable[[], bool] | None = None, scroll: bool = False) -> None:
         self.render = render
+        self.scroll = scroll           # only meaningful together with render=True
         self.session = session or requests.Session()
         self.session.headers.update({
             "User-Agent": BROWSER_UA, "Accept": "text/html,application/xhtml+xml,application/json;q=0.9,*/*;q=0.8",
@@ -1362,7 +1462,9 @@ class Fetcher:
         # JavaScript mode: the plain request above already answered the questions a browser cannot - the real
         # status (a 404, a block or a login page raises exactly as in normal mode) and the address after redirects.
         # Only a page that is really there is then opened in the browser to let its scripts build the content.
-        html = render_with_browser(final_url, cancelled=self.cancelled, blocked=self.blocked_requests)
+        html = render_with_browser(
+            final_url, cancelled=self.cancelled, blocked=self.blocked_requests,
+            scroll_rounds=DEFAULT_SCROLL_ROUNDS if self.scroll else 0)
         if len(html.encode("utf-8", errors="ignore")) > MAX_PAGE_BYTES:
             raise ScrapeError(f"This page is larger than the {MAX_PAGE_BYTES // (1024 * 1024)} MB per-page limit.", "size_limit")
         return final_url, status, "text/html", html
@@ -1559,7 +1661,7 @@ def _checkpoint_headers_fingerprint(headers) -> str:
 
 def _checkpoint_config(*, follow: str, max_pages: int, render_js: bool, fetcher: Fetcher,
                        use_sitemap: bool, use_feeds: bool, rules: list | None,
-                       rules_only: bool) -> dict:
+                       rules_only: bool, scroll_for_more: bool = False) -> dict:
     """Return every setting that can change crawl access or collected results."""
     import site_custom
 
@@ -1569,6 +1671,7 @@ def _checkpoint_config(*, follow: str, max_pages: int, render_js: bool, fetcher:
         "follow": follow,
         "max_pages": max_pages,
         "render_js": bool(render_js),
+        "scroll_for_more": bool(scroll_for_more),
         "respect_robots": bool(getattr(fetcher, "respect_robots", True)),
         "use_sitemap": bool(use_sitemap),
         "use_feeds": bool(use_feeds),
@@ -1671,6 +1774,7 @@ def scrape(
     cancelled: Callable[[], bool] | None = None,
     fetcher: Fetcher | None = None,
     render_js: bool = False,
+    scroll_for_more: bool = False,
     checkpoint_path: str | None = None,
     use_sitemap: bool = True,
     rules: list | None = None,
@@ -1688,7 +1792,7 @@ def scrape(
     max_pages = max(1, min(int(max_pages), MAX_SITE_PAGES))
     owns_fetcher = fetcher is None
     auto_render_tried = False
-    fetcher = fetcher or Fetcher(headers, respect_robots, render=render_js, cancelled=cancelled)
+    fetcher = fetcher or Fetcher(headers, respect_robots, render=render_js, cancelled=cancelled, scroll=scroll_for_more)
     if hasattr(fetcher, "byte_limit"):
         fetcher.byte_limit = max(fetcher.byte_limit, crawl_byte_limit(max_pages))
     if cancelled is not None:
@@ -1696,6 +1800,7 @@ def scrape(
     checkpoint_config = _checkpoint_config(
         follow=follow, max_pages=max_pages, render_js=render_js, fetcher=fetcher,
         use_sitemap=use_sitemap, use_feeds=use_feeds, rules=rules, rules_only=rules_only,
+        scroll_for_more=scroll_for_more,
     )
     restored = _load_checkpoint(checkpoint_path, url, checkpoint_config) if checkpoint_path else None
     if restored is None:

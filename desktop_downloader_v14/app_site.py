@@ -115,9 +115,25 @@ class SiteDataMixin:
             body, text=self._t("Try a small sample first (only the first 10 pages, nothing is repeated or compared)"),
             variable=sample).grid(row=21, column=0, sticky="w", pady=(2, 0))
         render = tk.BooleanVar(value=False)
-        ttk.Checkbutton(
-            body, text=self._t("Page needs JavaScript (opens it in your Edge/Chrome, slower)"), variable=render).grid(
-            row=14, column=0, sticky="w")
+        scroll_for_more = tk.BooleanVar(value=False)
+        render_row = ttk.Frame(body)
+        render_row.grid(row=14, column=0, sticky="w")
+        render_checkbox = ttk.Checkbutton(
+            render_row, text=self._t("Page needs JavaScript (opens it in your Edge/Chrome, slower)"), variable=render)
+        render_checkbox.pack(side="left")
+        scroll_checkbox = ttk.Checkbutton(
+            render_row, text=self._t("Also scroll for more content (infinite-scroll pages)"),
+            variable=scroll_for_more, state="disabled")
+        scroll_checkbox.pack(side="left", padx=(14, 0))
+
+        def update_scroll_checkbox(*_args) -> None:
+            if render.get():
+                scroll_checkbox.configure(state="normal")
+            else:
+                scroll_for_more.set(False)
+                scroll_checkbox.configure(state="disabled")
+
+        render.trace_add("write", update_scroll_checkbox)
         ttk.Label(body, text=self._t(LIMITS_TEXT), wraplength=520, style="Hint.TLabel").grid(
             row=15, column=0, sticky="w", pady=(10, 0))
         ttk.Label(body, text=f"{self._t('Files go to')}: {folder}", wraplength=520).grid(
@@ -164,7 +180,7 @@ class SiteDataMixin:
             settings = {
                 "url": url, "folder": folder, "formats": formats,
                 "follow": scope.get(), "max_pages": count if scope.get() != "none" else 1,
-                "respect_robots": True, "render_js": render.get(), "repeat": repeat.get(), "images": get_images.get(), "documents": get_files.get(), "preview": True,
+                "respect_robots": True, "render_js": render.get(), "scroll_for_more": scroll_for_more.get(), "repeat": repeat.get(), "images": get_images.get(), "documents": get_files.get(), "preview": True,
                 "rules_text": rules_state["text"], "rules_only": rules_state["only"], "clean": clean.get(), "use_feeds": feeds.get(),
             }
             if sample.get():
@@ -215,6 +231,7 @@ class SiteDataMixin:
                     site = site_scraper.scrape(
                         settings["url"], follow=settings["follow"], max_pages=settings["max_pages"],
                         headers=headers, respect_robots=settings["respect_robots"], render_js=settings.get("render_js", False),
+                        scroll_for_more=settings.get("scroll_for_more", False),
                         checkpoint_path=str(checkpoint), rules=rules or None, rules_only=bool(settings.get("rules_only")),
                         clean=bool(settings.get("clean")), use_feeds=bool(settings.get("use_feeds")),
                         progress=lambda msg: state.__setitem__("message", msg), cancelled=cancel.is_set,
@@ -240,7 +257,8 @@ class SiteDataMixin:
                     key = site_history.config_key(
                         settings["url"], settings["follow"], settings["max_pages"],
                         site_custom.signature(rules), bool(settings.get("rules_only")), bool(settings.get("clean")),
-                        bool(settings.get("render_js")), bool(settings.get("use_feeds")))
+                        bool(settings.get("render_js")), bool(settings.get("use_feeds")),
+                        bool(settings.get("scroll_for_more")))
                     change_text = site_history.compare_and_record(
                         Path(settings["folder"]) / site_history.DB_NAME, key, settings["url"],
                         site_export.site_to_dict(site), folder / "changes.md")
@@ -471,7 +489,7 @@ class SiteDataMixin:
             url=settings["url"], folder=str(settings["folder"]), formats=list(settings["formats"]),
             every_minutes=site_schedule.EVERY[settings["repeat"]], follow=settings["follow"],
             max_pages=settings["max_pages"], respect_robots=settings["respect_robots"],
-            render_js=settings.get("render_js", False),
+            render_js=settings.get("render_js", False), scroll_for_more=settings.get("scroll_for_more", False),
             rules_text=settings.get("rules_text", ""), rules_only=bool(settings.get("rules_only")),
             clean=bool(settings.get("clean")), use_feeds=bool(settings.get("use_feeds")))
         snapshot = first_folder / "snapshot.json"
@@ -502,6 +520,7 @@ class SiteDataMixin:
             "url": schedule.url, "folder": Path(schedule.folder), "formats": schedule.formats,
             "follow": schedule.follow, "max_pages": schedule.max_pages,
             "respect_robots": schedule.respect_robots, "render_js": schedule.render_js,
+            "scroll_for_more": schedule.scroll_for_more,
             "rules_text": schedule.rules_text, "rules_only": schedule.rules_only, "clean": schedule.clean, "use_feeds": schedule.use_feeds,
             "schedule_id": schedule.id, "last_json": schedule.last_json})
 

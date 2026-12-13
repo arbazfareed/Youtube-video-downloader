@@ -308,6 +308,9 @@ class NetworkTests(unittest.TestCase):
                 ("rules-only mode", site_scraper._checkpoint_config(
                     follow="site", max_pages=10, render_js=False, fetcher=original_fetcher,
                     use_sitemap=True, use_feeds=False, rules=None, rules_only=True)),
+                ("scroll for more", site_scraper._checkpoint_config(
+                    follow="site", max_pages=10, render_js=False, fetcher=original_fetcher,
+                    use_sitemap=True, use_feeds=False, rules=None, rules_only=False, scroll_for_more=True)),
             ]
             for label, changed_config in changed_cases:
                 with self.subTest(setting=label):
