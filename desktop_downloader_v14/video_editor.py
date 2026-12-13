@@ -271,3 +271,195 @@ def merge_clips(sources: list[Path], destination: Path, ffmpeg_directory: Path |
     finally:
         if list_file is not None:
             list_file.unlink(missing_ok=True)
+
+
+
+def _run_video_filter(
+    source: Path,
+    destination: Path,
+    video_filter: str,
+    ffmpeg_directory: Path | None = None,
+    audio_filter: str | None = None,
+) -> None:
+    """Re-encode a video filter operation and atomically publish its output."""
+    source, destination = Path(source), Path(destination)
+    ffmpeg = _require_tool("ffmpeg", ffmpeg_directory)
+    if not source.is_file():
+        raise VideoEditError(f"Could not find {source}.")
+    if source.resolve() == destination.resolve():
+        raise VideoEditError("Choose a different output file so the original is preserved.")
+
+    def build(temporary_path: Path) -> subprocess.CompletedProcess:
+        cmd = [
+            str(ffmpeg), "-hide_banner", "-loglevel", "error", "-nostdin", "-y",
+            "-i", str(source), "-map", "0:v:0", "-map", "0:a?",
+            "-vf", video_filter, "-c:v", "libx264", "-preset", "medium", "-crf", "20",
+            "-c:a", "aac",
+        ]
+        if audio_filter:
+            cmd.extend(["-af", audio_filter])
+        cmd.append(str(temporary_path))
+        return subprocess.run(cmd, capture_output=True, text=True, check=False)
+
+    _atomic_write(destination, destination.suffix or ".mp4", build)
+
+
+def crop_video(
+    source: Path, destination: Path, width: int, height: int,
+    x: int | None = None, y: int | None = None,
+    ffmpeg_directory: Path | None = None,
+) -> None:
+    """Crop to a positive pixel rectangle; omitted x/y center the crop."""
+    if isinstance(width, bool) or isinstance(height, bool) or width <= 0 or height <= 0:
+        raise VideoEditError("Crop width and height must be positive pixel values.")
+    if x is not None and (isinstance(x, bool) or x < 0):
+        raise VideoEditError("Crop X must be zero or greater.")
+    if y is not None and (isinstance(y, bool) or y < 0):
+        raise VideoEditError("Crop Y must be zero or greater.")
+    x_expr = " (in_w-out_w)/2 " if x is None else str(x)
+    y_expr = " (in_h-out_h)/2 " if y is None else str(y)
+    _run_video_filter(source, destination, f"crop={int(width)}:{int(height)}:{x_expr}:{y_expr}", ffmpeg_directory)
+
+
+def rotate_video(
+    source: Path, destination: Path, degrees: int,
+    ffmpeg_directory: Path | None = None,
+) -> None:
+    """Rotate clockwise by 90, 180, or 270 degrees."""
+    filters = {90: "transpose=1", 180: "hflip,vflip", 270: "transpose=2"}
+    if degrees not in filters:
+        raise VideoEditError("Rotation must be 90, 180, or 270 degrees clockwise.")
+    _run_video_filter(source, destination, filters[degrees], ffmpeg_directory)
+
+
+def resize_video(
+    source: Path, destination: Path, width: int, height: int,
+    mode: str = "fit", ffmpeg_directory: Path | None = None,
+) -> None:
+    """Resize to even output dimensions using fit, contain (letterbox), or stretch."""
+    if (isinstance(width, bool) or isinstance(height, bool)
+            or width < 2 or height < 2 or width % 2 or height % 2):
+        raise VideoEditError("Resize width and height must be even pixel values of at least 2.")
+    if mode not in {"fit", "contain", "stretch"}:
+        raise VideoEditError("Resize mode must be fit, contain, or stretch.")
+    if mode == "stretch":
+        video_filter = f"scale={width}:{height},setsar=1"
+    elif mode == "contain":
+        video_filter = (
+            f"scale={width}:{height}:force_original_aspect_ratio=decrease,"
+            f"pad={width}:{height}:(ow-iw)/2:(oh-ih)/2,setsar=1"
+        )
+    else:
+        video_filter = f"scale={width}:{height}:force_original_aspect_ratio=decrease,setsar=1"
+    _run_video_filter(source, destination, video_filter, ffmpeg_directory)
+
+
+def _atempo_chain(speed: float) -> str:
+    """Build an FFmpeg atempo chain whose individual factors remain in [0.5, 2]."""
+    remaining = speed
+    factors: list[float] = []
+    while remaining < 0.5:
+        factors.append(0.5)
+        remaining /= 0.5
+    while remaining > 2.0:
+        factors.append(2.0)
+        remaining /= 2.0
+    factors.append(remaining)
+    return ",".join(f"atempo={factor:.6f}" for factor in factors)
+
+
+def change_speed(
+    source: Path, destination: Path, speed: float,
+    ffmpeg_directory: Path | None = None,
+) -> None:
+    """Change playback speed from 0.25x to 4x and keep audio in sync."""
+    if isinstance(speed, bool) or not 0.25 <= float(speed) <= 4.0:
+        raise VideoEditError("Playback speed must be between 0.25x and 4x.")
+    speed = float(speed)
+    _run_video_filter(
+        source, destination, f"setpts=PTS/{speed:.8f}", ffmpeg_directory,
+        audio_filter=_atempo_chain(speed),
+    )
+
+
+def insert_subtitles(
+    source: Path, subtitle_source: Path, destination: Path,
+    ffmpeg_directory: Path | None = None,
+) -> None:
+    """Add a selectable soft subtitle track without permanently burning text into video."""
+    source, subtitle_source, destination = Path(source), Path(subtitle_source), Path(destination)
+    ffmpeg = _require_tool("ffmpeg", ffmpeg_directory)
+    if not source.is_file():
+        raise VideoEditError(f"Could not find {source}.")
+    if not subtitle_source.is_file():
+        raise VideoEditError(f"Could not find subtitle file {subtitle_source}.")
+    if source.resolve() == destination.resolve():
+        raise VideoEditError("Choose a different output file so the original is preserved.")
+    supported = {".srt", ".ass", ".ssa", ".vtt"}
+    if subtitle_source.suffix.lower() not in supported:
+        raise VideoEditError("Use an SRT, ASS, SSA, or VTT subtitle file.")
+    subtitle_codec = "mov_text" if destination.suffix.lower() in {".mp4", ".m4v", ".mov"} else "srt"
+
+    def build(temporary_path: Path) -> subprocess.CompletedProcess:
+        cmd = [
+            str(ffmpeg), "-hide_banner", "-loglevel", "error", "-nostdin", "-y",
+            "-i", str(source), "-i", str(subtitle_source),
+            "-map", "0", "-map", "1:0", "-c", "copy", "-c:s", subtitle_codec,
+            str(temporary_path),
+        ]
+        return subprocess.run(cmd, capture_output=True, text=True, check=False)
+
+    _atomic_write(destination, destination.suffix or ".mkv", build)
+
+
+@dataclass
+class BatchEditResult:
+    completed: list[Path]
+    failed: dict[Path, str]
+
+
+def batch_edit(
+    sources: list[Path], output_directory: Path, operation: str, options: dict,
+    ffmpeg_directory: Path | None = None,
+) -> BatchEditResult:
+    """Apply one supported edit to each input, continuing after individual failures.
+
+    Output names are derived from each input and never overwrite the source. The operation
+    options are the same for every item; callers should run this function on a worker thread.
+    """
+    handlers = {
+        "crop": lambda src, dst: crop_video(src, dst, ffmpeg_directory=ffmpeg_directory, **options),
+        "rotate": lambda src, dst: rotate_video(src, dst, ffmpeg_directory=ffmpeg_directory, **options),
+        "resize": lambda src, dst: resize_video(src, dst, ffmpeg_directory=ffmpeg_directory, **options),
+        "speed": lambda src, dst: change_speed(src, dst, ffmpeg_directory=ffmpeg_directory, **options),
+        "subtitles": lambda src, dst: insert_subtitles(src, options["subtitle_source"], dst, ffmpeg_directory),
+    }
+    handler = handlers.get(operation)
+    if handler is None:
+        raise VideoEditError("Choose crop, rotate, resize, speed, or subtitles for batch editing.")
+    if not sources:
+        raise VideoEditError("Add at least one video for batch editing.")
+    output_directory = Path(output_directory)
+    if not output_directory.exists():
+        output_directory.mkdir(parents=True, exist_ok=True)
+    if not output_directory.is_dir():
+        raise VideoEditError("The batch output location must be a folder.")
+
+    completed: list[Path] = []
+    failed: dict[Path, str] = {}
+    for raw_source in sources:
+        source = Path(raw_source)
+        if not source.is_file():
+            failed[source] = f"Could not find {source}."
+            continue
+        suffix = source.suffix or ".mp4"
+        destination = output_directory / f"{source.stem}-{operation}{suffix}"
+        if destination.exists():
+            failed[source] = f"Output already exists: {destination.name}. Choose an empty folder."
+            continue
+        try:
+            handler(source, destination)
+            completed.append(destination)
+        except Exception as error:
+            failed[source] = str(error)
+    return BatchEditResult(completed=completed, failed=failed)
