@@ -91,12 +91,37 @@ jobs:
         shell: pwsh
         run: |
           $archive = Join-Path $env:RUNNER_TEMP "vlc-3.0.23-win64.zip"
-          $uri = "https://mirror.del.albony.in/videolan-ftp/vlc/3.0.23/win64/vlc-3.0.23-win64.zip"
-          Invoke-WebRequest -Uri $uri -OutFile $archive
           $expectedHash = "992d19dbd0b8a7cde9167d2f7780b1ef6f92acc8a71acfa736101a21f35181e1"
-          $actualHash = (Get-FileHash -Path $archive -Algorithm SHA256).Hash.ToLowerInvariant()
-          if ($actualHash -ne $expectedHash) {
-            throw "The downloaded VLC runtime did not match VideoLAN's published SHA-256."
+          # Use VideoLAN's official redirect first, then independent VideoLAN mirrors.
+          # Every candidate is accepted only when its SHA-256 matches the published digest.
+          $downloadUrls = @(
+            "https://get.videolan.org/vlc/3.0.23/win64/vlc-3.0.23-win64.zip",
+            "https://mirrors.ocf.berkeley.edu/videolan-ftp/vlc/3.0.23/win64/vlc-3.0.23-win64.zip",
+            "https://ftp.osuosl.org/pub/videolan/vlc/3.0.23/win64/vlc-3.0.23-win64.zip",
+            "https://mirrors.middlendian.com/videolan/vlc/3.0.23/win64/vlc-3.0.23-win64.zip"
+          )
+          $downloaded = $false
+          foreach ($uri in $downloadUrls) {
+            for ($attempt = 1; $attempt -le 2; $attempt++) {
+              try {
+                Remove-Item -LiteralPath $archive -Force -ErrorAction SilentlyContinue
+                Write-Host "Downloading VLC runtime from $uri (attempt $attempt)."
+                Invoke-WebRequest -Uri $uri -OutFile $archive -TimeoutSec 90
+                $actualHash = (Get-FileHash -Path $archive -Algorithm SHA256).Hash.ToLowerInvariant()
+                if ($actualHash -ne $expectedHash) {
+                  throw "VLC archive SHA-256 mismatch for $uri."
+                }
+                $downloaded = $true
+                break
+              } catch {
+                Write-Warning "VLC download candidate failed: $($_.Exception.Message)"
+                Remove-Item -LiteralPath $archive -Force -ErrorAction SilentlyContinue
+              }
+            }
+            if ($downloaded) { break }
+          }
+          if (-not $downloaded) {
+            throw "Could not download a verified VLC runtime from VideoLAN or its fallback mirrors." 
           }
           $extractDirectory = Join-Path $env:RUNNER_TEMP "vlc-extracted"
           Expand-Archive -Path $archive -DestinationPath $extractDirectory

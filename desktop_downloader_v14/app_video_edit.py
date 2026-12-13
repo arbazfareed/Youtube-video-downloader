@@ -49,15 +49,14 @@ class VideoEditMixin:
         window = tk.Toplevel(self.root)
         window.title(self._t("Edit video"))
         window.transient(self.root)
-        window.geometry("620x560")
+        window.geometry("900x850")
         window.columnconfigure(0, weight=1)
         window.rowconfigure(1, weight=1)
 
         ttk.Label(
             window, padding=(12, 10, 12, 4), wraplength=590, style="Hint.TLabel",
-            text=self._t("Add one or more clips below. Everything here runs on this computer: "
-                         "trim a clip, save a frame as its thumbnail, remove its audio, or merge "
-                         "several clips together in the order listed."),
+            text=self._t("Edit videos locally: trim, crop, rotate, resize, change speed, add selectable subtitles, "
+                         "manage audio, extract thumbnails, merge clips, or apply one edit to a batch."),
         ).grid(row=0, column=0, sticky="we")
 
         status = tk.StringVar(value="")
@@ -173,10 +172,77 @@ class VideoEditMixin:
                                   command=lambda: do_merge())
         merge_button.pack(side="left")
 
-        action_buttons = (trim_button, thumbnail_button, audio_button, replace_audio_button, merge_button)
+        # --- Advanced transforms -------------------------------------------------------------
+        transform_frame = ttk.LabelFrame(window, text=self._t("Advanced editing"), padding=8)
+        transform_frame.grid(row=6, column=0, sticky="we", padx=12, pady=(0, 8))
+        for column in range(10):
+            transform_frame.columnconfigure(column, weight=0)
+
+        ttk.Label(transform_frame, text=self._t("Crop W × H")).grid(row=0, column=0, sticky="w")
+        crop_width = ttk.Entry(transform_frame, width=6)
+        crop_width.grid(row=0, column=1, padx=3)
+        crop_height = ttk.Entry(transform_frame, width=6)
+        crop_height.grid(row=0, column=2, padx=3)
+        crop_button = ttk.Button(transform_frame, text=self._t("Crop…"), command=lambda: do_crop())
+        crop_button.grid(row=0, column=3, padx=5)
+
+        ttk.Label(transform_frame, text=self._t("Rotate")).grid(row=0, column=4, padx=(8, 2))
+        rotate_value = tk.StringVar(value="90")
+        rotate_choice = ttk.Combobox(transform_frame, textvariable=rotate_value,
+                                     values=("90", "180", "270"), width=5, state="readonly")
+        rotate_choice.grid(row=0, column=5, padx=3)
+        rotate_button = ttk.Button(transform_frame, text=self._t("Rotate…"), command=lambda: do_rotate())
+        rotate_button.grid(row=0, column=6, padx=5)
+
+        ttk.Label(transform_frame, text=self._t("Resize W × H")).grid(row=1, column=0, sticky="w", pady=(7, 0))
+        resize_width = ttk.Entry(transform_frame, width=6)
+        resize_width.insert(0, "1280")
+        resize_width.grid(row=1, column=1, padx=3, pady=(7, 0))
+        resize_height = ttk.Entry(transform_frame, width=6)
+        resize_height.insert(0, "720")
+        resize_height.grid(row=1, column=2, padx=3, pady=(7, 0))
+        resize_mode_value = tk.StringVar(value="contain")
+        resize_mode = ttk.Combobox(transform_frame, textvariable=resize_mode_value,
+                                   values=("contain", "fit", "stretch"), width=9, state="readonly")
+        resize_mode.grid(row=1, column=3, padx=3, pady=(7, 0))
+        resize_button = ttk.Button(transform_frame, text=self._t("Resize…"), command=lambda: do_resize())
+        resize_button.grid(row=1, column=4, padx=5, pady=(7, 0))
+
+        ttk.Label(transform_frame, text=self._t("Speed")).grid(row=1, column=5, padx=(8, 2), pady=(7, 0))
+        speed_value = tk.StringVar(value="1.5")
+        speed_choice = ttk.Combobox(transform_frame, textvariable=speed_value,
+                                    values=("0.25", "0.5", "0.75", "1", "1.25", "1.5", "2", "3", "4"),
+                                    width=6, state="readonly")
+        speed_choice.grid(row=1, column=6, padx=3, pady=(7, 0))
+        speed_button = ttk.Button(transform_frame, text=self._t("Change speed…"), command=lambda: do_speed())
+        speed_button.grid(row=1, column=7, padx=5, pady=(7, 0))
+
+        subtitle_button = ttk.Button(transform_frame, text=self._t("Add subtitles…"),
+                                     command=lambda: do_subtitles())
+        subtitle_button.grid(row=0, column=7, padx=5)
+
+        batch_frame = ttk.LabelFrame(window, text=self._t("Batch editing — apply the same settings to every listed clip"),
+                                     padding=8)
+        batch_frame.grid(row=7, column=0, sticky="we", padx=12, pady=(0, 8))
+        batch_operation = tk.StringVar(value="resize")
+        ttk.Label(batch_frame, text=self._t("Operation")).pack(side="left")
+        batch_choice = ttk.Combobox(batch_frame, textvariable=batch_operation,
+                                    values=("crop", "rotate", "resize", "speed", "subtitles"),
+                                    width=12, state="readonly")
+        batch_choice.pack(side="left", padx=6)
+        batch_button = ttk.Button(batch_frame, text=self._t("Apply to all clips…"),
+                                  command=lambda: do_batch())
+        batch_button.pack(side="left", padx=6)
+        ttk.Label(batch_frame, text=self._t("Uses the values above; failed clips are reported individually."),
+                  style="Hint.TLabel").pack(side="left", padx=6)
+
+        action_buttons = (
+            trim_button, thumbnail_button, audio_button, replace_audio_button, merge_button,
+            crop_button, rotate_button, resize_button, speed_button, subtitle_button, batch_button,
+        )
 
         close_bar = ttk.Frame(window)
-        close_bar.grid(row=6, column=0, sticky="e", padx=12, pady=(0, 10))
+        close_bar.grid(row=8, column=0, sticky="e", padx=12, pady=(0, 10))
         ttk.Button(close_bar, text=self._t("Close"), command=window.destroy).pack(side="left")
 
         def set_busy(busy: bool) -> None:
@@ -219,7 +285,7 @@ class VideoEditMixin:
                     messagebox.showerror(self._t("Could not finish that edit"), str(error),
                                           parent=window)
                     return
-                on_success()
+                on_success(future.result())
 
             self.root.after(150, check)
 
@@ -246,7 +312,7 @@ class VideoEditMixin:
             destination = Path(destination_text)
             run_edit(
                 lambda: video_editor.trim_clip(source, destination, start_seconds, end_seconds),
-                lambda: messagebox.showinfo(self._t("Saved"),
+                lambda _result: messagebox.showinfo(self._t("Saved"),
                                             self._t("Trimmed clip saved to {name}.").format(name=destination.name),
                                             parent=window),
                 busy_message=self._t("Trimming…"),
@@ -272,7 +338,7 @@ class VideoEditMixin:
             destination = Path(destination_text)
             run_edit(
                 lambda: video_editor.extract_frame(source, destination, timestamp_seconds),
-                lambda: messagebox.showinfo(self._t("Saved"),
+                lambda _result: messagebox.showinfo(self._t("Saved"),
                                             self._t("Thumbnail saved to {name}.").format(name=destination.name),
                                             parent=window),
                 busy_message=self._t("Saving the frame…"),
@@ -292,7 +358,7 @@ class VideoEditMixin:
             destination = Path(destination_text)
             run_edit(
                 lambda: video_editor.remove_audio(source, destination),
-                lambda: messagebox.showinfo(self._t("Saved"),
+                lambda _result: messagebox.showinfo(self._t("Saved"),
                                             self._t("Clip without audio saved to {name}.").format(name=destination.name),
                                             parent=window),
                 busy_message=self._t("Removing the audio track…"),
@@ -318,11 +384,161 @@ class VideoEditMixin:
             destination = Path(destination_text)
             run_edit(
                 lambda: video_editor.replace_audio(source, audio_source, destination),
-                lambda: messagebox.showinfo(self._t("Saved"),
+                lambda _result: messagebox.showinfo(self._t("Saved"),
                                             self._t("Clip with the new audio saved to {name}.").format(name=destination.name),
                                             parent=window),
                 busy_message=self._t("Replacing the audio track…"),
             )
+
+        def _output_for(source: Path, suffix: str = "-edited") -> Path | None:
+            destination_text = filedialog.asksaveasfilename(
+                parent=window, title=self._t("Save edited video"),
+                defaultextension=source.suffix or ".mp4",
+                initialfile=f"{source.stem}{suffix}{source.suffix or '.mp4'}",
+                filetypes=_VIDEO_FILETYPES)
+            return Path(destination_text) if destination_text else None
+
+        def _positive_int(entry: ttk.Entry, label: str) -> int:
+            try:
+                value = int(entry.get().strip())
+            except ValueError as error:
+                raise ValueError(self._t("{label} must be a whole number.").format(label=label)) from error
+            if value <= 0:
+                raise ValueError(self._t("{label} must be greater than zero.").format(label=label))
+            return value
+
+        def do_crop() -> None:
+            source = selected_clip()
+            if source is None:
+                return
+            try:
+                width = _positive_int(crop_width, "Crop width")
+                height = _positive_int(crop_height, "Crop height")
+            except ValueError as error:
+                messagebox.showerror(self._t("Check crop size"), str(error), parent=window)
+                return
+            destination = _output_for(source, "-cropped")
+            if destination is None:
+                return
+            run_edit(lambda: video_editor.crop_video(source, destination, width, height),
+                     lambda _result: messagebox.showinfo(self._t("Saved"),
+                         self._t("Cropped video saved to {name}.").format(name=destination.name), parent=window),
+                     busy_message=self._t("Cropping…"))
+
+        def do_rotate() -> None:
+            source = selected_clip()
+            if source is None:
+                return
+            degrees = int(rotate_value.get())
+            destination = _output_for(source, f"-rotated-{degrees}")
+            if destination is None:
+                return
+            run_edit(lambda: video_editor.rotate_video(source, destination, degrees),
+                     lambda _result: messagebox.showinfo(self._t("Saved"),
+                         self._t("Rotated video saved to {name}.").format(name=destination.name), parent=window),
+                     busy_message=self._t("Rotating…"))
+
+        def do_resize() -> None:
+            source = selected_clip()
+            if source is None:
+                return
+            try:
+                width = _positive_int(resize_width, "Width")
+                height = _positive_int(resize_height, "Height")
+                if width % 2 or height % 2:
+                    raise ValueError(self._t("Resize width and height must be even numbers."))
+            except ValueError as error:
+                messagebox.showerror(self._t("Check resize size"), str(error), parent=window)
+                return
+            mode = resize_mode_value.get()
+            destination = _output_for(source, f"-{width}x{height}")
+            if destination is None:
+                return
+            run_edit(lambda: video_editor.resize_video(source, destination, width, height, mode),
+                     lambda _result: messagebox.showinfo(self._t("Saved"),
+                         self._t("Resized video saved to {name}.").format(name=destination.name), parent=window),
+                     busy_message=self._t("Resizing…"))
+
+        def do_speed() -> None:
+            source = selected_clip()
+            if source is None:
+                return
+            speed = float(speed_value.get())
+            destination = _output_for(source, f"-{speed:g}x")
+            if destination is None:
+                return
+            run_edit(lambda: video_editor.change_speed(source, destination, speed),
+                     lambda _result: messagebox.showinfo(self._t("Saved"),
+                         self._t("Speed-adjusted video saved to {name}.").format(name=destination.name), parent=window),
+                     busy_message=self._t("Changing playback speed…"))
+
+        def do_subtitles() -> None:
+            source = selected_clip()
+            if source is None:
+                return
+            subtitle_text = filedialog.askopenfilename(
+                parent=window, title=self._t("Choose subtitle file"),
+                filetypes=[("Subtitle files", "*.srt *.ass *.ssa *.vtt"), ("All files", "*.*")])
+            if not subtitle_text:
+                return
+            subtitle_source = Path(subtitle_text)
+            destination = _output_for(source, "-subtitled")
+            if destination is None:
+                return
+            run_edit(lambda: video_editor.insert_subtitles(source, subtitle_source, destination),
+                     lambda _result: messagebox.showinfo(self._t("Saved"),
+                         self._t("Video with selectable subtitles saved to {name}.").format(name=destination.name),
+                         parent=window),
+                     busy_message=self._t("Adding subtitles…"))
+
+        def do_batch() -> None:
+            if not clips:
+                messagebox.showinfo(self._t("Add clips"), self._t("Add at least one clip for batch editing."),
+                                    parent=window)
+                return
+            operation = batch_operation.get()
+            options: dict = {}
+            try:
+                if operation == "crop":
+                    options = {"width": _positive_int(crop_width, "Crop width"),
+                               "height": _positive_int(crop_height, "Crop height")}
+                elif operation == "rotate":
+                    options = {"degrees": int(rotate_value.get())}
+                elif operation == "resize":
+                    width = _positive_int(resize_width, "Width")
+                    height = _positive_int(resize_height, "Height")
+                    if width % 2 or height % 2:
+                        raise ValueError(self._t("Resize width and height must be even numbers."))
+                    options = {"width": width, "height": height, "mode": resize_mode_value.get()}
+                elif operation == "speed":
+                    options = {"speed": float(speed_value.get())}
+                elif operation == "subtitles":
+                    subtitle_text = filedialog.askopenfilename(
+                        parent=window, title=self._t("Choose subtitle file"),
+                        filetypes=[("Subtitle files", "*.srt *.ass *.ssa *.vtt"), ("All files", "*.*")])
+                    if not subtitle_text:
+                        return
+                    options = {"subtitle_source": Path(subtitle_text)}
+            except ValueError as error:
+                messagebox.showerror(self._t("Check edit settings"), str(error), parent=window)
+                return
+            output_text = filedialog.askdirectory(parent=window, title=self._t("Choose batch output folder"))
+            if not output_text:
+                return
+            sources = list(clips)
+            output_directory = Path(output_text)
+
+            def report_batch(result: video_editor.BatchEditResult) -> None:
+                summary = self._t("Batch complete: {done} saved, {failed} failed.").format(
+                    done=len(result.completed), failed=len(result.failed))
+                if result.failed:
+                    details = "\\n".join(f"{path.name}: {reason}" for path, reason in result.failed.items())
+                    messagebox.showwarning(self._t("Batch results"), summary + "\\n\\n" + details, parent=window)
+                else:
+                    messagebox.showinfo(self._t("Batch results"), summary, parent=window)
+
+            run_edit(lambda: video_editor.batch_edit(sources, output_directory, operation, options),
+                     report_batch, busy_message=self._t("Processing batch…"))
 
         def do_merge() -> None:
             if len(clips) < 2:
@@ -339,7 +555,7 @@ class VideoEditMixin:
             ordered_clips = list(clips)
             run_edit(
                 lambda: video_editor.merge_clips(ordered_clips, destination),
-                lambda: messagebox.showinfo(self._t("Saved"),
+                lambda _result: messagebox.showinfo(self._t("Saved"),
                                             self._t("Merged video saved to {name}.").format(name=destination.name),
                                             parent=window),
                 busy_message=self._t("Merging clips…"),
