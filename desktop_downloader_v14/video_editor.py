@@ -316,8 +316,8 @@ def crop_video(
         raise VideoEditError("Crop X must be zero or greater.")
     if y is not None and (isinstance(y, bool) or y < 0):
         raise VideoEditError("Crop Y must be zero or greater.")
-    x_expr = " (in_w-out_w)/2 " if x is None else str(x)
-    y_expr = " (in_h-out_h)/2 " if y is None else str(y)
+    x_expr = "(in_w-out_w)/2" if x is None else str(x)
+    y_expr = "(in_h-out_h)/2" if y is None else str(y)
     _run_video_filter(source, destination, f"crop={int(width)}:{int(height)}:{x_expr}:{y_expr}", ffmpeg_directory)
 
 
@@ -373,9 +373,14 @@ def change_speed(
     ffmpeg_directory: Path | None = None,
 ) -> None:
     """Change playback speed from 0.25x to 4x and keep audio in sync."""
-    if isinstance(speed, bool) or not 0.25 <= float(speed) <= 4.0:
+    try:
+        if isinstance(speed, bool):
+            raise ValueError
+        speed = float(speed)
+    except (TypeError, ValueError) as error:
+        raise VideoEditError("Playback speed must be a number between 0.25x and 4x.") from error
+    if not 0.25 <= speed <= 4.0:
         raise VideoEditError("Playback speed must be between 0.25x and 4x.")
-    speed = float(speed)
     _run_video_filter(
         source, destination, f"setpts=PTS/{speed:.8f}", ffmpeg_directory,
         audio_filter=_atempo_chain(speed),
