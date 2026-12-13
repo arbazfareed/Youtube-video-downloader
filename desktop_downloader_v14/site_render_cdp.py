@@ -83,8 +83,12 @@ class CDPSession:
             # proxy=None: this is strictly local control-plane traffic to the browser's own
             # debugging port, never the page's own network traffic, so it must never be routed
             # through a user's configured HTTP(S) proxy even if their environment doesn't exempt
-            # localhost from it. legacy=True: use the plain, non-context-manager connection form.
-            self._socket: ClientConnection = _ws_connect(ws_url, open_timeout=timeout, proxy=None, legacy=True)
+            # localhost from it. (Deliberately not passing legacy=True here: that flag isn't
+            # recognized by every websockets version in our supported range, and omitting it is
+            # harmless - at worst a cosmetic deprecation warning on the newest versions - since we
+            # always close the connection ourselves in close() below rather than relying on a
+            # context manager.)
+            self._socket: ClientConnection = _ws_connect(ws_url, open_timeout=timeout, proxy=None)
         except (WebSocketException, OSError, TimeoutError) as error:
             raise CDPError(f"Could not connect to the browser's debugging port: {error}") from None
         self._next_id = itertools.count(1)
