@@ -16,10 +16,11 @@ KEEP_RUNS = 30                      # per website and settings
 
 
 def config_key(url: str, follow: str, max_pages: int, rules_signature: str = "", rules_only: bool = False,
-               clean: bool = False, render_js: bool = False, use_feeds: bool = False) -> str:
+               clean: bool = False, render_js: bool = False, use_feeds: bool = False,
+               scroll_for_more: bool = False) -> str:
     """Return a stable history key; runs with different data-acquisition modes are not comparable."""
     raw = "|".join([url.strip(), follow, str(max_pages), rules_signature, str(bool(rules_only)),
-                    str(bool(clean)), str(bool(render_js)), str(bool(use_feeds))])
+                    str(bool(clean)), str(bool(render_js)), str(bool(use_feeds)), str(bool(scroll_for_more))])
     return hashlib.sha256(raw.encode("utf-8")).hexdigest()[:24]
 
 

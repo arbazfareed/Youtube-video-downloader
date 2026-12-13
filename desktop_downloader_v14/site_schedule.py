@@ -21,6 +21,7 @@ class Schedule:
     max_pages: int = 1
     respect_robots: bool = True
     render_js: bool = False
+    scroll_for_more: bool = False
     rules_text: str = ""
     rules_only: bool = False
     use_feeds: bool = False         # old schedules keep page reading so their snapshots stay comparable

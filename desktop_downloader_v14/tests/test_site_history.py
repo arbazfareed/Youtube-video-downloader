@@ -149,6 +149,19 @@ class HistoryTests(unittest.TestCase):
         result = site_history.compare_and_record(self.db, feeds, "http://x/", snapshot([("Pen", "12")]))
         self.assertIn("1 changed", result)
 
+    def test_scroll_for_more_has_its_own_history_separate_from_a_single_shot_render(self):
+        """Turning "scroll for more" on or off can change what a JavaScript-rendered page
+        returns (an infinite-scroll page returns far more rows once scrolled), so a run with it
+        on must not be compared against an earlier run with it off as if nothing had changed."""
+        base = ("http://x/", "site", 5, "", False, False)
+        without_scroll = site_history.config_key(*base, render_js=True)
+        with_scroll = site_history.config_key(*base, render_js=True, scroll_for_more=True)
+        self.assertNotEqual(without_scroll, with_scroll)
+
+        site_history.compare_and_record(self.db, without_scroll, "http://x/", snapshot([("Pen", "10")]))
+        result = site_history.compare_and_record(self.db, with_scroll, "http://x/", snapshot([("Pen", "10")]))
+        self.assertIn("First run", result)
+
     def test_only_the_newest_runs_are_kept(self):
         for i in range(site_history.KEEP_RUNS + 5):
             site_history.record_run(self.db, "k", "http://x/", snapshot([("Pen", str(i))]))
