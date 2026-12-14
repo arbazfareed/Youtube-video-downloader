@@ -75,9 +75,10 @@ from app_video_edit import VideoEditMixin
 from app_theme import ThemeMixin
 from app_ui import UiMixin
 from app_channel_watch import ChannelWatchMixin
+from app_speed_schedule import SpeedScheduleMixin
 from download_scheduler import DEFAULT_PARALLEL_DOWNLOADS, DownloadScheduler
 
-class DownloaderApp(UiMixin, ThemeMixin, PreferencesMixin, QueueMixin, DownloadsMixin, MediaMixin, EventsMixin, SiteDataMixin, SiteBatchMixin, SiteRulesMixin, SiteHistoryMixin, FitPlannerMixin, WifiMixin, VideoEditMixin, ChannelWatchMixin):
+class DownloaderApp(UiMixin, ThemeMixin, PreferencesMixin, QueueMixin, DownloadsMixin, MediaMixin, EventsMixin, SiteDataMixin, SiteBatchMixin, SiteRulesMixin, SiteHistoryMixin, FitPlannerMixin, WifiMixin, VideoEditMixin, ChannelWatchMixin, SpeedScheduleMixin):
     def open_wifi_autoconnect_manager(self) -> None:
         """Manage automatic connection for saved Wi-Fi profiles without blocking the UI."""
         if not wifi_autoconnect_manager.platform.system() == "Windows":
@@ -535,6 +536,7 @@ class DownloaderApp(UiMixin, ThemeMixin, PreferencesMixin, QueueMixin, Downloads
         self.root.after(800, self._watch_clipboard)
         self._site_schedule_start()
         self._channel_watch_start()
+        self._speed_schedule_start()
         self._bind_keyboard_shortcuts()
         if self.check_updates.get():
             self.root.after(2500, lambda: self._check_for_updates(interactive=False))

@@ -1702,7 +1702,10 @@ class UiMixin:
             transfer,
             text="The shared limit applies to the combined speed of active downloads.",
             wraplength=540,
-        ).grid(row=3, column=0, columnspan=2, sticky="w", pady=(0, 14))
+        ).grid(row=3, column=0, columnspan=2, sticky="w", pady=(0, 2))
+        ttk.Button(
+            transfer, text=self._t("Speed schedule…"), command=self.speed_schedule_window,
+        ).grid(row=3, column=1, sticky="e", padx=10, pady=(0, 14))
         ttk.Separator(transfer).grid(row=4, column=0, columnspan=2, sticky="ew", pady=5)
         ttk.Label(transfer, text=self._t("Verify downloaded file")).grid(
             row=5, column=0, sticky="w", pady=7
