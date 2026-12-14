@@ -80,6 +80,22 @@ series of copies may be missed.
    setup. If it cannot be run, mark it blocked or not run.
 6. Share logs only after removing passwords, tokens, and private URLs.
 
+## Watch a channel or playlist for new videos
+
+Next to **Add download**, **Watch channel…** lets you save a channel or playlist link once
+instead of needing to remember to check it and paste in new links by hand. When you add a
+watch, the app first reads what's on it right now so it never downloads that existing
+back-catalog; from then on it checks again on the interval you choose (hourly, every 6
+hours, daily, or weekly) and automatically queues only the videos it hasn't seen there
+before, saving them to the folder you picked when you added the watch.
+
+Checks only happen while the app is open; a check that was missed while it was closed
+happens once, the next time you open it, rather than trying to make up for lost time.
+**Watched** opens the list of everything you're watching, where you can check one right
+away with **Check now** or remove it with **Stop watching**. A newly queued video uses
+whatever quality, format, and other download settings are currently set in the main form,
+the same as pasting in several links at once.
+
 ## Saved Wi-Fi passwords (Windows only)
 
 Under **Tools & utilities**, **Saved Wi-Fi passwords (this computer)...** lists the Wi-Fi networks this computer has already connected to and remembered, and lets you reveal one saved password at a time by selecting the network and pressing **Show**. This only reads what Windows itself has stored; it cannot find the password for a network nobody on this computer has joined, and nothing is sent anywhere. It only works on Windows, because it uses a Windows network tool (`netsh`); on other systems the app tells you this plainly.

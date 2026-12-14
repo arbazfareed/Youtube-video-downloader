@@ -538,6 +538,12 @@ class UiMixin:
         ttk.Button(add_buttons, text=self._t("Schedule"), command=self.open_schedule_dialog).pack(
             side="left", padx=(6, 0)
         )
+        ttk.Button(add_buttons, text=self._t("Watch channel…"), command=self.open_channel_watch_dialog).pack(
+            side="left", padx=(6, 0)
+        )
+        ttk.Button(add_buttons, text=self._t("Watched"), command=self.channel_watch_window).pack(
+            side="left", padx=(6, 0)
+        )
         self.link_preview_label = ttk.Label(
             add_card,
             textvariable=self.link_preview_var,
