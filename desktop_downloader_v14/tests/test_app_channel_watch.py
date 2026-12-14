@@ -30,7 +30,12 @@ class ChannelWatchWindowTests(unittest.TestCase):
             probe.destroy()
         except tk.TclError:
             self.skipTest("no display")
+        # DownloadHistory prefers LOCALAPPDATA over XDG_DATA_HOME when both are set (it picks
+        # Windows's own convention first), so on Windows only setting XDG_DATA_HOME would leave
+        # every test sharing one real, persistent history database - and with it, each other's
+        # queued jobs and channel watches. Override both so each test gets its own, on every OS.
         os.environ["XDG_DATA_HOME"] = tempfile.mkdtemp()
+        os.environ["LOCALAPPDATA"] = tempfile.mkdtemp()
         import app as appmod
         self.tk = tk
         self.root = tk.Tk()
