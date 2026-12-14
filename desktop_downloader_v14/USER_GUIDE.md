@@ -96,6 +96,17 @@ away with **Check now** or remove it with **Stop watching**. A newly queued vide
 whatever quality, format, and other download settings are currently set in the main form,
 the same as pasting in several links at once.
 
+## Throttle downloads at certain times of day
+
+In **Preferences**, next to the shared speed limit, **Speed schedule…** lets you set the
+download speed cap automatically by time of day instead of changing it by hand - for
+example, a slower cap (or 0, to pause downloads entirely) during work hours, back to full
+speed the rest of the time. Add a window with a start time, an end time, and a speed cap;
+an end time earlier than the start means the window crosses midnight (22:00 to 06:00, say,
+for overnight). Outside every window, the shared speed limit set in Preferences applies
+exactly as it always has. Windows can be turned off without deleting them, or removed
+entirely, from the same screen. This is time-of-day only - the same every day of the week.
+
 ## Saved Wi-Fi passwords (Windows only)
 
 Under **Tools & utilities**, **Saved Wi-Fi passwords (this computer)...** lists the Wi-Fi networks this computer has already connected to and remembered, and lets you reveal one saved password at a time by selecting the network and pressing **Show**. This only reads what Windows itself has stored; it cannot find the password for a network nobody on this computer has joined, and nothing is sent anywhere. It only works on Windows, because it uses a Windows network tool (`netsh`); on other systems the app tells you this plainly.

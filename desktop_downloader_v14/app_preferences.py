@@ -614,11 +614,11 @@ class PreferencesMixin:
 
     def _update_global_bandwidth(self, *_args: object) -> None:
         try:
-            limit = MAX_SPEEDS[self.global_max_speed.get()]
+            MAX_SPEEDS[self.global_max_speed.get()]
         except KeyError as error:
             messagebox.showerror("Invalid global bandwidth cap", str(error))
             return
-        self.bandwidth_limiter.set_limit(limit)
+        self._apply_effective_bandwidth_limit()
 
     def _save_duplicate_preference(self) -> None:
         self.history.set_setting(
