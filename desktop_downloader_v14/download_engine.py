@@ -703,7 +703,8 @@ def _audio_first(selector: str) -> str:
 
 
 def _all_audio_tracks_selector(
-    downloader, quality: str, audio_languages: str = "all", audio_first: bool = False
+    downloader, quality: str, audio_languages: str = "all", audio_first: bool = False,
+    on_fallback: Callable[[], None] | None = None,
 ):
     default_selector = downloader.build_format_selector(
         _audio_first(_video_format_selector(quality)) if audio_first else _video_format_selector(quality)
@@ -721,6 +722,23 @@ def _all_audio_tracks_selector(
     else:
         video_selector = f"(bestvideo[height<={height}]/bestvideo[width<={height}])"
         fallback_selector = f"(best[height<={height}]/best[width<={height}]/best)"
+    # The requested preset (for example "Compatible (MP4)") can rule out every format a
+    # particular video actually has - some sites only ever serve WebM or MKV, for
+    # instance. default_selector alone would then match nothing and fail the whole
+    # download, even though the same quality is available in another container. This
+    # unconstrained-container selector at the same quality is the fallback for that case.
+    safe_selector = downloader.build_format_selector(
+        _audio_first(f"{video_selector}+bestaudio/{fallback_selector}")
+        if audio_first else f"{video_selector}+bestaudio/{fallback_selector}"
+    )
+
+    def _default_with_fallback(context):
+        results = list(default_selector(context))
+        if results:
+            return results
+        if on_fallback is not None:
+            on_fallback()
+        return safe_selector(context)
 
     def select_formats(context):
         tracks = _audio_language_format_ids(context["formats"])
@@ -728,7 +746,7 @@ def _all_audio_tracks_selector(
         if pref not in {"", "all", "auto", "all languages"}:
             if pref in {"original", "original only", "default", "none"}:
                 downloader.params["merge_output_format"] = "mp4/mkv"
-                return default_selector(context)
+                return _default_with_fallback(context)
             wanted = _requested_audio_languages(audio_languages)
             filtered = [
                 (lang, fid)
@@ -746,7 +764,7 @@ def _all_audio_tracks_selector(
                     if audio_first else f"{video_selector}+{tracks[0][1]}/{fallback_selector}"
                 )
                 return selector(context)
-            return default_selector(context)
+            return _default_with_fallback(context)
         downloader.params["merge_output_format"] = "mkv"
         audio_selectors = "+".join(format_id for _, format_id in tracks)
         selector = downloader.build_format_selector(
@@ -2409,9 +2427,22 @@ def _download_with_ytdlp(
                     downloader, audio_languages=audio_languages
                 )
             else:
+                fallback_reported = []
+
+                def _report_format_fallback() -> None:
+                    if not fallback_reported:
+                        fallback_reported.append(True)
+                        progress(
+                            "Using an alternative format",
+                            None,
+                            "The preferred format for this quality isn't available for this "
+                            "video; downloading the same quality in a different format instead.",
+                        )
+
                 downloader.format_selector = _all_audio_tracks_selector(
                     downloader, quality, audio_languages=audio_languages,
                     audio_first=speed_mode == "in order",
+                    on_fallback=_report_format_fallback,
                 )
                 downloader.add_post_processor(
                     _AudioLanguageMetadataPP(downloader, preferred_language=audio_languages)
