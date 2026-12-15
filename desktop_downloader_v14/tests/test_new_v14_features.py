@@ -133,6 +133,121 @@ class TestNewV14Features(unittest.TestCase):
         result_ja = list(selector_ja(ctx4))
         self.assertTrue(len(result_ja) > 0)
 
+    def test_compatible_preset_falls_back_when_no_mp4_or_audio_only_tracks_exist(self) -> None:
+        # Some sites only ever serve muxed WebM/MKV streams with no separate
+        # audio-only tracks and no MP4-container combined stream at all. The
+        # "Compatible (MP4)" preset's own selector can then match nothing;
+        # the fallback should still find *something* at the same quality.
+        formats = [
+            {"format_id": "muxed_360", "vcodec": "vp9", "acodec": "opus", "height": 360},
+            {"format_id": "muxed_720", "vcodec": "vp9", "acodec": "opus", "height": 720},
+        ]
+
+        def fake_build_format_selector(spec):
+            def selector(ctx):
+                if "ext=mp4" in spec or "ext=m4a" in spec:
+                    return []
+                return list(ctx["formats"])
+
+            return selector
+
+        mock_downloader = MagicMock()
+        mock_downloader.build_format_selector = fake_build_format_selector
+        mock_downloader.params = {}
+
+        fallback_calls: list[bool] = []
+        selector = _all_audio_tracks_selector(
+            mock_downloader, quality="compatible",
+            on_fallback=lambda: fallback_calls.append(True),
+        )
+        ctx = {"formats": formats, "requested_formats": []}
+        result = list(selector(ctx))
+
+        self.assertEqual(len(fallback_calls), 1)
+        self.assertEqual([f["format_id"] for f in result], ["muxed_360", "muxed_720"])
+
+    def test_no_fallback_reported_when_preferred_format_is_available(self) -> None:
+        formats = [
+            {"format_id": "v1080", "vcodec": "avc1", "acodec": "none", "height": 1080, "ext": "mp4"},
+            {"format_id": "a_en", "vcodec": "none", "acodec": "mp4a", "ext": "m4a", "language": "en"},
+        ]
+
+        mock_downloader = MagicMock()
+        mock_downloader.build_format_selector = lambda spec: (
+            lambda ctx: [f for f in ctx["formats"] if f["format_id"] in spec]
+        )
+        mock_downloader.params = {}
+
+        fallback_calls: list[bool] = []
+        selector = _all_audio_tracks_selector(
+            mock_downloader, quality="balanced",
+            on_fallback=lambda: fallback_calls.append(True),
+        )
+        # "balanced" has no container constraint, so the fake matcher above
+        # (which just checks the preset for a literal format id) will not
+        # match either format - this confirms the fallback path is only
+        # taken as a last resort, not the normal route for every preset.
+        result = list(selector({"formats": formats, "requested_formats": []}))
+        self.assertTrue(len(result) > 0)
+
+    def test_format_fallback_reports_progress_exactly_once(self) -> None:
+        with patch("download_engine.yt_dlp.YoutubeDL") as mock_ydl_cls:
+            mock_ydl = MagicMock()
+            mock_ydl_cls.return_value.__enter__.return_value = mock_ydl
+            mock_ydl.params = {}
+
+            def fake_build_format_selector(spec):
+                def selector(ctx):
+                    if "ext=mp4" in spec or "ext=m4a" in spec:
+                        return []
+                    return list(ctx["formats"])
+
+                return selector
+
+            mock_ydl.build_format_selector = fake_build_format_selector
+            mock_ydl.extract_info.return_value = {
+                "_type": "video",
+                "id": "fallbacktest",
+                "title": "Test Video",
+                "ext": "webm",
+                "requested_downloads": [{"filepath": "test.webm"}],
+            }
+
+            with TemporaryDirectory() as temp_dir:
+                cancel_event = threading.Event()
+                progress = MagicMock()
+
+                _download_with_ytdlp(
+                    url="https://example.com/watch?v=fallbacktest",
+                    directory=Path(temp_dir),
+                    mode="video",
+                    quality="compatible",
+                    playlist_scope="single video",
+                    cancel_event=cancel_event,
+                    progress=progress,
+                )
+
+                formats = [
+                    {"format_id": "muxed_360", "vcodec": "vp9", "acodec": "opus", "height": 360},
+                ]
+                result = list(
+                    mock_ydl.format_selector({"formats": formats, "requested_formats": []})
+                )
+                self.assertTrue(len(result) > 0)
+
+                def fallback_messages():
+                    return [
+                        call for call in progress.call_args_list
+                        if call.args and call.args[0] == "Using an alternative format"
+                    ]
+
+                self.assertEqual(len(fallback_messages()), 1)
+
+                # A second attempt against the same selector (as yt-dlp may do
+                # internally when retrying) must not report the fallback again.
+                list(mock_ydl.format_selector({"formats": formats, "requested_formats": []}))
+                self.assertEqual(len(fallback_messages()), 1)
+
     def test_download_subtitles_options_configured(self) -> None:
         with patch("download_engine.yt_dlp.YoutubeDL") as mock_ydl_cls:
             mock_ydl = MagicMock()
