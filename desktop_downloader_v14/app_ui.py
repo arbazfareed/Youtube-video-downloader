@@ -1537,7 +1537,12 @@ class UiMixin:
             self.root.after(50, self._set_initial_preview_splitter_position)
             return
         self._main_splitter_initial_sash_set = True
-        preview_pane_width = min(396, max(0, width - 600))
+        # The preview pane used to flatline at 396px on anything wider than a
+        # ~1000px window, leaving the video stage cramped and hard to make out
+        # even on a large monitor. It now keeps growing with the window, up to
+        # a generous cap, while the queue/history side still always keeps its
+        # existing minimum of 600px.
+        preview_pane_width = min(640, max(0, width - 600))
         splitter.sashpos(0, max(0, width - preview_pane_width))
 
     def _resize_sidebar_content(self, event) -> None:

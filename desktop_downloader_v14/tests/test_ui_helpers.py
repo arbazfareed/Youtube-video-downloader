@@ -118,8 +118,34 @@ class UiStartupWiringTests(unittest.TestCase):
 
         app._set_initial_preview_splitter_position()
 
-        app._main_splitter.sashpos.assert_called_once_with(0, 608)
+        app._main_splitter.sashpos.assert_called_once_with(0, 600)
         self.assertTrue(app._main_splitter_initial_sash_set)
+
+    def test_preview_splitter_still_leaves_the_narrow_queue_its_old_minimum(self):
+        """At widths too narrow for the preview's full growing room, the queue/history
+        side must still get at least the same minimum it always has."""
+        app = DownloaderApp.__new__(DownloaderApp)
+        app._main_splitter_stacked = False
+        app._main_splitter = Mock()
+        app._main_splitter.winfo_width.return_value = 700
+        app.root = Mock()
+
+        app._set_initial_preview_splitter_position()
+
+        app._main_splitter.sashpos.assert_called_once_with(0, 600)
+
+    def test_preview_splitter_keeps_growing_on_a_wide_window_instead_of_flatlining(self):
+        """A wide window used to flatline the preview pane at 396px; it should now keep
+        growing (up to a generous cap) instead of staying cramped on a large monitor."""
+        app = DownloaderApp.__new__(DownloaderApp)
+        app._main_splitter_stacked = False
+        app._main_splitter = Mock()
+        app._main_splitter.winfo_width.return_value = 2000
+        app.root = Mock()
+
+        app._set_initial_preview_splitter_position()
+
+        app._main_splitter.sashpos.assert_called_once_with(0, 1360)
 
     def test_preview_splitter_retries_before_it_is_mapped(self):
         app = DownloaderApp.__new__(DownloaderApp)
