@@ -107,6 +107,19 @@ for overnight). Outside every window, the shared speed limit set in Preferences 
 exactly as it always has. Windows can be turned off without deleting them, or removed
 entirely, from the same screen. This is time-of-day only - the same every day of the week.
 
+## Choose how downloaded files are named
+
+In **Preferences**, under **Schedule & files**, **Naming pattern…** lets you choose how
+downloaded files are named and organized instead of always getting the app's fixed layout
+(`playlist folder / title [id]`). Build your own pattern from tokens such as `{title}`,
+`{uploader}`, `{upload_date}`, `{resolution}`, `{playlist_title}`, and `{playlist_index}` -
+for example, `{uploader}/{upload_date} - {title} [{id}]` saves each video into a folder
+named after its channel. A slash in the pattern creates a subfolder. The dialog shows a
+live preview of a sample filename as you type, and the file extension is always added
+automatically. A pattern can't start with a slash or a drive letter, or contain a `..` or
+raw `%` - the app explains why and leaves your saved pattern unchanged if you try. **Reset
+to default** restores the original layout.
+
 ## Saved Wi-Fi passwords (Windows only)
 
 Under **Tools & utilities**, **Saved Wi-Fi passwords (this computer)...** lists the Wi-Fi networks this computer has already connected to and remembered, and lets you reveal one saved password at a time by selecting the network and pressing **Show**. This only reads what Windows itself has stored; it cannot find the password for a network nobody on this computer has joined, and nothing is sent anywhere. It only works on Windows, because it uses a Windows network tool (`netsh`); on other systems the app tells you this plainly.

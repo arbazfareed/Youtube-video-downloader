@@ -349,6 +349,7 @@ class DownloadsMixin:
             "subtitle_languages": getattr(self, "subtitle_languages", None).get()
             if getattr(self, "subtitle_languages", None)
             else "en,hi",
+            "filename_template": self._filename_template(),
         }
         self.history.set_setting("retry_attempts", str(retry_policy.attempts))
         self.history.set_setting("retry_base_delay", str(retry_policy.base_delay))
@@ -432,6 +433,7 @@ class DownloadsMixin:
             subtitle_languages=options.get("subtitle_languages", "en,hi"),
             playlist_items=options.get("playlist_items", ""),
             geo_bypass_country=options.get("geo_bypass_country", ""),
+            filename_template=options.get("filename_template", ""),
         )
         self._download_futures[job_id] = future
         future.add_done_callback(
