@@ -2189,6 +2189,7 @@ def _download_with_ytdlp(
     subtitle_languages: str = "en,hi",
     playlist_items: str = "",
     geo_bypass_country: str = "",
+    filename_template: str = "",
 ) -> str:
     geo_bypass_country = geo_bypass_country.strip().upper()
     if geo_bypass_country and not re.fullmatch(r"[A-Z]{2}", geo_bypass_country):
@@ -2298,12 +2299,11 @@ def _download_with_ytdlp(
                 _progress_details(data.get("filename"), data.get("downloaded_bytes"), None),
             )
 
+    from filename_template import render_outtmpl
+
     options: dict = {
         "paths": {"home": str(directory)},
-        "outtmpl": {
-            "default": "%(playlist_title,playlist|Single Videos)s/%(playlist_index&{} - |)s"
-            "%(title).80B [%(id)s].%(ext)s",
-        },
+        "outtmpl": render_outtmpl(filename_template),
         "trim_file_name": 100,
         "windowsfilenames": True,
         "noplaylist": playlist_scope == "single video",
@@ -2664,6 +2664,7 @@ def download_url(
     subtitle_languages: str = "en,hi",
     playlist_items: str = "",
     geo_bypass_country: str = "",
+    filename_template: str = "",
 ) -> str:
     geo_bypass_country = geo_bypass_country.strip().upper()
     if geo_bypass_country and not re.fullmatch(r"[A-Z]{2}", geo_bypass_country):
@@ -2775,6 +2776,7 @@ def download_url(
                             subtitle_languages=subtitle_languages,
                             playlist_items=playlist_items,
                             geo_bypass_country=geo_bypass_country,
+                            filename_template=filename_template,
                         )
                 else:
                     try:
@@ -2810,6 +2812,7 @@ def download_url(
                                     subtitle_languages=subtitle_languages,
                                     playlist_items=playlist_items,
                                     geo_bypass_country=geo_bypass_country,
+                                    filename_template=filename_template,
                                 )
                                 break
                             except DownloadCancelled:

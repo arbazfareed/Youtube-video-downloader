@@ -1928,4 +1928,13 @@ class UiMixin:
         ).grid(row=8, column=1, sticky="w", padx=10, pady=(0, 6))
         self.cloud_provider.trace_add("write", self._save_cloud_preferences)
         self.cloud_folder.trace_add("write", self._save_cloud_preferences)
+        ttk.Separator(automation).grid(
+            row=9, column=0, columnspan=2, sticky="ew", pady=12
+        )
+        ttk.Button(
+            automation, text=self._t("Naming pattern…"), command=self.open_filename_template_dialog,
+        ).grid(row=10, column=0, sticky="w", pady=7)
+        ttk.Label(
+            automation, text=self._t("Choose how downloaded files are named and organized."),
+        ).grid(row=10, column=1, sticky="w", padx=10, pady=7)
         self._update_destination_mode()
