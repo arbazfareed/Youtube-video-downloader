@@ -167,6 +167,35 @@ class ParsePageTests(unittest.TestCase):
         page = site_scraper.parse_page(JS_ONLY, "http://x.test/js")
         self.assertTrue(any("JavaScript" in n for n in page.notes))
 
+    def test_soft_404_page_is_flagged_and_its_datasets_dropped(self):
+        html = (
+            "<html><head><title>404 - Page Not Found</title></head><body>"
+            "<p>Sorry, we could not find that page. It may have moved.</p>"
+            "<table><tr><th>A</th></tr><tr><td>1</td></tr></table>"
+            "</body></html>"
+        )
+        page = site_scraper.parse_page(html, "http://x.test/missing")
+        self.assertEqual(page.soft_failure, "soft_404")
+        self.assertEqual(page.datasets, [])
+        self.assertTrue(any("page not found" in n.lower() for n in page.notes))
+
+    def test_an_ordinary_page_has_no_soft_failure(self):
+        page = site_scraper.parse_page(SHOP, "http://x.test/shop")
+        self.assertEqual(page.soft_failure, "")
+
+    def test_login_wall_with_little_text_is_not_mistaken_for_an_empty_shell(self):
+        page = site_scraper.parse_page(
+            '<html><body><form><input type="password"></form></body></html>', "http://x.test/")
+        self.assertEqual(page.soft_failure, "")
+        self.assertTrue(any("sign in" in n for n in page.notes))
+
+    def test_a_table_only_page_with_no_narrative_text_is_not_an_empty_shell(self):
+        html = ("<html><body><table><tr><th>Item</th><th>Price</th></tr>"
+                "<tr><td>Pen</td><td>$5</td></tr></table></body></html>")
+        page = site_scraper.parse_page(html, "http://x.test/data")
+        self.assertEqual(page.soft_failure, "")
+        self.assertEqual(len(page.datasets), 1)
+
     def test_login_wall_is_noted(self):
         page = site_scraper.parse_page('<html><body><form><input type="password"></form></body></html>', "http://x.test/")
         self.assertTrue(any("sign in" in n for n in page.notes))

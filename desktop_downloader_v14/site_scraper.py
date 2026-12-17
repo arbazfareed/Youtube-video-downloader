@@ -45,6 +45,7 @@ import requests
 import urllib3
 import site_discovery
 import site_robots
+import site_soft404
 from bs4 import BeautifulSoup, Tag
 
 USER_AGENT_TOKEN = "SmartDownloader"
@@ -178,6 +179,8 @@ class PageData:
     contacts: dict[str, list[str]] = field(default_factory=dict)
     notes: list[str] = field(default_factory=list)
     next_url: str = ""
+    soft_failure: str = ""          # "" | "soft_404" | "blocked" | "challenge" | "empty_shell":
+                                     # a 200 status that still reads like a failure (site_soft404.py)
 
 
 @dataclass
@@ -928,7 +931,20 @@ def parse_page(html: str, url: str, status: int = 200, rules: list | None = None
         dataset.source = url
         if dataset.confidence < 0:
             score_dataset(dataset)
-    if _looks_login_walled(soup, page.text):
+    login_walled = _looks_login_walled(soup, page.text)
+    soft_failure = site_soft404.classify(page.title, page.text, page.status)
+    # A sign-in page is often short on visible text too, but it is not a fake "not found"/blocked/
+    # challenge/empty-shell page: it is a real page that is legitimately asking the visitor to log in,
+    # so a login wall always takes priority over the (much less specific) empty_shell category. A page
+    # that is nothing but a data table (no narrative text, no title) is real data too, not an empty
+    # shell, so empty_shell never overrides a page where real datasets were actually extracted.
+    is_overridden_empty_shell = soft_failure is not None and soft_failure.category == "empty_shell" and (
+        login_walled or page.datasets)
+    if soft_failure is not None and not is_overridden_empty_shell:
+        page.soft_failure = soft_failure.category
+        page.notes.append(soft_failure.note)
+        page.datasets = []      # a fake "not found", blocked or challenge page has nothing worth keeping
+    elif login_walled:
         page.notes.append("This page asks you to sign in. Only the public part could be read.")
     elif _looks_js_only(soup, page.text, page.datasets):
         page.notes.append(
@@ -1645,10 +1661,12 @@ def merge_datasets(pages: list[PageData]) -> list[Dataset]:
 
 def pages_overview(pages: list[PageData]) -> Dataset:
     return Dataset(
-        "Pages", "pages", ["URL", "Title", "Description", "Main heading", "Words", "Tables found", "Notes"],
+        "Pages", "pages",
+        ["URL", "Title", "Description", "Main heading", "Words", "Tables found", "Soft failure", "Notes"],
         [[p.final_url or p.url, p.title, p.description[:300],
           next((h for level, h in p.headings if level == 1), ""),
-          str(len(p.text.split())), str(len(p.datasets)), " ".join(p.notes)] for p in pages])
+          str(len(p.text.split())), str(len(p.datasets)),
+          site_soft404.LABELS.get(p.soft_failure, ""), " ".join(p.notes)] for p in pages])
 
 
 def _checkpoint_headers_fingerprint(headers) -> str:
