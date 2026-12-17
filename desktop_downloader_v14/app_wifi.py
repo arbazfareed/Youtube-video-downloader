@@ -409,6 +409,7 @@ class WifiMixin:
         analyze_button.configure(command=analyze)
         window.protocol("WM_DELETE_WINDOW", close_window)
         window.bind("<Escape>", lambda _event: close_window())
+        make_toplevel_accessible(window, initial_focus=network_box, close=close_window)
         load_profiles()
 
     def open_wifi_qr_generator(self) -> None:
@@ -546,6 +547,7 @@ class WifiMixin:
         listing.bind("<Double-1>", lambda _event: create_qr())
         window.bind("<Escape>", lambda _event: window.destroy())
         window.grab_set()
+        make_toplevel_accessible(window, initial_focus=listing)
         load_profiles()
 
 
@@ -610,7 +612,8 @@ class WifiMixin:
         controls.columnconfigure(1, weight=1)
         ttk.Label(controls, text=self._t("Filter")).grid(row=0, column=0, padx=(0, 8))
         search = tk.StringVar()
-        ttk.Entry(controls, textvariable=search).grid(row=0, column=1, sticky="ew")
+        search_entry = ttk.Entry(controls, textvariable=search)
+        search_entry.grid(row=0, column=1, sticky="ew")
         status = tk.StringVar(value=self._t("Ready to scan"))
         ttk.Label(controls, textvariable=status).grid(row=0, column=2, padx=(10, 0))
 
@@ -777,6 +780,7 @@ class WifiMixin:
             self.root.winfo_rootx() + 35, self.root.winfo_rooty() + 35
         ))
         window.grab_set()
+        make_toplevel_accessible(window, initial_focus=search_entry)
         scan()
 
     def _show_wifi_recovery_help(self, tree, nearby, parent) -> None:
@@ -864,7 +868,7 @@ class WifiMixin:
         ttk.Button(buttons, text=self._t("Close"), command=window.destroy).pack(side="left")
         window.bind("<Escape>", lambda _event: window.destroy())
         window.grab_set()
-        entry.focus_set()
+        make_toplevel_accessible(window, initial_focus=entry)
 
 
     def _show_wifi_security_advice(self, tree, nearby, parent) -> None:
@@ -923,6 +927,7 @@ class WifiMixin:
         ).grid(row=1, column=0, columnspan=2, sticky="ew", padx=14, pady=(0, 10))
 
         fields = {}
+        first_field_entry = None
         for row, (key, label, hint) in enumerate((
             ("ssid", "Network name (SSID)", ""),
             ("bssid", "BSSID", "Example: 10:20:30:40:50:60"),
@@ -940,6 +945,8 @@ class WifiMixin:
                 if key == "bssid":
                     entry.delete(0, "end")
             fields[key] = value
+            if first_field_entry is None:
+                first_field_entry = entry
 
         authorized = tk.BooleanVar(value=False)
         ttk.Checkbutton(
@@ -992,10 +999,12 @@ class WifiMixin:
         ).pack(anchor="w", padx=8, pady=3)
 
         status = tk.StringVar(value=self._t("Waiting for owner authorization."))
-        ttk.Label(
+        status_label = ttk.Label(
             window, textvariable=status, wraplength=680, justify="left",
             padding=(10, 8), style="Hint.TLabel",
-        ).grid(row=11, column=0, columnspan=2, sticky="ew", padx=14, pady=(8, 2))
+        )
+        status_label.grid(row=11, column=0, columnspan=2, sticky="ew", padx=14, pady=(8, 2))
+        make_status_readout_focusable(status_label)
         detail = tk.StringVar(
             value=self._t("No passwords are requested, displayed, logged, or saved by this workflow.")
         )
@@ -1098,6 +1107,7 @@ class WifiMixin:
         check_button.configure(command=check_sources)
         window.bind("<Escape>", lambda _event: window.destroy())
         window.grab_set()
+        make_toplevel_accessible(window, initial_focus=first_field_entry)
 
 
     def open_wifi_diagnostics(self) -> None:
@@ -1179,6 +1189,7 @@ class WifiMixin:
         refresh_button.configure(command=run_diagnostics)
         window.bind("<Escape>", lambda _event: window.destroy())
         window.grab_set()
+        make_toplevel_accessible(window, initial_focus=refresh_button)
         run_diagnostics()
 
 
@@ -1283,6 +1294,7 @@ class WifiMixin:
         window.protocol("WM_DELETE_WINDOW", close_monitor)
         window.bind("<Escape>", lambda _event: close_monitor())
         window.grab_set()
+        make_toplevel_accessible(window, initial_focus=start_button, close=close_monitor)
 
 
     def open_wifi_channel_planner(self) -> None:
@@ -1358,6 +1370,7 @@ class WifiMixin:
         scan_button.configure(command=scan)
         window.bind("<Escape>", lambda _event: window.destroy())
         window.grab_set()
+        make_toplevel_accessible(window, initial_focus=scan_button)
         scan()
 
 
@@ -1437,6 +1450,7 @@ class WifiMixin:
         run_button.configure(command=run_check)
         window.bind("<Escape>", lambda _event: window.destroy())
         window.grab_set()
+        make_toplevel_accessible(window, initial_focus=run_button)
         run_check()
 
     
@@ -1544,6 +1558,7 @@ class WifiMixin:
         history_button.configure(command=show_history)
         window.bind("<Escape>", lambda _event: window.destroy())
         window.grab_set()
+        make_toplevel_accessible(window, initial_focus=run_button)
         run_test()
 
     
@@ -1573,7 +1588,7 @@ class WifiMixin:
                 except Exception as error:
                     status.set(self._t("Device inventory could not complete.")); show(self._t("Could not read local device list: {reason}").format(reason=error))
             self.root.after(150,poll)
-        refresh.configure(command=load); window.bind("<Escape>",lambda _e:window.destroy()); window.grab_set(); load()
+        refresh.configure(command=load); window.bind("<Escape>",lambda _e:window.destroy()); window.grab_set(); make_toplevel_accessible(window, initial_focus=refresh); load()
 
 
     def open_wifi_data_usage_monitor(self) -> None:
@@ -1678,6 +1693,7 @@ class WifiMixin:
         stop.configure(command=halt)
         window.bind("<Escape>", lambda _event: window.destroy())
         window.grab_set()
+        make_toplevel_accessible(window, initial_focus=start)
 
 
     def open_wifi_security_audit(self) -> None:
@@ -1749,6 +1765,7 @@ class WifiMixin:
         ttk.Button(controls, text=self._t("Close"), command=window.destroy).pack(side="left")
         window.bind("<Escape>", lambda _event: window.destroy())
         window.grab_set()
+        make_toplevel_accessible(window, initial_focus=refresh)
         load()
 
 
@@ -1819,6 +1836,7 @@ class WifiMixin:
         ttk.Button(controls, text=self._t("Close"), command=window.destroy).pack(side="left")
         window.bind("<Escape>", lambda _event: window.destroy())
         window.grab_set()
+        make_toplevel_accessible(window, initial_focus=refresh)
         load()
 
 
@@ -1953,6 +1971,7 @@ class WifiMixin:
         trust_button.configure(command=trust_selected)
         window.bind("<Escape>", lambda _event: window.destroy())
         window.grab_set()
+        make_toplevel_accessible(window, initial_focus=scan_button)
         scan()
 
 
@@ -2056,6 +2075,7 @@ class WifiMixin:
         compare_button.configure(command=compare_current)
         window.bind("<Escape>", lambda _event: window.destroy())
         window.grab_set()
+        make_toplevel_accessible(window, initial_focus=capture_button)
         capture_baseline()
 
 
@@ -2108,7 +2128,9 @@ class WifiMixin:
                 compare_button.configure(state="normal")
             read_snapshot(done)
         baseline_button.configure(command=capture); compare_button.configure(command=compare)
-        window.bind("<Escape>",lambda _event:window.destroy()); window.grab_set(); capture()
+        window.bind("<Escape>",lambda _event:window.destroy()); window.grab_set()
+        make_toplevel_accessible(window, initial_focus=baseline_button)
+        capture()
 
 
 
@@ -2264,6 +2286,7 @@ class WifiMixin:
         window.protocol("WM_DELETE_WINDOW", close_window)
         window.bind("<Escape>", lambda _event: close_window())
         window.grab_set()
+        make_toplevel_accessible(window, initial_focus=start_button, close=close_window)
         start()
 
 
@@ -2335,6 +2358,7 @@ class WifiMixin:
         refresh.configure(command=load)
         window.bind("<Escape>", lambda _event: window.destroy())
         window.grab_set()
+        make_toplevel_accessible(window, initial_focus=refresh)
         load()
 
 
@@ -2405,6 +2429,7 @@ class WifiMixin:
         refresh.configure(command=load)
         window.bind("<Escape>", lambda _event: window.destroy())
         window.grab_set()
+        make_toplevel_accessible(window, initial_focus=refresh)
         load()
 
     def open_wifi_coverage_survey(self) -> None:
@@ -2454,7 +2479,8 @@ class WifiMixin:
             row=0, column=0, sticky="w", padx=(0, 8)
         )
         location = tk.StringVar()
-        ttk.Entry(controls, textvariable=location, width=24).grid(
+        location_entry = ttk.Entry(controls, textvariable=location, width=24)
+        location_entry.grid(
             row=0, column=1, sticky="ew"
         )
         capture = ttk.Button(controls, text=self._t("Capture sample"))
@@ -2521,6 +2547,7 @@ class WifiMixin:
         clear.configure(command=clear_survey)
         window.bind("<Escape>", lambda _event: window.destroy())
         window.grab_set()
+        make_toplevel_accessible(window, initial_focus=location_entry)
         show_report()
 
     def open_wifi_roaming_monitor(self) -> None:
@@ -2620,6 +2647,7 @@ class WifiMixin:
         window.protocol("WM_DELETE_WINDOW", close_monitor)
         window.bind("<Escape>", lambda _event: close_monitor())
         window.grab_set()
+        make_toplevel_accessible(window, initial_focus=start_button, close=close_monitor)
         render()
 
 
@@ -2710,6 +2738,7 @@ class WifiMixin:
         ttk.Button(controls, text=self._t("Close"), command=close_window).pack(side="left")
         window.protocol("WM_DELETE_WINDOW", close_window)
         window.bind("<Escape>", lambda _event: close_window())
+        make_toplevel_accessible(window, initial_focus=start_button, close=close_window)
         render()
 
     def _collect_wifi_problem_sample(self) -> dict[str, object]:
@@ -2926,6 +2955,7 @@ class WifiMixin:
             closed = True
             window.destroy()
 
+        make_toplevel_accessible(window, initial_focus=profiles, close=close_window)
         load_profiles()
 
 
@@ -3090,6 +3120,7 @@ class WifiMixin:
         refresh_button.configure(command=refresh)
         window.bind("<Escape>", lambda _event: window.destroy())
         window.grab_set()
+        make_toplevel_accessible(window, initial_focus=refresh_button)
         refresh()
 
     def open_wifi_dns_profile_manager(self) -> None:
@@ -3273,6 +3304,7 @@ class WifiMixin:
             closed = True
             window.destroy()
 
+        make_toplevel_accessible(window, initial_focus=adapter_box, close=close_window)
         preset_changed()
         load_adapters()
 
@@ -3351,6 +3383,7 @@ class WifiMixin:
         check_button.configure(command=run_check)
         window.protocol("WM_DELETE_WINDOW", close_window)
         window.bind("<Escape>", lambda _event: close_window())
+        make_toplevel_accessible(window, initial_focus=check_button, close=close_window)
         run_check()
 
 
@@ -3468,7 +3501,7 @@ class WifiMixin:
         window.protocol("WM_DELETE_WINDOW", close_window)
         window.bind("<Escape>", lambda _event: close_window())
         window.grab_set()
-        target_entry.focus_set()
+        make_toplevel_accessible(window, initial_focus=target_entry, close=close_window)
 
     def open_wifi_threat_center(self) -> None:
         """Run a unified, read-only assessment using existing Wi-Fi evidence sources."""
@@ -3575,6 +3608,7 @@ class WifiMixin:
         window.protocol("WM_DELETE_WINDOW", close_window)
         window.bind("<Escape>", lambda _event: close_window())
         window.grab_set()
+        make_toplevel_accessible(window, initial_focus=refresh_button, close=close_window)
         assess_now()
 
     def open_wifi_threat_watchtower(self) -> None:
@@ -3725,6 +3759,7 @@ class WifiMixin:
         window.protocol("WM_DELETE_WINDOW", close_window)
         window.bind("<Escape>", lambda _event: close_window())
         window.grab_set()
+        make_toplevel_accessible(window, initial_focus=start_button, close=close_window)
         show([
             "Watchtower is stopped until you press Start monitoring.",
             "It passively reads Windows WLAN profile and nearby broadcast metadata at your chosen interval.",
@@ -3914,6 +3949,7 @@ class WifiMixin:
         run_button.configure(command=run_check)
         window.bind("<Escape>", lambda _event: window.destroy())
         window.grab_set()
+        make_toplevel_accessible(window, initial_focus=run_button)
 
     def open_wifi_environment_drift_intelligence(self) -> None:
         """Learn a local wireless baseline and explain persistent environment changes."""
@@ -4074,6 +4110,7 @@ class WifiMixin:
         window.protocol("WM_DELETE_WINDOW", close)
         window.bind("<Escape>", lambda _event: close())
         window.grab_set()
+        make_toplevel_accessible(window, initial_focus=baseline_button, close=close)
         show_report()
 
 
@@ -4184,4 +4221,5 @@ class WifiMixin:
         window.protocol("WM_DELETE_WINDOW", close_window)
         window.bind("<Escape>", lambda _event: close_window())
         window.grab_set()
+        make_toplevel_accessible(window, initial_focus=collect_button, close=close_window)
         render()
