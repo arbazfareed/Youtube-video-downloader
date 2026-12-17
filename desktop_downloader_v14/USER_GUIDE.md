@@ -212,6 +212,10 @@ Tick **Try a small sample first** to read only the first 10 pages. Use it to che
 
 After the page is read, a **What was found** window lists every table with its rows and columns. Click a table to see its first rows, untick the ones you don't want, then **Save selected**. Cancel saves nothing. Repeating jobs skip the preview.
 
+### Pages that answer but have nothing real to say
+
+Some sites answer with a normal "everything's fine" status even when the page itself is a dead end: a "page not found" message dressed up as a real page, an access-denied or "blocked" notice, an anti-bot check screen (the kind that asks you to prove you're human before showing anything), or a near-blank page with no title and almost no text. Left alone, a page like that can slip into your exported files looking like real data. The app checks for this after reading each page and, when it recognises one of these, marks that row's **Soft failure** column in the pages overview (Soft 404, Blocked, Challenge or Empty shell) and explains what it saw in the notes - and does not save any table it may have mistakenly pulled from that page. Pages that genuinely sign you in, or that are just short (a contact page, a single data table with no other text), are not affected; only pages that clearly read like one of the four cases above are flagged.
+
 ## Will it fit?
 
 Paste a link and click **Will it fit?** before downloading. The app asks the site what it offers (nothing is downloaded) and shows, for every quality, the size, the time it would take at your recent download speed, and how much disk space would be left. It recommends the best quality that still fits (it keeps about 0.5 GB free), and **Use this quality** fills in the Resolution box for you. Sizes marked ≈ are estimates; for playlists the first video is measured and multiplied by the number of videos. The speed is learned from your recent downloads, so it shows "unknown" until you have downloaded something.
