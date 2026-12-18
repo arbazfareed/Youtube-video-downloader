@@ -9,7 +9,7 @@ from datetime import datetime
 from pathlib import Path
 from urllib.parse import urlsplit
 
-from site_scraper import Dataset, SiteData
+from site_scraper import Dataset, SiteData, field_quality
 
 FORMATS = ("xlsx", "csv", "json", "md", "sqlite")
 FORMAT_LABELS = {
@@ -90,6 +90,24 @@ def _all_tables(site: SiteData) -> list[Dataset]:
     return tables
 
 
+def _field_quality_rows(site: SiteData) -> list[list[str]]:
+    """One row per column of every rated table: how much of it is actually filled in.
+
+    A table's overall confidence score can look fine while one column you actually need is
+    empty in almost every row; this breaks that down field by field so the gap is visible
+    without opening every row."""
+    rows: list[list[str]] = []
+    for table in site.datasets:
+        if table.confidence < 0 or not table.headers:
+            continue
+        for field in field_quality(table):
+            rows.append([
+                table.name, field["column"], str(field["filled"]), str(field["missing"]),
+                f"{field['missing_percent']}%",
+            ])
+    return rows
+
+
 def _summary_rows(site: SiteData) -> list[list[str]]:
     first = site.pages[0] if site.pages else None
     rows = [
@@ -157,6 +175,10 @@ def write_xlsx(site: SiteData, path: Path) -> Path:
     fill(summary, ["Item", "Value"], summary_rows)
     summary.freeze_panes = "A2"
     summary.column_dimensions["B"].width = 90
+    quality_rows = _field_quality_rows(site)
+    if quality_rows:
+        quality_sheet = workbook.create_sheet(_sheet_name("Field quality", used))
+        fill(quality_sheet, ["Table", "Column", "Filled", "Missing", "Missing %"], quality_rows)
     for table in _all_tables(site):
         fill(workbook.create_sheet(_sheet_name(table.name, used)), table.headers, table.rows, table.types)
     if site.failures:
@@ -224,6 +246,7 @@ def site_to_dict(site: SiteData) -> dict:
         "tables": [
             {"name": t.name, "kind": t.kind, "source": t.source, "columns": t.headers,
              "confidence": t.confidence if t.confidence >= 0 else None, "confidence_reason": t.reason,
+             "field_quality": field_quality(t) if t.confidence >= 0 else [],
              "rows": [dict(zip(t.headers, _typed_row(t, row))) for row in t.rows]}
             for t in site.datasets
         ],
@@ -284,6 +307,10 @@ def write_markdown(site: SiteData, path: Path) -> Path:
         lines += [f"## {table.name}", ""]
         if table.confidence >= 0:
             lines += [f"_Confidence {round(table.confidence * 100)}%: {table.reason}_", ""]
+            gaps = [f for f in field_quality(table) if f["missing_percent"] >= 30 and f["rows"]]
+            if gaps:
+                worst = ", ".join(f"{g['column']} ({g['missing_percent']}% missing)" for g in gaps[:6])
+                lines += [f"_Fields with notable gaps: {worst}._", ""]
         lines.append("| " + " | ".join(_md_cell(h) for h in table.headers) + " |")
         lines.append("|" + "|".join(" --- " for _ in table.headers) + "|")
         for row in table.rows[:_MD_ROW_LIMIT]:

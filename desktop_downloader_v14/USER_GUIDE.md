@@ -260,6 +260,8 @@ When automatic detection picks the wrong thing, tell the app what you want: in t
 
 Every table now has a **Confidence** score (0–100%) and a plain reason, shown in the preview window, in the Summary sheet, the Markdown and the JSON. Tables the app is unsure about start unticked in the preview; you can still tick them.
 
+A single Confidence score can look fine while one column you actually need is empty almost every time (a "Phone" column scraped from a page that rarely lists one, say). The Excel export adds a **Field quality** sheet listing every rated table's columns with how many rows are filled in and how many are missing, the JSON export adds a `field_quality` list to each table, and the Markdown report calls out any field missing in 30% or more of rows right under that table's heading.
+
 ### Clean the data
 
 With **Clean the data** ticked (the default), each table is tidied before saving:
