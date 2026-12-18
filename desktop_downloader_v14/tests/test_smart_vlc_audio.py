@@ -1635,7 +1635,7 @@ class SmartVlcAudioTrackTest(unittest.TestCase):
         self.mixin.preview_player_play_button = MagicMock()
 
         with patch("app_media.threading.Thread") as thread:
-            self.mixin._stop_video_preview()
+            self.mixin._stop_video_preview(release_instance=True)
 
         thread.assert_called_once()
         thread.call_args.kwargs["target"]()
@@ -1657,13 +1657,36 @@ class SmartVlcAudioTrackTest(unittest.TestCase):
         self.mixin._preview_vlc_instance = instance
 
         with patch("app_media.threading.Thread") as thread:
-            self.mixin._stop_video_preview()
+            self.mixin._stop_video_preview(release_instance=True)
 
         thread.assert_called_once()
         thread.call_args.kwargs["target"]()
         instance.release.assert_called_once_with()
         self.assertIsNone(self.mixin._preview_vlc_player)
         self.assertIsNone(self.mixin._preview_vlc_instance)
+
+    def test_preview_stop_keeps_vlc_instance_alive_by_default(self):
+        # Recreating the libVLC Instance from scratch is what makes switching
+        # videos slow and briefly freezes the window, so an ordinary stop
+        # (no release_instance=True) must leave the Instance in place for the
+        # next video to reuse.
+        player = MagicMock()
+        instance = MagicMock()
+        self.mixin._preview_vlc_player = player
+        self.mixin._preview_vlc_instance = instance
+        self.mixin._preview_vlc = MagicMock()
+        self.mixin.preview_video_status = _FakeTkVar("")
+        self.mixin.preview_player_play_button = MagicMock()
+
+        with patch("app_media.threading.Thread") as thread:
+            self.mixin._stop_video_preview()
+
+        thread.assert_called_once()
+        thread.call_args.kwargs["target"]()
+        player.release.assert_called_once_with()
+        instance.release.assert_not_called()
+        self.assertIsNone(self.mixin._preview_vlc_player)
+        self.assertIs(self.mixin._preview_vlc_instance, instance)
 
 
 

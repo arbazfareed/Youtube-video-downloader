@@ -461,7 +461,9 @@ class EventsMixin:
 
     def _close(self) -> None:
         self._flush_usage(repeat=False)
-        self._clear_video_preview()
+        # The app is closing for good, so this is the one place the kept-alive libVLC
+        # preview Instance (see _stop_video_preview) should actually be released.
+        self._clear_video_preview(release_instance=True)
         self._close_in_app_player()
         for timer in self.schedule_timers.values():
             timer.cancel()
