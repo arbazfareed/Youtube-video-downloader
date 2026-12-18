@@ -158,6 +158,7 @@ class Dataset:
     confidence: float = -1.0       # 0..1 how trustworthy the table looks; -1 = not rated
     reason: str = ""               # plain-language why
     types: list[str] = field(default_factory=list)   # per column after cleaning: text | number:N | date | datetime
+    missing_by_column: list[int] = field(default_factory=list)   # per header: rows blank/absent in that column
 
 
 @dataclass
@@ -821,6 +822,10 @@ def score_dataset(dataset: Dataset) -> Dataset:
     size = min(1.0, len(rows) / 5)
     base = _KIND_BASE.get(dataset.kind, 0.7)
     dataset.confidence = round(max(0.0, min(1.0, base * (0.5 * fill + 0.2 * named + 0.3 * size))), 2)
+    dataset.missing_by_column = [
+        sum(1 for row in rows if index >= len(row) or not str(row[index]).strip())
+        for index in range(len(headers))
+    ]
     parts = [f"{_KIND_WHY.get(dataset.kind, 'detected automatically')}", f"{len(rows)} row(s)",
              f"{round(fill * 100)}% of cells filled"]
     if named < 0.7:
@@ -829,6 +834,28 @@ def score_dataset(dataset: Dataset) -> Dataset:
         parts.append("very few rows")
     dataset.reason = "; ".join(parts)
     return dataset
+
+
+def field_quality(dataset: Dataset) -> list[dict]:
+    """Per-column fill/missing counts for a table, so a gap in one field doesn't hide behind the
+    table's single overall confidence score - e.g. a table that is "90% filled" could still be
+    missing the one column you actually need in every row."""
+    total = len(dataset.rows)
+    missing_by_column = dataset.missing_by_column if len(dataset.missing_by_column) == len(dataset.headers) else [
+        sum(1 for row in dataset.rows if index >= len(row) or not str(row[index]).strip())
+        for index in range(len(dataset.headers))
+    ]
+    report = []
+    for index, header in enumerate(dataset.headers):
+        missing = missing_by_column[index]
+        report.append({
+            "column": header,
+            "rows": total,
+            "filled": total - missing,
+            "missing": missing,
+            "missing_percent": round(100 * missing / total, 1) if total else 0.0,
+        })
+    return report
 
 
 _TABLE_TAG = re.compile(r"<(/?)(table|thead|tbody|tfoot|tr|td|th)\b[^>]*>", re.I)
