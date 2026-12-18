@@ -827,6 +827,14 @@ class MediaMixin:
             )
             variable.set(selected_label or "")
 
+        # When there is more than one video to choose from, the switcher that lets the
+        # user go back or pick a different video is of immediate use, so reveal it
+        # automatically instead of leaving it collapsed behind a header the user has to
+        # notice and click.
+        videos_section = getattr(self, "_preview_videos_section", None)
+        if videos_section is not None and len(labels) > 1 and not videos_section.expanded:
+            videos_section.toggle(expand=True)
+
         status = getattr(self, "preview_video_status", None)
         if status is not None:
             if preview_cleared:
@@ -968,8 +976,8 @@ class MediaMixin:
         )
         self._toggle_video_preview()
 
-    def _clear_video_preview(self) -> None:
-        self._stop_video_preview()
+    def _clear_video_preview(self, *, release_instance: bool = False) -> None:
+        self._stop_video_preview(release_instance=release_instance)
         self._preview_media_path = None
         surface = getattr(self, "preview_video_surface", None)
         if surface is not None:
@@ -1050,15 +1058,22 @@ class MediaMixin:
             self._prepare_bundled_vlc_runtime()
             vlc = importlib.import_module("vlc")
             self._preview_vlc = vlc
-            vlc_args = [
-                "--no-video-title-show",
-                "--vout=direct3d9",
-                "--avcodec-hw=none",
-            ] if sys.platform == "win32" else ["--no-video-title-show"]
-            instance = vlc.Instance(vlc_args)
+            # Creating a vlc.Instance() is the slow part (it loads libvlc and scans its
+            # plugin cache), and doing it on this (the Tk main) thread blocks the whole
+            # window - no repaint, no clicks - until it finishes. _stop_video_preview()
+            # deliberately keeps a previous Instance alive (unless the app is closing), so
+            # reuse it here instead of paying that cost again on every video switch.
+            instance = getattr(self, "_preview_vlc_instance", None)
             if instance is None:
-                raise RuntimeError(self._t("VLC could not initialize."))
-            self._preview_vlc_instance = instance
+                vlc_args = [
+                    "--no-video-title-show",
+                    "--vout=direct3d9",
+                    "--avcodec-hw=none",
+                ] if sys.platform == "win32" else ["--no-video-title-show"]
+                instance = vlc.Instance(vlc_args)
+                if instance is None:
+                    raise RuntimeError(self._t("VLC could not initialize."))
+                self._preview_vlc_instance = instance
             player = instance.media_player_new()
             self._preview_vlc_player = player
             media = instance.media_new(self._preview_media_target(path))
@@ -2207,7 +2222,7 @@ class MediaMixin:
             self._finish_video_preview_settings_menu(menu)
             raise
 
-    def _stop_video_preview(self) -> None:
+    def _stop_video_preview(self, *, release_instance: bool = False) -> None:
         self._cleanup_video_preview_settings_menu()
         after_id = getattr(self, "_preview_playback_after", None)
         root = getattr(self, "root", None)
@@ -2228,9 +2243,15 @@ class MediaMixin:
         self._preview_subtitle_tracks = {}
         self._cancel_watch_retry()
         player = getattr(self, "_preview_vlc_player", None)
-        instance = getattr(self, "_preview_vlc_instance", None)
+        # The libVLC Instance itself (not the per-video MediaPlayer) is what is slow to create -
+        # it loads libvlc and scans its plugin cache the first time. Keep it alive across videos
+        # so switching to a different video, or replaying after it ends, is fast and does not
+        # freeze the window the way recreating it from scratch every time did. It is only
+        # actually torn down when the whole app is closing (release_instance=True).
+        instance = getattr(self, "_preview_vlc_instance", None) if release_instance else None
         self._preview_vlc_player = None
-        self._preview_vlc_instance = None
+        if release_instance:
+            self._preview_vlc_instance = None
         self._preview_vlc = None
 
         def release_preview_resources() -> None:
