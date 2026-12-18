@@ -325,10 +325,30 @@ jobs:
           GH_TOKEN: ${{ github.token }}
         shell: pwsh
         run: |
-          $assets = Get-ChildItem -Path release-artifacts -Filter "*.zip" -Recurse |
+          # Keep this list in sync with the `build` job's matrix above (one
+          # "<executable>-<platform>" entry per matrix row). A fixed count alone
+          # can't tell a genuinely missing build from a coincidentally matching
+          # total, so check each expected artifact by name instead.
+          $expected = @(
+            "SmartDownloader-Windows",
+            "SmartDownloader11-Windows",
+            "SmartDownloader12-Windows",
+            "SmartDownloader12-Linux",
+            "SmartDownloader13-Windows",
+            "SmartDownloader13-Linux",
+            "SmartDownloader14-Windows"
+          )
+          $found = Get-ChildItem -Path release-artifacts -Filter "*.zip" -Recurse |
             ForEach-Object { $_.FullName }
-          if ($assets.Count -ne 6) {
-            throw "Expected six portable ZIP files, found $($assets.Count)."
+          $missing = $expected | Where-Object {
+            $name = $_
+            -not ($found | Where-Object { (Split-Path (Split-Path $_ -Parent) -Leaf) -eq $name })
           }
-          gh release create "$env:GITHUB_REF_NAME" $assets `
+          if ($missing.Count -gt 0) {
+            throw "Missing expected release artifact(s): $($missing -join ', '). Found $($found.Count) ZIP file(s): $($found -join ', ')."
+          }
+          if ($found.Count -ne $expected.Count) {
+            throw "Expected $($expected.Count) portable ZIP files, found $($found.Count): $($found -join ', ')."
+          }
+          gh release create "$env:GITHUB_REF_NAME" $found `
             --repo "${{ github.repository }}" --verify-tag --generate-notes
