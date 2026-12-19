@@ -1030,6 +1030,46 @@ class MediaMixin:
         except tk.TclError:
             pass
 
+    def _choose_another_preview_video(self) -> None:
+        """"Choose another video" button on the player bar: stop whatever is currently
+        playing and point the person at the pickers, instead of leaving them stuck
+        watching one video with no obvious way back. ``_clear_video_preview()`` keeps
+        the libVLC instance warm (see ``_toggle_video_preview``) so starting the next
+        video is still fast.
+        """
+        self._clear_video_preview()
+        self._local_media_path = None
+        self.current_thumbnail = None
+        details = getattr(self, "preview_details", None)
+        if details is not None:
+            details.configure(text="")
+
+        # Surface the "Available videos" picker so switching is obvious rather than
+        # hidden behind a collapsed section the person has to notice and click.
+        videos_section = getattr(self, "_preview_videos_section", None)
+        if videos_section is not None and not videos_section.expanded:
+            videos_section.toggle(expand=True)
+        selector = getattr(self, "preview_video_selector", None)
+        if selector is not None:
+            try:
+                if str(selector.cget("state")) != "disabled":
+                    selector.focus_set()
+            except tk.TclError:
+                pass
+
+        status = getattr(self, "preview_video_status", None)
+        if status is not None:
+            choices = getattr(self, "_preview_video_choices", {})
+            if len(choices) > 1:
+                status.set(self._t("Choose a video from the list above."))
+            else:
+                status.set(
+                    self._t(
+                        "Select a different download from the list on the left, "
+                        "or use \"Browse local media\" to open another video."
+                    )
+                )
+
     def _toggle_video_preview(self) -> None:
         player = getattr(self, "_preview_vlc_player", None)
         if player is not None:

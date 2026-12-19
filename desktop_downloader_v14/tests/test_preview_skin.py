@@ -182,6 +182,10 @@ class WholeAppTests(unittest.TestCase):
         self.assertEqual(window.preview_player_play_button.kind, "play")
         window.preview_player_play_button.configure(text="Ⅱ")
         self.assertEqual(window.preview_player_play_button.kind, "pause")
+        # "Choose another video" sits on the player bar itself and invokes the
+        # handler that stops playback and surfaces the video pickers.
+        self.assertEqual(window.preview_player_back_button.kind, "back")
+        self.assertEqual(window.preview_player_back_button._command, window._choose_another_preview_video)
         # volume logic keeps label, slider variable and speaker icon in step
         window._adjust_video_preview_volume(-30)
         self.assertEqual((window.preview_player_volume.get(), window.preview_player_volume_label.cget("text")), (50, "50%"))
