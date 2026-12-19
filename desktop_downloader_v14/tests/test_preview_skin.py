@@ -270,5 +270,93 @@ class DisplayScaleTests(unittest.TestCase):
                     gc.collect()     # free Tk objects on this thread, not later from a worker thread
 
 
+class VideoStageSizeTests(unittest.TestCase):
+    """The card as a whole could already pass its "did not collapse" check (WholeAppTests /
+    DisplayScaleTests above) while the video stage *inside* it was still tiny, because the
+    stage's own row only reserved 36px - everything else in the card (header, seek bar,
+    controls, "Available videos") was free to squeeze it down to almost nothing. These check
+    the stage itself, not just the card around it."""
+
+    def test_video_stage_keeps_a_watchable_minimum_height_in_a_narrow_window(self):
+        # These check the configured floors directly (grid rowconfigure minsize) rather than the
+        # rendered pixel size of a live window: the real end-to-end size also depends on ambient
+        # Tk display scaling, which a *different* test elsewhere in this same file (and process)
+        # deliberately changes with `tk scaling` and does not always restore, making a raw
+        # on-screen pixel assertion order-dependent and flaky. The configured minsize is exactly
+        # what this fix changed, and comparing it against what the very same Art instance computes
+        # (art.px(...)) is correct regardless of what the ambient scaling happens to be.
+        import os
+        import tempfile
+        tk, probe = _tk()
+        probe.destroy()
+        os.environ["XDG_DATA_HOME"] = tempfile.mkdtemp()
+        import app as appmod
+        root = tk.Tk()
+
+        def close() -> None:
+            try:
+                for after_id in root.tk.call("after", "info"):
+                    root.tk.call("after", "cancel", after_id)
+                root.destroy()
+            except tk.TclError:
+                pass
+
+        self.addCleanup(close)
+        window = appmod.DownloaderApp(root)
+        art = window._preview_art
+
+        # The stage's own row, inside the "Smart VLC Player" card: used to be a 36px floor.
+        stage_row = window._preview_body.grid_rowconfigure(1)
+        self.assertEqual(stage_row["minsize"], art.px(160))
+
+        # The row (inside the scrollable inspector area) that holds the whole card: used to be 256.
+        card_row = window._media_inspector_body.grid_rowconfigure(2)
+        self.assertEqual(card_row["minsize"], art.px(340))
+
+        # Force the narrow/stacked layout, where the splitter row holding the whole inspector pane
+        # (card + file attributes + buttons) used to be floored at 330px total.
+        root.geometry("900x700")
+        root.update()
+        root.update()
+        window._adapt_responsive_layout()
+        self.assertTrue(window._main_splitter_stacked, "expected the narrow/stacked layout to engage")
+        inspector_row = window._main_splitter.grid_rowconfigure(1)
+        self.assertEqual(inspector_row["minsize"], art.px(430))
+
+    def test_thumbnail_target_size_fits_the_actual_stage_not_a_fixed_small_cap(self):
+        from app_media import MediaMixin
+
+        class _FakeStageHolder:
+            def winfo_exists(self):
+                return True
+
+            def winfo_width(self):
+                return 900   # a stage with plenty of room - the old caps (260x180 / 200x200)
+
+            def winfo_height(self):               # would have wasted almost all of this.
+                return 600
+
+        mixin = MediaMixin.__new__(MediaMixin)
+        mixin._preview_stage_holder = _FakeStageHolder()
+
+        width, height = mixin._preview_thumbnail_target_size()
+
+        # Comfortably bigger than the old fixed caps once there is real room for it.
+        self.assertGreater(width, 260)
+        self.assertGreater(height, 180)
+        self.assertEqual((width, height), (888, 588))
+
+    def test_thumbnail_target_size_falls_back_to_a_sane_default_before_layout(self):
+        from app_media import MediaMixin
+
+        mixin = MediaMixin.__new__(MediaMixin)
+        mixin._preview_stage_holder = None   # not built yet (e.g. a bare mixin in a unit test)
+
+        width, height = mixin._preview_thumbnail_target_size()
+
+        self.assertGreaterEqual(width, 160)
+        self.assertGreaterEqual(height, 120)
+
+
 if __name__ == "__main__":
     unittest.main()

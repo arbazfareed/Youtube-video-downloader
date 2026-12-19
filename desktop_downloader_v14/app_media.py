@@ -64,6 +64,26 @@ def _preferred_audio_language_matches(preferred: str, language: str, title: str)
 
 
 class MediaMixin:
+    def _preview_thumbnail_target_size(self) -> tuple[int, int]:
+        """How large a static preview thumbnail (video-load fallback, or a selected image file)
+        should be drawn. A fixed small cap (260x180 / 200x200) made the preview look tiny
+        regardless of how much room the Smart VLC Player card actually had, especially once the
+        preview pane was widened on larger windows - fit the current stage area instead, with a
+        floor and ceiling so it stays reasonable when the stage hasn't been laid out yet (e.g. in
+        tests) or is unusually large.
+        """
+        holder = getattr(self, "_preview_stage_holder", None)
+        width = height = 0
+        if holder is not None:
+            try:
+                if holder.winfo_exists():
+                    width, height = holder.winfo_width(), holder.winfo_height()
+            except tk.TclError:
+                width = height = 0
+        if width <= 1 or height <= 1:
+            width, height = 420, 260
+        return max(160, min(960, width - 12)), max(120, min(720, height - 12))
+
     def _integrity_guard(self, job_id: str) -> bool:
         baseline = getattr(self, "_integrity_baselines", {}).get(job_id)
         if baseline is None:
@@ -1152,7 +1172,7 @@ class MediaMixin:
                         from PIL import Image, ImageTk
 
                         with Image.open(thumb) as im:
-                            im.thumbnail((260, 180), Image.Resampling.LANCZOS)
+                            im.thumbnail(self._preview_thumbnail_target_size(), Image.Resampling.LANCZOS)
                             photo = ImageTk.PhotoImage(im, master=self.root)
                         self.current_thumbnail = photo
                         self.preview_image_label.configure(image=photo, text="")
@@ -4941,7 +4961,7 @@ class MediaMixin:
 
             try:
                 with Image.open(path) as image:
-                    image.thumbnail((200, 200), Image.Resampling.LANCZOS)
+                    image.thumbnail(self._preview_thumbnail_target_size(), Image.Resampling.LANCZOS)
                     thumbnail = image.copy()
             except Image.DecompressionBombError as error:
                 raise ValueError(
