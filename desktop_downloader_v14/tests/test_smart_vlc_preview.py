@@ -156,5 +156,71 @@ class SmartVlcPreviewLifecycleTests(unittest.TestCase):
         self.mixin._schedule_video_preview_poll.assert_called_once_with()
 
 
+class ChooseAnotherPreviewVideoTests(unittest.TestCase):
+    """"Choose another video" button on the player bar: the person asked for a way to
+    stop a video they don't like and go back to pick a different one - previously
+    there was no control for this at all once a video was playing."""
+
+    def setUp(self):
+        self.mixin = MediaMixin()
+        self.mixin._t = lambda text: text
+        self.mixin._clear_video_preview = MagicMock()
+        self.mixin._local_media_path = Path("/tmp/whatever.mp4")
+        self.mixin.current_thumbnail = object()
+        self.mixin.preview_details = MagicMock()
+        self.mixin.preview_video_status = MagicMock()
+        self.mixin.preview_video_selector = MagicMock()
+        self.mixin.preview_video_selector.cget.return_value = "readonly"
+        self.mixin._preview_videos_section = MagicMock()
+        self.mixin._preview_videos_section.expanded = False
+
+    def test_stops_playback_and_resets_the_loaded_media(self):
+        self.mixin._preview_video_choices = {}
+
+        self.mixin._choose_another_preview_video()
+
+        self.mixin._clear_video_preview.assert_called_once_with()
+        self.assertIsNone(self.mixin._local_media_path)
+        self.assertIsNone(self.mixin.current_thumbnail)
+        self.mixin.preview_details.configure.assert_called_once_with(text="")
+
+    def test_expands_the_collapsed_available_videos_section(self):
+        self.mixin._preview_video_choices = {"a.mp4": Path("a.mp4"), "b.mp4": Path("b.mp4")}
+
+        self.mixin._choose_another_preview_video()
+
+        self.mixin._preview_videos_section.toggle.assert_called_once_with(expand=True)
+        self.mixin.preview_video_selector.focus_set.assert_called_once_with()
+        self.mixin.preview_video_status.set.assert_called_once_with(
+            "Choose a video from the list above."
+        )
+
+    def test_leaves_an_already_expanded_section_alone(self):
+        self.mixin._preview_videos_section.expanded = True
+        self.mixin._preview_video_choices = {"a.mp4": Path("a.mp4"), "b.mp4": Path("b.mp4")}
+
+        self.mixin._choose_another_preview_video()
+
+        self.mixin._preview_videos_section.toggle.assert_not_called()
+
+    def test_points_elsewhere_when_this_download_has_no_other_video_to_switch_to(self):
+        self.mixin._preview_video_choices = {"only.mp4": Path("only.mp4")}
+
+        self.mixin._choose_another_preview_video()
+
+        self.mixin.preview_video_status.set.assert_called_once_with(
+            "Select a different download from the list on the left, "
+            "or use \"Browse local media\" to open another video."
+        )
+
+    def test_does_not_focus_a_disabled_selector(self):
+        self.mixin._preview_video_choices = {}
+        self.mixin.preview_video_selector.cget.return_value = "disabled"
+
+        self.mixin._choose_another_preview_video()
+
+        self.mixin.preview_video_selector.focus_set.assert_not_called()
+
+
 if __name__ == "__main__":
     unittest.main()

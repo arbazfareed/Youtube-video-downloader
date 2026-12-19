@@ -110,6 +110,13 @@ def _glyph(name: str, size: int) -> Image.Image:
             d.line(pts(a, b, c), fill=255, width=w, joint="curve")
             for x, y in (a, c):
                 d.ellipse([x * u - w / 2, y * u - w / 2, x * u + w / 2, y * u + w / 2], fill=255)
+    elif name == "back":
+        # Left-pointing "go back" arrow, used by the video preview's "Choose another
+        # video" button so leaving a playing video to pick a different one has an
+        # obvious control on the player bar itself, not just a job-list click.
+        w = round(2.2 * u)
+        d.line(pts((10.2, 5), (4.6, 12), (10.2, 19)), fill=255, width=w, joint="curve")
+        d.line(pts((4.6, 12), (20, 12)), fill=255, width=w)
     elif name == "film":
         d.rounded_rectangle([3 * u, 4.5 * u, 21 * u, 19.5 * u], radius=2.2 * u, outline=255, width=round(1.9 * u))
         d.line(pts((8, 5), (8, 19)), fill=255, width=round(1.6 * u))

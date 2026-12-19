@@ -1226,25 +1226,33 @@ class UiMixin:
         controls = tk.Frame(body, background=fill)
         self.preview_player_controls = controls
         controls.grid(row=3, column=0, sticky="ew", padx=10, pady=(0, 8))
-        controls.columnconfigure(2, weight=1)
+        controls.columnconfigure(3, weight=1)
+        # "Choose another video": stops the current one and points at the pickers,
+        # so leaving a video that's already playing has an obvious control right on
+        # the player bar instead of only working via a different job-list click.
+        self.preview_player_back_button = preview_skin.IconButton(
+            controls, art, "back", 20, command=self._choose_another_preview_video,
+            background=fill, label=self._t("Choose another video"),
+        )
+        self.preview_player_back_button.grid(row=0, column=0, padx=(0, 6))
         self.preview_player_play_button = preview_skin.IconButton(
             controls, art, "play", 28, round_button=True, command=self._toggle_video_preview,
             background=fill, label=self._t("Play"),
         )
-        self.preview_player_play_button.grid(row=0, column=0, padx=(0, 4))
+        self.preview_player_play_button.grid(row=0, column=1, padx=(0, 4))
         self.preview_player_volume = tk.IntVar(value=80)
         self._preview_volume_icon = tk.Label(controls, background=fill, image=art.icon("volume", 20, palette["icon"]))
-        self._preview_volume_icon.grid(row=0, column=1, padx=(2, 0))
+        self._preview_volume_icon.grid(row=0, column=2, padx=(2, 0))
         self._preview_volume_icon.bind("<Button-1>", lambda _e: self._toggle_video_preview_mute(), add="+")
         self._preview_volume_icon.configure(cursor="hand2")
         self.preview_player_volume_slider = preview_skin.GlowSlider(
             controls, art, self.preview_player_volume, command=self._set_video_preview_volume, background=fill,
         )
-        self.preview_player_volume_slider.grid(row=0, column=2, sticky="ew")
+        self.preview_player_volume_slider.grid(row=0, column=3, sticky="ew")
         self.preview_player_volume_label = preview_skin.Pill(
             controls, art, text="80%", min_width=46, font=("Segoe UI", 9 + font_scale, "bold"), background=fill,
         )
-        self.preview_player_volume_label.grid(row=0, column=3, padx=(2, 8))
+        self.preview_player_volume_label.grid(row=0, column=4, padx=(2, 8))
         self.preview_player_current_time = tk.StringVar(value="00:00")
         self.preview_player_duration = tk.StringVar(value="00:00")
         self._preview_time_text = tk.StringVar(value="00:00 / 00:00")
@@ -1266,12 +1274,12 @@ class UiMixin:
             command=lambda: self._show_video_preview_settings(self.preview_player_settings_button),
             background=fill, label=self._t("Settings"),
         )
-        self.preview_player_settings_button.grid(row=0, column=4, padx=(0, 2))
+        self.preview_player_settings_button.grid(row=0, column=5, padx=(0, 2))
         self.preview_player_fullscreen_button = preview_skin.IconButton(
             controls, art, "fullscreen", 20, command=self._open_preview_fullscreen,
             background=fill, label=self._t("Fullscreen"),
         )
-        self.preview_player_fullscreen_button.grid(row=0, column=5)
+        self.preview_player_fullscreen_button.grid(row=0, column=6)
 
         # "Available videos": collapsed row; opens the video list and audio track chooser.
         self.preview_video_count = tk.StringVar(value="0 items")
