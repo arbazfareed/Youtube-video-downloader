@@ -1130,7 +1130,11 @@ class UiMixin:
 
         preview = preview_skin.GlowCard(inspector, art, outer)
         # The card must never collapse: the things below it (attributes, buttons) clip instead.
-        inspector.rowconfigure(2, weight=1, minsize=art.px(256))
+        # 256px used to be the floor here, which left barely any of that height for the actual
+        # video stage once the header, seek bar, controls and "Available videos" row had taken
+        # their share - the video looked tiny even though the card itself seemed fine. Give the
+        # whole card more room to work with.
+        inspector.rowconfigure(2, weight=1, minsize=art.px(340))
         self._preview_card = preview
         self.preview_container = preview
         preview.configure(takefocus=True)
@@ -1138,7 +1142,11 @@ class UiMixin:
         preview.grid(row=2, column=0, columnspan=2, sticky="nsew")
         body = preview.body
         body.columnconfigure(0, weight=1)
-        body.rowconfigure(1, weight=1, minsize=art.px(36))
+        # The stage itself (row 1) is the live video / thumbnail area. A 36px floor let it shrink
+        # to a sliver whenever the card as a whole was squeezed, which is exactly what made the
+        # video look "so small" regardless of how large the rest of the card was - give it a much
+        # more generous floor of its own so it stays the dominant, legible part of the card.
+        body.rowconfigure(1, weight=1, minsize=art.px(160))
         self._preview_body = body
 
         # Header: logo + title on the left, status pill on the right.
@@ -1471,8 +1479,12 @@ class UiMixin:
                 splitter.rowconfigure(0, weight=3)
                 # Narrow window: the preview gets a fixed minimum height so the player card
                 # is always usable (on a 1024-wide screen it used to shrink to a thin strip).
+                # This pane also holds the file-attributes box and the row of preview/open
+                # buttons below the card, so 330px left too little of that for the video stage
+                # itself once those were accounted for - the video looked small even though the
+                # pane "fit". Bumped up so the stage keeps a genuinely watchable minimum size.
                 art = getattr(self, "_preview_art", None)
-                splitter.rowconfigure(1, weight=1, minsize=art.px(330) if art else 330)
+                splitter.rowconfigure(1, weight=1, minsize=art.px(430) if art else 430)
             else:
                 self._main_content_frame.grid_forget()
                 self._media_inspector.grid_forget()
