@@ -809,6 +809,98 @@ class SiteCrawlDiscoveryTests(unittest.TestCase):
         self.assertNotIn("/f", fetched)
 
 
+class ConditionalRequestTests(unittest.TestCase):
+    """ETag / Last-Modified conditional requests: a repeat crawl should be able to send back the
+    validators a page answered with last time and, when the server confirms nothing changed
+    (304 Not Modified), reuse the previous run's page instead of re-reading and re-parsing it."""
+
+    @classmethod
+    def setUpClass(cls):
+        cls.requests_seen = []
+        cls.etag = '"etag-v1"'
+        cls.last_modified = "Wed, 21 Oct 2015 07:28:00 GMT"
+        cls.body = ("<html><head><title>Home</title></head><body><main><h1>Home</h1>"
+                    "<p>" + ("Some stable page content. " * 10) + "</p></main></body></html>")
+        owner = cls
+
+        class H(http.server.BaseHTTPRequestHandler):
+            def log_message(self, *args):
+                pass
+
+            def do_GET(self):
+                owner.requests_seen.append({
+                    "path": self.path,
+                    "if_none_match": self.headers.get("If-None-Match"),
+                    "if_modified_since": self.headers.get("If-Modified-Since"),
+                })
+                if self.path == "/robots.txt":
+                    self.send_response(404)
+                    self.send_header("Content-Length", "0")
+                    self.end_headers()
+                    return
+                if self.headers.get("If-None-Match") == owner.etag:
+                    self.send_response(304)
+                    self.send_header("ETag", owner.etag)
+                    self.end_headers()
+                    return
+                data = owner.body.encode()
+                self.send_response(200)
+                self.send_header("Content-Type", "text/html")
+                self.send_header("Content-Length", str(len(data)))
+                self.send_header("ETag", owner.etag)
+                self.send_header("Last-Modified", owner.last_modified)
+                self.end_headers()
+                self.wfile.write(data)
+
+        from unittest import mock
+        cls._url_validation_patch = mock.patch.object(site_scraper, "_validate_public_url", side_effect=lambda url: url)
+        cls._url_validation_patch.start()
+        cls.server = http.server.ThreadingHTTPServer(("127.0.0.1", 0), H)
+        threading.Thread(target=cls.server.serve_forever, daemon=True).start()
+        cls.base = f"http://127.0.0.1:{cls.server.server_address[1]}"
+
+    @classmethod
+    def tearDownClass(cls):
+        cls.server.shutdown()
+        cls.server.server_close()
+        cls._url_validation_patch.stop()
+
+    def test_a_fresh_fetch_captures_the_validators_for_next_time(self):
+        self.requests_seen.clear()
+        site = site_scraper.scrape(self.base + "/", delay=0)
+        self.assertEqual(len(site.pages), 1)
+        page_request = next(r for r in self.requests_seen if r["path"] == "/")
+        self.assertIsNone(page_request["if_none_match"])            # nothing known yet, so nothing was sent
+        page_url = site.pages[0].final_url
+        self.assertEqual(site.conditional.get(page_url), {"etag": self.etag, "last_modified": self.last_modified})
+        self.assertFalse(site.pages[0].not_modified)
+
+    def test_known_validators_are_sent_and_a_304_reuses_the_previous_page(self):
+        first = site_scraper.scrape(self.base + "/", delay=0)
+        previous_pages = {page.final_url: page for page in first.pages}
+
+        self.requests_seen.clear()
+        second = site_scraper.scrape(self.base + "/", delay=0,
+                                      conditional=first.conditional, previous_pages=previous_pages)
+
+        page_request = next(r for r in self.requests_seen if r["path"] == "/")
+        self.assertEqual(page_request["if_none_match"], self.etag)
+        self.assertEqual(len(second.pages), 1)
+        self.assertTrue(second.pages[0].not_modified)
+        self.assertEqual(second.pages[0].title, "Home")             # reused content, not an empty 304 body
+        # the still-good validators are carried forward for the run after this one too
+        self.assertEqual(second.conditional.get(second.pages[0].final_url),
+                         {"etag": self.etag, "last_modified": self.last_modified})
+
+    def test_a_304_with_no_previous_page_to_reuse_is_a_recorded_failure_not_a_crash(self):
+        first = site_scraper.scrape(self.base + "/", delay=0)
+
+        second = site_scraper.scrape(self.base + "/", delay=0, conditional=first.conditional)
+
+        self.assertEqual(len(second.pages), 0)
+        self.assertTrue(any(f["reason"] == "not_modified_uncached" for f in second.failures))
+
+
 class TranslationTests(unittest.TestCase):
     def test_website_data_screens_are_translated_in_every_language(self):
         from localization import LANGUAGES, translate

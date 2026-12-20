@@ -35,7 +35,7 @@ import tempfile
 import time
 import weakref
 from collections import Counter, deque
-from dataclasses import asdict, dataclass, field
+from dataclasses import asdict, dataclass, field, replace
 from datetime import datetime, timezone
 from typing import Callable
 from html import unescape
@@ -182,6 +182,10 @@ class PageData:
     next_url: str = ""
     soft_failure: str = ""          # "" | "soft_404" | "blocked" | "challenge" | "empty_shell":
                                      # a 200 status that still reads like a failure (site_soft404.py)
+    etag: str = ""                  # the response's ETag, if any (conditional requests on a later run)
+    last_modified: str = ""         # the response's Last-Modified, if any
+    not_modified: bool = False      # true when this page's content was reused from a previous run
+                                     # because the server answered 304 Not Modified, not freshly fetched
 
 
 @dataclass
@@ -192,6 +196,10 @@ class SiteData:
     notes: list[str] = field(default_factory=list)
     fetched_at: str = ""
     failures: list[dict] = field(default_factory=list)      # pages that could not be read: {url, reason, message}
+    conditional: dict[str, dict[str, str]] = field(default_factory=dict)
+    # Per-URL {"etag":..., "last_modified":...} seen this run, for a caller to pass back into the
+    # next run's scrape(..., conditional=...) so unchanged pages can be skipped with a 304 instead
+    # of being fully re-read. Only populated for pages actually fetched (not reused via 304).
 
     @property
     def title(self) -> str:
@@ -1318,7 +1326,8 @@ class Fetcher:
 
     def __init__(self, headers: dict[str, str] | None = None, respect_robots: bool = True,
                  timeout: float = 20.0, session: requests.Session | None = None, render: bool = False,
-                 cancelled: Callable[[], bool] | None = None, scroll: bool = False) -> None:
+                 cancelled: Callable[[], bool] | None = None, scroll: bool = False,
+                 conditional: dict[str, dict[str, str]] | None = None) -> None:
         self.render = render
         self.scroll = scroll           # only meaningful together with render=True
         self.session = session or requests.Session()
@@ -1337,6 +1346,10 @@ class Fetcher:
         self.blocked_requests: list[str] = []      # destinations the browser tried to reach that safe-network mode refused
         self.throttled = 0              # times the site asked us to slow down (429 / 503)
         self.last_seconds = 0.0         # how long the last page took to arrive
+        # ETag/Last-Modified validators known from a previous run (url -> {"etag":.., "last_modified":..}),
+        # sent back as If-None-Match / If-Modified-Since so an unchanged page costs a 304, not a full read.
+        self.conditional = dict(conditional) if conditional else {}
+        self.new_conditional: dict[str, dict[str, str]] = {}   # validators seen this run, for the caller to save
 
     def _check_cancelled(self) -> None:
         if self.cancelled():
@@ -1368,7 +1381,8 @@ class Fetcher:
                     pass
         return fallback
 
-    def _get_with_retries(self, url: str, *, timeout: float | None = None, stream: bool = False):
+    def _get_with_retries(self, url: str, *, timeout: float | None = None, stream: bool = False,
+                          headers: dict[str, str] | None = None):
         """Retry only transient transport/server failures; never retry policy or content errors."""
         last_error = None
         for attempt in range(MAX_FETCH_ATTEMPTS):
@@ -1377,7 +1391,7 @@ class Fetcher:
                 response = safe_get(
                     self.session, url, proxy=self._fetch_proxy(),
                     timeout=(min(10.0, self.timeout), min(5.0, self.timeout)) if timeout is None else timeout,
-                    stream=stream)
+                    stream=stream, headers=headers)
             except requests.exceptions.SSLError:
                 raise
             except requests.exceptions.RequestException as error:
@@ -1500,7 +1514,9 @@ class Fetcher:
         if not self.allowed(url):
             raise RobotsDisallowed(url, unreachable=self._robots.get(self._origin(url)) is False)
         final_url, status, content_type, text = self._get_plain(url)
-        if not self.render or (content_type and "html" not in content_type):
+        if status == 304 or not self.render or (content_type and "html" not in content_type):
+            # A 304 Not Modified has no body to render, JavaScript or otherwise - the caller
+            # reuses the previous run's page content for it.
             return final_url, status, content_type, text      # JSON, CSV, PDF and so on are never opened in the browser
         # JavaScript mode: the plain request above already answered the questions a browser cannot - the real
         # status (a 404, a block or a login page raises exactly as in normal mode) and the address after redirects.
@@ -1514,12 +1530,27 @@ class Fetcher:
 
     def _get_plain(self, url: str) -> tuple[str, int, str, str]:
         """One validated request without a browser: (final address, status, content type, text)."""
+        conditional_headers: dict[str, str] = {}
+        known = self.conditional.get(url)
+        if known:
+            if known.get("etag"):
+                conditional_headers["If-None-Match"] = known["etag"]
+            if known.get("last_modified"):
+                conditional_headers["If-Modified-Since"] = known["last_modified"]
         try:
-            response = self._get_with_retries(url, stream=True)
+            response = self._get_with_retries(url, stream=True, headers=conditional_headers or None)
         except requests.exceptions.SSLError as error:
             raise ScrapeError(f"The site's security certificate could not be verified: {error}", "ssl") from error
         except requests.exceptions.RequestException as error:
             raise ScrapeError(f"Could not reach the site: {error}", "network") from error
+        if response.status_code == 304:
+            # The server confirms the page is unchanged: no body to read, and the same
+            # validators are still good for the run after this one.
+            final_url = response.url
+            response.close()
+            if known:
+                self.new_conditional[final_url] = dict(known)
+            return final_url, 304, "", ""
         try:
             declared_length = response.headers.get("Content-Length", "").strip()
             if declared_length.isdigit() and int(declared_length) > MAX_PAGE_BYTES:
@@ -1585,6 +1616,10 @@ class Fetcher:
             raise ScrapeError(f"The site answered with an error (HTTP {status}).", "http")
         if _looks_blocked(text) and len(text) < 20000:
             raise ScrapeError(_blocked_message(status, text), "blocked")
+        etag = response.headers.get("ETag", "")
+        last_modified = response.headers.get("Last-Modified", "")
+        if etag or last_modified:
+            self.new_conditional[response.url] = {"etag": etag, "last_modified": last_modified}
         return response.url, status, content_type, text
 
 
@@ -1828,8 +1863,18 @@ def scrape(
     use_feeds: bool = False,
     stats: dict | None = None,
     paused: Callable[[], bool] | None = None,
+    conditional: dict[str, dict[str, str]] | None = None,
+    previous_pages: dict[str, PageData] | None = None,
 ) -> SiteData:
-    """Read ``url`` (and, if asked, more pages of the same site) into a SiteData."""
+    """Read ``url`` (and, if asked, more pages of the same site) into a SiteData.
+
+    ``conditional`` is the per-URL {"etag":.., "last_modified":..} this site answered with last
+    time (``SiteData.conditional`` from a previous call); passing it back in lets an unchanged
+    page cost a 304 instead of a full re-read. ``previous_pages`` (keyed by each page's
+    ``final_url`` from that previous ``SiteData``) supplies the content to reuse when the server
+    does answer 304. Without ``previous_pages``, a 304 still saves the download but the page is
+    recorded as a failure, since there is nothing to reuse - so pass both together or neither.
+    """
     parts = urlsplit(url.strip())
     if parts.scheme not in {"http", "https"} or not parts.hostname:
         raise ScrapeError("Enter a full web address that starts with http:// or https://", "invalid")
@@ -1837,7 +1882,9 @@ def scrape(
     max_pages = max(1, min(int(max_pages), MAX_SITE_PAGES))
     owns_fetcher = fetcher is None
     auto_render_tried = False
-    fetcher = fetcher or Fetcher(headers, respect_robots, render=render_js, cancelled=cancelled, scroll=scroll_for_more)
+    fetcher = fetcher or Fetcher(headers, respect_robots, render=render_js, cancelled=cancelled,
+                                 scroll=scroll_for_more, conditional=conditional)
+    previous_pages = previous_pages or {}
     if hasattr(fetcher, "byte_limit"):
         fetcher.byte_limit = max(fetcher.byte_limit, crawl_byte_limit(max_pages))
     if cancelled is not None:
@@ -1923,17 +1970,30 @@ def scrape(
                 if not target or target == final_url:
                     break
                 final_url, status, content_type, text = fetcher.get(target)
-            page = _page_from_response(final_url, status, content_type, text, rules, rules_only)
-            if (not site.pages and not auto_render_tried and hasattr(fetcher, "render") and not fetcher.render
-                    and any(note.startswith(JS_ONLY_NOTE) for note in page.notes) and find_browser()):
-                # The first page is an empty JavaScript shell: read it the way a browser would, without making the person find a tick box.
-                auto_render_tried = True
-                report("This page needs JavaScript: switching to your browser…")
-                fetcher.render = True
-                checkpoint_config["render_js"] = True
-                final_url, status, content_type, text = fetcher.get(current)
+            if status == 304:
+                # The server confirms this page has not changed since the validators we sent -
+                # reuse what we read about it last time instead of treating an empty body as a page.
+                previous = previous_pages.get(final_url) or previous_pages.get(current)
+                if previous is None:
+                    record_failure(
+                        current, "not_modified_uncached",
+                        "The server said this page was unchanged (304 Not Modified), but no earlier "
+                        "copy of it was supplied to reuse.")
+                    continue
+                page = replace(previous, final_url=final_url, status=304, not_modified=True,
+                               fetched_at=datetime.now(timezone.utc).isoformat(timespec="seconds"))
+            else:
                 page = _page_from_response(final_url, status, content_type, text, rules, rules_only)
-                page.notes.append("This page builds its content with JavaScript, so it was read through your browser automatically.")
+                if (not site.pages and not auto_render_tried and hasattr(fetcher, "render") and not fetcher.render
+                        and any(note.startswith(JS_ONLY_NOTE) for note in page.notes) and find_browser()):
+                    # The first page is an empty JavaScript shell: read it the way a browser would, without making the person find a tick box.
+                    auto_render_tried = True
+                    report("This page needs JavaScript: switching to your browser…")
+                    fetcher.render = True
+                    checkpoint_config["render_js"] = True
+                    final_url, status, content_type, text = fetcher.get(current)
+                    page = _page_from_response(final_url, status, content_type, text, rules, rules_only)
+                    page.notes.append("This page builds its content with JavaScript, so it was read through your browser automatically.")
         except RobotsDisallowed:
             if not site.pages:
                 raise
@@ -2042,6 +2102,7 @@ def scrape(
     if len(site.pages) > 1:
         for page in site.pages[1:]:
             site.notes.extend(f"{page.final_url}: {n}" for n in page.notes)
+    site.conditional = dict(getattr(fetcher, "new_conditional", {}))
     if owns_fetcher:
         fetcher.close()
     return site
