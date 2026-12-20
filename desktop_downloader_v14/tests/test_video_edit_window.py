@@ -17,6 +17,19 @@ if str(BASE_DIR) not in sys.path:
 import video_editor
 
 
+def _finish_background_write(destination, data: bytes) -> None:
+    """Write ``data`` to ``destination`` the way these tests' fake background-edit functions
+    simulate finishing a job: via a rename, so a test polling ``destination.exists()`` on the
+    main thread can never observe a file that was just opened/truncated by the worker thread but
+    not yet fully written - plain ``Path.write_bytes()`` truncates the file to 0 bytes as its
+    very first step, which is enough of a window for a slower/busier CI runner to catch the file
+    "existing" with no content yet and fail with ``AssertionError: b'' != ...``."""
+    destination = Path(destination)
+    tmp = destination.with_name(destination.name + ".tmp-write")
+    tmp.write_bytes(data)
+    tmp.replace(destination)
+
+
 def _fire_escape(widget) -> None:
     """Invoke whatever ``<Escape>`` is bound to on ``widget``, the same way Tk would on a real
     keypress - without depending on the widget actually holding OS keyboard focus, which a
@@ -108,7 +121,7 @@ class VideoEditWindowTests(unittest.TestCase):
 
         def slow_trim(source, destination, start, end):
             released.wait(timeout=5)
-            Path(destination).write_bytes(b"trimmed")
+            _finish_background_write(destination, b"trimmed")
 
         with TemporaryDirectory() as temp_dir:
             clip = Path(temp_dir) / "clip.mp4"
@@ -155,7 +168,7 @@ class VideoEditWindowTests(unittest.TestCase):
 
         def slow_replace(source, audio_source, destination):
             released.wait(timeout=5)
-            Path(destination).write_bytes(b"swapped")
+            _finish_background_write(destination, b"swapped")
 
         with TemporaryDirectory() as temp_dir:
             clip = Path(temp_dir) / "clip.mp4"
@@ -192,7 +205,7 @@ class VideoEditWindowTests(unittest.TestCase):
 
             def fake_merge(sources, dest):
                 seen_order.extend(Path(p).name for p in sources)
-                Path(dest).write_bytes(b"merged")
+                _finish_background_write(dest, b"merged")
 
             with mock.patch.object(video_editor, "merge_clips", side_effect=fake_merge), \
                     mock.patch("tkinter.filedialog.askopenfilenames",

@@ -30,7 +30,13 @@ jobs:
           cache-dependency-path: desktop_downloader_v14/requirements.txt
       - name: Install v14 dependencies
         run: python -m pip install -r requirements.txt
+      - name: Install Xvfb
+        # Without a display, every Tkinter-based test self-skips ("Tk display
+        # unavailable") instead of running - over 150 GUI regression tests were
+        # silently skipped on every CI run. xvfb-run gives them a real display
+        # so they actually execute here instead of only ever being run locally.
+        run: sudo apt-get update && sudo apt-get install -y xvfb
       - name: Compile v14 Python modules
         run: python -m compileall -q .
       - name: Run v14 regression suite
-        run: python -m unittest discover -s tests -v
+        run: xvfb-run -a python -m unittest discover -s tests -v
