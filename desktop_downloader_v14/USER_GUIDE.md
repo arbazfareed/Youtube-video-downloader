@@ -174,10 +174,12 @@ the checklist, but do not include private credentials.
 
 1. Click **Website data** in the left menu (or set *Media* to "Website data").
 2. Paste any web page link and click **Add download**.
-3. Choose how much to read (just this page, the pages after it via "Next", or other pages of the same website), and which files to save: Excel, CSV, JSON and/or Markdown.
+3. Choose how much to read (just this page, the pages after it via "Next", or other pages of the same website), and which files to save: Excel, CSV, JSON, Markdown and/or SQLite.
 4. Click **Get data**. The files are saved in a new folder inside your download folder, named after the site and the time.
 
-What is collected: tables, lists of similar items (products, articles, listings, people), the readable text and headings, the page details (title, description, social tags), structured data the site embeds (JSON-LD and JSON blobs), links, images and public contact details (emails, phone numbers). A link that points straight at a JSON or CSV file also works.
+What is collected: tables, lists of similar items (products, articles, listings, people), readable text in both semantic elements and common generic content blocks, headings, page details (title, description, social tags), structured data the site embeds (JSON-LD and JSON blobs), links, images and public contact details (emails, phone numbers). Image discovery includes common lazy-loaded and responsive image markup, social preview metadata, and JSON-LD image fields. A link that points straight at a JSON or CSV file also works.
+
+Exports keep page-level information organized alongside extracted records. Excel, CSV, and SQLite include a page overview with HTTP status, title, description, language, headings, and readable text; page metadata, links, images, and contacts are kept in separate tables with their source page. Markdown includes the readable page content and organized data tables, while JSON preserves the nested page, metadata, structured-data, and record details.
 
 Limits, honestly:
 

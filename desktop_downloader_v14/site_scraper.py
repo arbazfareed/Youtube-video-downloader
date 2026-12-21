@@ -250,22 +250,25 @@ def _in_chrome(element: Tag) -> bool:
 
 
 def _first_src(tag: Tag, base: str) -> str:
-    for attr in ("src", "data-src", "data-original", "data-lazy-src"):
+    for attr in ("data-lazy-src", "data-original-src", "data-original", "data-src", "data-url"):
         value = _absolute(base, tag.get(attr))
         if value:
             return value
-    srcset = tag.get("srcset") or tag.get("data-srcset") or ""
-    best, best_width = "", -1
+    srcset = next((tag.get(attr) for attr in (
+        "data-lazy-srcset", "data-original-srcset", "data-srcset", "srcset"
+    ) if tag.get(attr)), "")
+    best, best_width = "", -1.0
     for candidate in srcset.split(","):
         pieces = candidate.strip().split()
         if not pieces:
             continue
-        width = 0
-        if len(pieces) > 1 and pieces[1][:-1].isdigit():
-            width = int(pieces[1][:-1])
+        descriptor = re.fullmatch(r"(\d+(?:\.\d+)?)(w|x)", pieces[1]) if len(pieces) > 1 else None
+        width = float(descriptor.group(1)) if descriptor else 0.0
+        if descriptor and descriptor.group(2) == "x":
+            width *= 1000
         if width >= best_width:
             best, best_width = pieces[0], width
-    return _absolute(base, best)
+    return _absolute(base, best) or _absolute(base, tag.get("src"))
 
 
 def _strip_noise(root: Tag) -> None:
@@ -391,7 +394,13 @@ def _item_record(element: Tag, base: str) -> dict[str, str]:
         record["link"] = _absolute(base, link_tag.get("href"))
     image = element.find("img")
     if image is not None:
-        record["image"] = _first_src(image, base)
+        picture = image.find_parent("picture")
+        source = next(
+            (candidate for candidate in picture.find_all("source")
+             if not candidate.get("type") or (candidate.get("type") or "").casefold().startswith("image/")),
+            None,
+        ) if picture else None
+        record["image"] = _first_src(source, base) if source else _first_src(image, base)
     price_tag = element.find(attrs={"class": re.compile(r"price", re.I)})
     price = _PRICE.search(_clean(price_tag.get_text(" ", strip=True))) if price_tag is not None else None
     price = price or _PRICE.search(text)
@@ -626,12 +635,16 @@ def extract_text(soup: BeautifulSoup) -> str:
             root = None
     root = root or copy.find("main") or copy.find(attrs={"role": "main"}) or copy
     blocks: list[str] = []
-    for tag in root.find_all(["h1", "h2", "h3", "h4", "p", "li", "blockquote", "pre", "dd", "figcaption"]):
+    block_tags = ["h1", "h2", "h3", "h4", "p", "li", "blockquote", "pre", "dd", "figcaption"]
+    for tag in root.find_all([*block_tags, "div", "section"]):
         if tag.find(["p", "li", "blockquote", "pre"]) and tag.name in {"li", "blockquote"}:
             continue
         text = _clean(tag.get_text(" ", strip=True))
         if not text:
             continue
+        if tag.name in {"div", "section"}:
+            if len(text) < 30 or tag.find([*block_tags, "div", "section"]):
+                continue
         if tag.name in {"li", "dd"} and len(text) < 25:
             continue
         if tag.name == "li":
@@ -677,19 +690,73 @@ def extract_links(soup: BeautifulSoup, base: str) -> list[dict]:
     return list(seen.values())
 
 
-def extract_images(soup: BeautifulSoup, base: str, meta: dict[str, str]) -> list[dict]:
+def _structured_image_urls(value, depth: int = 0) -> list[str]:
+    if depth > 5:
+        return []
+    if isinstance(value, str):
+        return [value] if value.strip() else []
+    if isinstance(value, list):
+        return [url for item in value[:100] for url in _structured_image_urls(item, depth + 1)]
+    if isinstance(value, dict):
+        urls = []
+        for key in ("url", "contentUrl"):
+            if isinstance(value.get(key), str):
+                urls.extend(_structured_image_urls(value[key], depth + 1))
+        if urls:
+            return urls
+        return [url for item in value.values() for url in _structured_image_urls(item, depth + 1)]
+    return []
+
+
+def extract_images(
+    soup: BeautifulSoup, base: str, meta: dict[str, str], structured: list[dict] | None = None,
+) -> list[dict]:
     seen: dict[str, dict] = {}
-    og = _absolute(base, meta.get("og:image"))
-    if og:
-        seen[og] = {"url": og, "alt": "(social preview image)", "width": "", "height": ""}
+    def add(url: str, alt: str = "", width: str = "", height: str = "") -> None:
+        url = _absolute(base, url)
+        if not url.startswith(("http://", "https://")):
+            return
+        item = seen.setdefault(url, {"url": url, "alt": alt[:200], "width": width, "height": height})
+        if not item["alt"] and alt:
+            item["alt"] = alt[:200]
+        if not item["width"] and width:
+            item["width"] = width
+        if not item["height"] and height:
+            item["height"] = height
+
+    for key in ("og:image", "og:image:url", "twitter:image", "twitter:image:src", "article:image", "product:image"):
+        if meta.get(key):
+            add(meta[key], "(social preview image)")
+
+    for obj in structured or []:
+        for key in ("image", "thumbnailUrl", "contentUrl"):
+            for value in _structured_image_urls(obj.get(key)):
+                add(value)
+
+    picture_images: set[int] = set()
+    for picture in soup.find_all("picture"):
+        image = picture.find("img")
+        source = next((candidate for candidate in picture.find_all("source")
+                       if not candidate.get("type") or (candidate.get("type") or "").casefold().startswith("image/")), None)
+        chosen = _first_src(source, base) if source else ""
+        if not chosen and image:
+            chosen = _first_src(image, base)
+        if chosen:
+            add(chosen, _clean(image.get("alt") or "") if image else "",
+                str(image.get("width") or "") if image else "",
+                str(image.get("height") or "") if image else "")
+        if image:
+            picture_images.add(id(image))
+
+    for source in soup.find_all("source"):
+        if source.find_parent("picture") is None and (source.get("type") or "").casefold().startswith("image/"):
+            add(_first_src(source, base))
+
     for image in soup.find_all("img"):
-        url = _first_src(image, base)
-        if not url.startswith(("http://", "https://")) or url in seen:
+        if id(image) in picture_images:
             continue
-        seen[url] = {
-            "url": url, "alt": _clean(image.get("alt") or "")[:200],
-            "width": str(image.get("width") or ""), "height": str(image.get("height") or ""),
-        }
+        url = _first_src(image, base)
+        add(url, _clean(image.get("alt") or ""), str(image.get("width") or ""), str(image.get("height") or ""))
         if len(seen) >= MAX_IMAGES:
             break
     return list(seen.values())
@@ -950,7 +1017,7 @@ def parse_page(html: str, url: str, status: int = 200, rules: list | None = None
     page.datasets = extract_tables(soup) + extract_item_groups(soup, url) + embedded
     page.text = extract_text(soup)
     page.links = extract_links(soup, url)
-    page.images = extract_images(soup, url, page.meta)
+    page.images = extract_images(soup, url, page.meta, page.structured)
     page.contacts = extract_contacts(soup, page.text)
     page.next_url = find_next_url(soup, url)
     if rules:
@@ -1724,8 +1791,9 @@ def merge_datasets(pages: list[PageData]) -> list[Dataset]:
 def pages_overview(pages: list[PageData]) -> Dataset:
     return Dataset(
         "Pages", "pages",
-        ["URL", "Title", "Description", "Main heading", "Words", "Tables found", "Soft failure", "Notes"],
-        [[p.final_url or p.url, p.title, p.description[:300],
+        ["URL", "HTTP status", "Title", "Description", "Language", "Main heading",
+         "Words", "Tables found", "Soft failure", "Notes"],
+        [[p.final_url or p.url, str(p.status), p.title, p.description[:300], p.language,
           next((h for level, h in p.headings if level == 1), ""),
           str(len(p.text.split())), str(len(p.datasets)),
           site_soft404.LABELS.get(p.soft_failure, ""), " ".join(p.notes)] for p in pages])
