@@ -34,6 +34,12 @@ class ChannelWatchWindowTests(unittest.TestCase):
         # Windows's own convention first), so on Windows only setting XDG_DATA_HOME would leave
         # every test sharing one real, persistent history database - and with it, each other's
         # queued jobs and channel watches. Override both so each test gets its own, on every OS.
+        # Restored afterwards: left set, LOCALAPPDATA especially would leak into later tests
+        # (even in other test files, sharing the same process) and silently give them this
+        # test's temp directory instead of their own fresh one, breaking their isolation.
+        for _name in ("XDG_DATA_HOME", "LOCALAPPDATA"):
+            _previous = os.environ.get(_name)
+            self.addCleanup(lambda n=_name, v=_previous: (os.environ.pop(n, None) if v is None else os.environ.__setitem__(n, v)))
         os.environ["XDG_DATA_HOME"] = tempfile.mkdtemp()
         os.environ["LOCALAPPDATA"] = tempfile.mkdtemp()
         import app as appmod

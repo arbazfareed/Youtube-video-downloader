@@ -228,6 +228,21 @@ class SiteDataMixin:
                     checkpoint_name = site_sample.checkpoint_name(
                         hashlib.sha256(settings["url"].encode("utf-8")).hexdigest()[:24], settings)
                     checkpoint = Path(settings["folder"]) / ".site_checkpoints" / checkpoint_name
+                    # Scheduled re-checks remember the previous run's ETag/Last-Modified validators
+                    # and page content, keyed to this exact combination of settings (same file the
+                    # resume checkpoint uses, just its own name), so a page the server says is
+                    # unchanged can be reused instead of re-downloaded and re-parsed every time.
+                    # A schedule only gets its "schedule_id" once its first run has already
+                    # finished (see _site_schedule_add below), so the very first run - the one
+                    # that has "repeat" set instead - must also save a cache, or there would
+                    # never be anything for the second, truly scheduled run to load back.
+                    is_repeating = bool(settings.get("schedule_id")) or settings.get("repeat") in site_schedule.EVERY
+                    conditional_cache = (
+                        checkpoint.with_name(checkpoint.stem + ".conditional.json")
+                        if is_repeating else None)
+                    conditional, previous_pages = (
+                        site_scraper.load_conditional_cache(str(conditional_cache))
+                        if conditional_cache is not None else ({}, {}))
                     site = site_scraper.scrape(
                         settings["url"], follow=settings["follow"], max_pages=settings["max_pages"],
                         headers=headers, respect_robots=settings["respect_robots"], render_js=settings.get("render_js", False),
@@ -235,7 +250,10 @@ class SiteDataMixin:
                         checkpoint_path=str(checkpoint), rules=rules or None, rules_only=bool(settings.get("rules_only")),
                         clean=bool(settings.get("clean")), use_feeds=bool(settings.get("use_feeds")),
                         progress=lambda msg: state.__setitem__("message", msg), cancelled=cancel.is_set,
-                        stats=stats, paused=pause_flag.is_set)
+                        stats=stats, paused=pause_flag.is_set,
+                        conditional=conditional or None, previous_pages=previous_pages or None)
+                    if conditional_cache is not None:
+                        site_scraper.save_conditional_cache(str(conditional_cache), site)
                     if not (site.datasets or any(p.text for p in site.pages)):
                         raise ScrapeError(
                             " ".join(site.notes) or "No readable data was found on this page.", "empty")

@@ -91,11 +91,35 @@ ROUTES = {
 }
 
 
+ETAG_PAGE_BODY = ("<html><head><title>Home</title></head><body><main><h1>Home</h1>"
+                  "<p>" + ("Unchanging page content. " * 10) + "</p></main></body></html>")
+ETAG_PAGE_VALUE = '"sched-etag-v1"'          # fixed ETag for /etag-page: this page never changes
+ETAG_REQUESTS_SEEN: list = []                # the If-None-Match header (or None) of each /etag-page request
+
+
 class Handler(http.server.BaseHTTPRequestHandler):
     def log_message(self, *args):
         pass
 
     def do_GET(self):
+        if self.path == "/etag-page":
+            # The one route that answers like a real conditional-request-aware server: a
+            # repeat request carrying the ETag it gave out last time gets a 304 instead of
+            # the page again, so a test can prove a later crawl actually sent it back.
+            ETAG_REQUESTS_SEEN.append(self.headers.get("If-None-Match"))
+            if self.headers.get("If-None-Match") == ETAG_PAGE_VALUE:
+                self.send_response(304)
+                self.send_header("ETag", ETAG_PAGE_VALUE)
+                self.end_headers()
+                return
+            body = ETAG_PAGE_BODY.encode("utf-8")
+            self.send_response(200)
+            self.send_header("Content-Type", "text/html")
+            self.send_header("Content-Length", str(len(body)))
+            self.send_header("ETag", ETAG_PAGE_VALUE)
+            self.end_headers()
+            self.wfile.write(body)
+            return
         route = ROUTES.get(self.path.split("?")[0])
         if self.path == "/pdf":
             route = ("application/pdf", "%PDF-1.4")
@@ -901,6 +925,53 @@ class ConditionalRequestTests(unittest.TestCase):
         self.assertTrue(any(f["reason"] == "not_modified_uncached" for f in second.failures))
 
 
+class ConditionalCacheTests(unittest.TestCase):
+    """``save_conditional_cache``/``load_conditional_cache``: the on-disk file a scheduled
+    re-check uses to carry ETag/Last-Modified validators and page content from one run to
+    the next, separate run of ``scrape()`` (unlike the mid-crawl resume checkpoint)."""
+
+    def _site(self, conditional):
+        page = site_scraper.PageData(
+            url="https://example.test/", final_url="https://example.test/", status=200,
+            title="Home", text="Hello there.", headings=[(1, "Home")])
+        site = site_scraper.SiteData("https://example.test/", pages=[page])
+        site.conditional = conditional
+        return site
+
+    def test_round_trip_preserves_validators_and_page_content(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            path = str(Path(tmp) / "cache.json")
+            site = self._site({"https://example.test/": {"etag": '"v1"', "last_modified": "Mon, 01 Jan 2024 00:00:00 GMT"}})
+            site_scraper.save_conditional_cache(path, site)
+            conditional, previous_pages = site_scraper.load_conditional_cache(path)
+            self.assertEqual(conditional, {"https://example.test/": {"etag": '"v1"', "last_modified": "Mon, 01 Jan 2024 00:00:00 GMT"}})
+            self.assertEqual(set(previous_pages), {"https://example.test/"})
+            restored = previous_pages["https://example.test/"]
+            self.assertEqual(restored.title, "Home")
+            self.assertEqual(restored.text, "Hello there.")
+            self.assertEqual(restored.headings, [(1, "Home")])
+
+    def test_nothing_is_written_when_the_run_captured_no_validators(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            path = str(Path(tmp) / "cache.json")
+            site_scraper.save_conditional_cache(path, self._site({}))
+            self.assertFalse(Path(path).exists())
+
+    def test_loading_a_missing_file_is_empty_not_an_error(self):
+        conditional, previous_pages = site_scraper.load_conditional_cache(
+            str(Path(tempfile.mkdtemp()) / "does-not-exist.json"))
+        self.assertEqual(conditional, {})
+        self.assertEqual(previous_pages, {})
+
+    def test_loading_a_corrupt_or_wrong_version_file_is_empty_not_an_error(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp) / "cache.json"
+            path.write_text("{not json", encoding="utf-8")
+            self.assertEqual(site_scraper.load_conditional_cache(str(path)), ({}, {}))
+            path.write_text(json.dumps({"version": 2, "conditional": {"x": {}}}), encoding="utf-8")
+            self.assertEqual(site_scraper.load_conditional_cache(str(path)), ({}, {}))
+
+
 class TranslationTests(unittest.TestCase):
     def test_website_data_screens_are_translated_in_every_language(self):
         from localization import LANGUAGES, translate
@@ -1572,6 +1643,41 @@ class ScheduledRunFlowTests(AppFlowTests):
         self.assertEqual(len(report), 1)
         self.assertIn("$799.00 → $699.00", report[0].read_text(encoding="utf-8"))
         self.assertGreater(done.next_run, __import__("time").time())
+
+    def test_second_scheduled_run_sends_the_known_etag_and_reuses_the_page(self):
+        """The piece that was missing before: the conditional-request support in
+        site_scraper.py already let a crawl send back a page's previous ETag and reuse it
+        on a 304, but nothing in the app called it for a repeating schedule, so a scheduled
+        re-check re-read every page from scratch every single time. Uses the shared
+        "/etag-page" route (see Handler.do_GET) so this needs no server or app of its own."""
+        from unittest import mock
+        settings = {"url": self.base + "/etag-page", "folder": self.out, "formats": ["json"], "follow": "none",
+                    "max_pages": 1, "respect_robots": True, "repeat": "Every day"}
+        ETAG_REQUESTS_SEEN.clear()
+        with mock.patch("app_site.messagebox.askyesno", return_value=False):
+            self.app._run_site_scrape(settings)
+            self._pump_until(lambda: len(self.app._site_schedules()) == 1,
+                             message="initial scheduled scrape did not register its schedule")
+        self.assertEqual(ETAG_REQUESTS_SEEN, [None])          # nothing known yet on the very first run
+        cache_files = list((self.out / ".site_checkpoints").glob("*.conditional.json"))
+        self.assertEqual(len(cache_files), 1, "the first scheduled run should have saved a conditional cache")
+
+        schedules = self.app._site_schedules()
+        initial_last_run = schedules[0].last_run
+        schedules[0].next_run = 0
+        self.app._site_schedules_save(schedules)
+        ETAG_REQUESTS_SEEN.clear()
+        self.app._site_schedule_tick()
+        self._pump_until(lambda: bool(self.app._site_schedules()) and
+                         self.app._site_schedules()[0].last_run > initial_last_run,
+                         message="scheduled follow-up scrape did not finish")
+
+        self.assertEqual(ETAG_REQUESTS_SEEN, [ETAG_PAGE_VALUE], "the second run should send back the saved ETag")
+        done = self.app._site_schedules()[0]
+        self.assertNotIn("Failed", done.last_result)
+        exported = sorted(self.out.glob("*/*.json"))          # the later run's folder sorts last
+        saved = json.loads(exported[-1].read_text(encoding="utf-8"))
+        self.assertEqual(saved["pages"][0]["title"], "Home")  # reused content survived the 304, not lost
 
 
 class FetchBudgetTests(unittest.TestCase):

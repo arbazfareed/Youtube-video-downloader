@@ -97,6 +97,14 @@ class WifiWindowAccessibilityTests(unittest.TestCase):
             probe.destroy()
         except tk.TclError:
             self.skipTest("no display")
+        # DownloadHistory prefers LOCALAPPDATA over XDG_DATA_HOME when both are set, so both
+        # must be overridden for each test to get its own isolated history database on every OS.
+        # Restored afterwards: left set, LOCALAPPDATA especially would leak into later tests
+        # (even in other test files, sharing the same process) and silently give them this
+        # test's temp directory instead of their own fresh one, breaking their isolation.
+        for _name in ("XDG_DATA_HOME", "LOCALAPPDATA"):
+            _previous = os.environ.get(_name)
+            self.addCleanup(lambda n=_name, v=_previous: (os.environ.pop(n, None) if v is None else os.environ.__setitem__(n, v)))
         os.environ["XDG_DATA_HOME"] = tempfile.mkdtemp()
         os.environ["LOCALAPPDATA"] = tempfile.mkdtemp()
         import app as appmod
