@@ -103,15 +103,52 @@ def _all_tables(site: SiteData) -> list[Dataset]:
 
     links = [(p.final_url or p.url, link) for p in site.pages for link in p.links]
     if links:
-        tables.append(Dataset("Links", "links", ["Text", "URL", "Type", "Found on"], [
-            [l["text"], l["url"], l["type"], src] for src, l in links][:50_000]))
+        tables.append(Dataset("Links", "links", ["Text", "URL", "Type", "Category", "Platform", "Found on"], [
+            [l.get("text", ""), l.get("url", ""), l.get("type", ""),
+             l.get("category", "web page"), l.get("platform", ""), src]
+            for src, l in links][:50_000]))
     images = [(p.final_url or p.url, img) for p in site.pages for img in p.images]
     if images:
-        tables.append(Dataset("Images", "images", ["URL", "Description (alt)", "Width", "Height", "Found on"], [
-            [i["url"], i["alt"], i["width"], i["height"], src] for src, i in images][:20_000]))
-    contacts = [(k, v, p.final_url or p.url) for p in site.pages for k, vs in p.contacts.items() for v in vs]
+        tables.append(Dataset("Images", "images", [
+            "URL", "Description (alt)", "Caption", "Width", "Height", "Discovery source", "Found on",
+        ], [
+            [i.get("url", ""), i.get("alt", ""), i.get("caption", ""),
+             i.get("width", ""), i.get("height", ""), i.get("source", ""), src]
+            for src, i in images][:20_000]))
+    contacts = [
+        (detail, p.final_url or p.url)
+        for p in site.pages for detail in p.contact_details
+    ]
     if contacts:
-        tables.append(Dataset("Contacts", "contacts", ["Kind", "Value", "Found on"], [list(c) for c in contacts]))
+        tables.append(Dataset("Contacts", "contacts", [
+            "Kind", "Value", "Normalized", "Evidence source", "Confidence", "Context", "Found on",
+        ], [
+            [str(detail.get("kind", "")), str(detail.get("value", "")),
+             str(detail.get("normalized", "")), str(detail.get("source", "")),
+             str(detail.get("confidence", "")), str(detail.get("context", "")), source]
+            for detail, source in contacts
+        ]))
+    else:
+        legacy_contacts = [
+            (kind, value, p.final_url or p.url)
+            for p in site.pages for kind, values in p.contacts.items() for value in values
+        ]
+        if legacy_contacts:
+            tables.append(Dataset("Contacts", "contacts", ["Kind", "Value", "Found on"], legacy_contacts))
+    entities = [(entity, p.final_url or p.url) for p in site.pages for entity in p.entities]
+    if entities:
+        tables.append(Dataset("People and organizations", "entities", [
+            "Type", "Name", "Role", "Organization", "Address", "Email", "Phone",
+            "URL", "Social profiles", "Evidence source", "Confidence", "Found on",
+        ], [
+            [str(entity.get("type", "")), str(entity.get("name", "")),
+             str(entity.get("role", "")), str(entity.get("organization", "")),
+             str(entity.get("address", "")), str(entity.get("email", "")),
+             str(entity.get("phone", "")), str(entity.get("url", "")),
+             str(entity.get("profiles", "")), str(entity.get("source", "")),
+             str(entity.get("confidence", "")), source]
+            for entity, source in entities
+        ]))
     return tables
 
 
@@ -267,7 +304,8 @@ def site_to_dict(site: SiteData) -> dict:
             {
                 "url": p.final_url or p.url, "status": p.status, "title": p.title, "description": p.description,
                 "language": p.language, "headings": [{"level": lv, "text": tx} for lv, tx in p.headings],
-                "meta": p.meta, "contacts": p.contacts, "structured_data": p.structured,
+                "meta": p.meta, "contacts": p.contacts, "contact_details": p.contact_details,
+                "entities": p.entities, "structured_data": p.structured,
                 "text": p.text, "links": p.links, "images": p.images, "notes": p.notes,
             }
             for p in site.pages

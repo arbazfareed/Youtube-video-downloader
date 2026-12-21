@@ -27,7 +27,12 @@ full link titles behind shortened card headings, CSS classes that could be
 mistaken for unrelated fields, key/value specification tables, and
 resume/checkpoint behavior. Dedicated feed regressions cover RSS 2.0 and
 namespaced Atom items, readable summaries, item links, malformed feeds, and
-preserving the existing parser for non-feed XML. Export scenarios check that the page overview,
+preserving the existing parser for non-feed XML. Rich-extraction regressions
+cover visible, linked, and obfuscated emails; phone normalization and
+date/price false-positive checks; structured and Microdata people/organizations
+and postal addresses; social/document/media link categories; image captions
+and discovery sources; sensitive-metadata filtering; and JSON/table export
+provenance. Export scenarios check that the page overview,
 metadata, headings, text, links, images, and extracted datasets remain
 separately addressable in the selected formats.
 

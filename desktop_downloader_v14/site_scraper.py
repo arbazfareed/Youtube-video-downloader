@@ -40,7 +40,7 @@ from dataclasses import asdict, dataclass, field, replace
 from datetime import datetime, timezone
 from typing import Callable
 from html import unescape
-from urllib.parse import urldefrag, urljoin, urlsplit
+from urllib.parse import urldefrag, unquote, urljoin, urlsplit
 
 import requests
 import urllib3
@@ -93,10 +93,41 @@ _PRICE = re.compile(
     r"|(?:(?<![\w.])\d[\d,]*(?:\.\d+)?\s?(?:USD|EUR|GBP|PKR|INR|AED|Rs)\b(?!\.?\s?\d))", re.I)
 _RATING = re.compile(r"\b(\d(?:\.\d)?)\s*(?:/|out of)\s*(5|10)\b", re.I)
 _EMAIL = re.compile(r"[A-Za-z0-9._%+-]+@[A-Za-z0-9-]+(?:\.[A-Za-z0-9-]+)*\.[A-Za-z]{2,}")
+_OBFUSCATED_EMAIL = re.compile(
+    r"(?<![\w.+-])([A-Za-z0-9._%+-]+)\s*(?:\[\s*at\s*\]|\(\s*at\s*\)|\{\s*at\s*\}|\s+at\s+)\s*"
+    r"([A-Za-z0-9-]+(?:\s*(?:\.|\[\s*dot\s*\]|\(\s*dot\s*\)|\{\s*dot\s*\}|\s+dot\s+)\s*[A-Za-z0-9-]+)+)",
+    re.I,
+)
+_PHONE_CANDIDATE = re.compile(
+    r"(?<![\w])(?:\+\d{7,15}|\+?(?:\(?\d{1,5}\)?[ .-]){1,4}\d{3,8})"
+    r"(?:\s*(?:ext\.?|x)\s*\d{1,6})?(?![\w])",
+    re.I,
+)
+_SENSITIVE_META = re.compile(
+    r"(?:csrf|token|nonce|password|secret|authorization|session|api[-_]?key|access[-_]?key|verification)",
+    re.I,
+)
+_SOCIAL_DOMAINS = {
+    "bsky.app": "Bluesky", "facebook.com": "Facebook", "instagram.com": "Instagram",
+    "linkedin.com": "LinkedIn", "pinterest.com": "Pinterest", "reddit.com": "Reddit",
+    "threads.net": "Threads", "tiktok.com": "TikTok", "x.com": "X",
+    "youtube.com": "YouTube", "youtu.be": "YouTube", "t.me": "Telegram",
+    "telegram.me": "Telegram", "discord.com": "Discord", "discord.gg": "Discord",
+    "mastodon.social": "Mastodon", "medium.com": "Medium",
+}
+_DOCUMENT_LINK_EXTENSIONS = {
+    ".csv", ".doc", ".docx", ".epub", ".pdf", ".ppt", ".pptx", ".rtf",
+    ".txt", ".xls", ".xlsx", ".zip",
+}
+_MEDIA_LINK_EXTENSIONS = {
+    ".aac", ".avi", ".flac", ".m4a", ".m4v", ".mkv", ".mov", ".mp3",
+    ".mp4", ".ogg", ".wav", ".webm",
+}
 _NEXT_WORDS = {"next", "next page", "next »", "next ›", "older", "older posts", "›", "»", "→", ">", "more", "load more"}
 _FIELD_LABELS = (
     "author", "date", "time", "brand", "category", "location", "company", "salary", "stock", "sku",
-    "tag", "type", "city", "address", "phone", "email", "rating", "reviews", "views", "duration",
+    "tag", "type", "city", "address", "phone", "email", "role", "job", "position", "occupation",
+    "rating", "reviews", "views", "duration",
     "size", "year", "status", "publisher", "source", "model", "color", "discount", "score", "comments", "age", "user",
 )
 
@@ -186,6 +217,8 @@ class PageData:
     etag: str = ""                  # the response's ETag, if any (conditional requests on a later run)
     last_modified: str = ""         # the response's Last-Modified, if any
     not_modified: bool = False      # true when this page's content was reused from a previous run
+    contact_details: list[dict[str, str | float]] = field(default_factory=list)
+    entities: list[dict[str, str | float]] = field(default_factory=list)
                                      # because the server answered 304 Not Modified, not freshly fetched
 
 
@@ -691,16 +724,44 @@ def extract_text(soup: BeautifulSoup) -> str:
 
 def extract_meta(soup: BeautifulSoup, base: str) -> dict[str, str]:
     meta: dict[str, str] = {}
-    for tag in soup.find_all("meta"):
-        key = (tag.get("property") or tag.get("name") or tag.get("itemprop") or "").strip().casefold()
-        value = _clean(tag.get("content") or "")
-        if key and value and (key.startswith(("og:", "twitter:", "article:", "product:")) or key in {
-                "description", "keywords", "author", "robots", "generator", "theme-color", "datepublished"}):
-            meta.setdefault(key, value[:500])
+    tags = soup.find_all("meta", limit=501)
+    for tag in tags[:500]:
+        key_source = (
+            "property" if tag.get("property") else
+            "name" if tag.get("name") else
+            "itemprop" if tag.get("itemprop") else ""
+        )
+        raw_key = tag.get("property") or tag.get("name") or tag.get("itemprop") or ""
+        key = _clean(" ".join(raw_key) if isinstance(raw_key, list) else str(raw_key)).casefold()[:120]
+        value = _clean(str(tag.get("content") or ""))
+        if not key and tag.get("charset"):
+            key, value = "charset", _clean(str(tag.get("charset")))
+        elif not key and tag.get("http-equiv"):
+            key = "http-equiv:" + _clean(str(tag.get("http-equiv"))).casefold()[:100]
+        if not key or not value or _SENSITIVE_META.search(key):
+            continue
+        if key_source == "itemprop":
+            key = "itemprop:" + key
+        key = key.replace(" ", "_")
+        candidate, duplicate = key, 2
+        while candidate in meta and meta[candidate] != value[:500]:
+            candidate = f"{key}#{duplicate}"
+            duplicate += 1
+        meta.setdefault(candidate, value[:500])
+    if len(tags) > 500:
+        meta["metadata:truncated"] = "true"
     canonical = soup.find("link", rel=lambda r: r and "canonical" in r)
     if canonical is not None and canonical.get("href"):
         meta["canonical"] = _absolute(base, canonical.get("href"))
     return meta
+
+
+def _social_platform(url: str) -> str:
+    host = (urlsplit(url).hostname or "").casefold().removeprefix("www.")
+    for domain, platform in _SOCIAL_DOMAINS.items():
+        if host == domain or host.endswith("." + domain):
+            return platform
+    return ""
 
 
 def extract_links(soup: BeautifulSoup, base: str) -> list[dict]:
@@ -719,54 +780,92 @@ def extract_links(soup: BeautifulSoup, base: str) -> list[dict]:
                 seen[url]["text"] = text
             continue
         link_host = urlsplit(url).netloc.casefold().removeprefix("www.")
-        seen[url] = {"text": text[:200], "url": url, "type": "internal" if link_host == host else "external"}
+        platform = _social_platform(url)
+        filename = urlsplit(url).path.rsplit("/", 1)[-1]
+        suffix = "." + filename.rsplit(".", 1)[-1].casefold() if "." in filename else ""
+        rel = anchor.get("rel") or []
+        if isinstance(rel, str):
+            rel = rel.casefold().split()
+        else:
+            rel = [str(value).casefold() for value in rel]
+        is_profile = bool(platform) or "me" in rel
+        category = (
+            "social profile" if is_profile else
+            "document" if anchor.has_attr("download") or suffix in _DOCUMENT_LINK_EXTENSIONS else
+            "media" if suffix in _MEDIA_LINK_EXTENSIONS else
+            "web page"
+        )
+        seen[url] = {
+            "text": text[:200], "url": url,
+            "type": "internal" if link_host == host else "external",
+            "category": category, "platform": platform,
+        }
         if len(seen) >= MAX_LINKS:
             break
     return list(seen.values())
 
 
-def _structured_image_urls(value, depth: int = 0) -> list[str]:
+def _structured_image_entries(value, depth: int = 0) -> list[tuple[str, str]]:
     if depth > 5:
         return []
     if isinstance(value, str):
-        return [value] if value.strip() else []
+        return [(value, "")]
     if isinstance(value, list):
-        return [url for item in value[:100] for url in _structured_image_urls(item, depth + 1)]
-    if isinstance(value, dict):
-        urls = []
-        for key in ("url", "contentUrl"):
-            if isinstance(value.get(key), str):
-                urls.extend(_structured_image_urls(value[key], depth + 1))
-        if urls:
-            return urls
-        return [url for item in value.values() for url in _structured_image_urls(item, depth + 1)]
-    return []
+        return [entry for item in value[:100] for entry in _structured_image_entries(item, depth + 1)]
+    if not isinstance(value, dict):
+        return []
+    caption = _clean(str(value.get("caption") or value.get("description") or value.get("name") or ""))
+    entries = []
+    for key in ("url", "contentUrl"):
+        entries.extend(_structured_image_entries(value.get(key), depth + 1))
+    if entries:
+        return [(url, caption or nested_caption) for url, nested_caption in entries]
+    return [
+        entry for key, inner in value.items()
+        if key not in {"@context", "@type", "caption", "description", "name"}
+        for entry in _structured_image_entries(inner, depth + 1)
+    ]
 
 
 def extract_images(
     soup: BeautifulSoup, base: str, meta: dict[str, str], structured: list[dict] | None = None,
 ) -> list[dict]:
     seen: dict[str, dict] = {}
-    def add(url: str, alt: str = "", width: str = "", height: str = "") -> None:
+    def add(
+        url: str, alt: str = "", width: str = "", height: str = "",
+        caption: str = "", source: str = "",
+    ) -> None:
         url = _absolute(base, url)
         if not url.startswith(("http://", "https://")):
             return
-        item = seen.setdefault(url, {"url": url, "alt": alt[:200], "width": width, "height": height})
+        if url not in seen and len(seen) >= MAX_IMAGES:
+            return
+        item = seen.setdefault(url, {
+            "url": url, "alt": alt[:200], "width": width, "height": height,
+            "caption": caption[:500], "source": source,
+        })
         if not item["alt"] and alt:
             item["alt"] = alt[:200]
         if not item["width"] and width:
             item["width"] = width
         if not item["height"] and height:
             item["height"] = height
+        if not item["caption"] and caption:
+            item["caption"] = caption[:500]
+        if source and source not in item["source"].split("; "):
+            item["source"] = f"{item['source']}; {source}" if item["source"] else source
 
     for key in ("og:image", "og:image:url", "twitter:image", "twitter:image:src", "article:image", "product:image"):
         if meta.get(key):
-            add(meta[key], "(social preview image)")
+            add(meta[key], "(social preview image)", source="metadata")
 
     for obj in structured or []:
+        if "imageobject" in _schema_text(obj.get("@type")).casefold():
+            for value, caption in _structured_image_entries(obj):
+                add(value, caption=caption, source="JSON-LD")
         for key in ("image", "thumbnailUrl", "contentUrl"):
-            for value in _structured_image_urls(obj.get(key)):
-                add(value)
+            for value, caption in _structured_image_entries(obj.get(key)):
+                add(value, caption=caption, source="JSON-LD")
 
     picture_images: set[int] = set()
     for picture in soup.find_all("picture"):
@@ -777,9 +876,12 @@ def extract_images(
         if not chosen and image:
             chosen = _first_src(image, base)
         if chosen:
+            figure = picture.find_parent("figure")
+            figcaption = figure.find("figcaption") if figure else None
+            caption = _clean(figcaption.get_text(" ", strip=True)) if figcaption else ""
             add(chosen, _clean(image.get("alt") or "") if image else "",
                 str(image.get("width") or "") if image else "",
-                str(image.get("height") or "") if image else "")
+                str(image.get("height") or "") if image else "", caption, "picture element")
         if image:
             picture_images.add(id(image))
 
@@ -791,33 +893,423 @@ def extract_images(
         if id(image) in picture_images:
             continue
         url = _first_src(image, base)
-        add(url, _clean(image.get("alt") or ""), str(image.get("width") or ""), str(image.get("height") or ""))
+        figure = image.find_parent("figure")
+        figcaption = figure.find("figcaption") if figure else None
+        caption = _clean(figcaption.get_text(" ", strip=True)) if figcaption else ""
+        add(url, _clean(image.get("alt") or ""), str(image.get("width") or ""),
+            str(image.get("height") or ""), caption or _clean(image.get("title") or ""), "img element")
         if len(seen) >= MAX_IMAGES:
             break
     return list(seen.values())
 
 
-def extract_contacts(soup: BeautifulSoup, text: str) -> dict[str, list[str]]:
-    emails: dict[str, None] = {}
-    phones: dict[str, None] = {}
+def _iter_structured_objects(values: list[dict]) -> list[dict]:
+    objects: list[dict] = []
+    stack: list[tuple[object, int]] = [(value, 0) for value in reversed(values)]
+    while stack and len(objects) < 5000:
+        value, depth = stack.pop()
+        if depth > 8:
+            continue
+        if isinstance(value, dict):
+            objects.append(value)
+            stack.extend(
+                (child, depth + 1) for key, child in reversed(list(value.items()))
+                if key != "@context"
+            )
+        elif isinstance(value, list):
+            stack.extend((child, depth + 1) for child in reversed(value[:100]))
+    return objects
+
+
+def _schema_text(value: object) -> str:
+    if isinstance(value, (str, int, float)):
+        return _clean(str(value))
+    if isinstance(value, list):
+        return "; ".join(filter(None, (_schema_text(item) for item in value[:10])))
+    if isinstance(value, dict):
+        for key in ("name", "url", "@id", "@value", "value"):
+            result = _schema_text(value.get(key))
+            if result:
+                return result
+    return ""
+
+
+def _schema_address(value: object) -> str:
+    if isinstance(value, str):
+        return _clean(value)
+    if isinstance(value, list):
+        return "; ".join(filter(None, (_schema_address(item) for item in value[:10])))
+    if not isinstance(value, dict):
+        return ""
+    fields = (
+        "postOfficeBoxNumber", "streetAddress", "addressLocality", "addressRegion",
+        "postalCode", "addressCountry",
+    )
+    return ", ".join(filter(None, (_schema_text(value.get(key)) for key in fields)))
+
+
+def _email_addresses(value: str) -> list[str]:
+    addresses = list(dict.fromkeys(_EMAIL.findall(value)))
+    for local, domain in _OBFUSCATED_EMAIL.findall(value):
+        decoded_domain = re.sub(
+            r"\s*(?:\[\s*dot\s*\]|\(\s*dot\s*\)|\{\s*dot\s*\}|\s+dot\s+)\s*",
+            ".", domain, flags=re.I,
+        )
+        address = f"{local}@{decoded_domain}"
+        if _EMAIL.fullmatch(address) and address.casefold() not in {item.casefold() for item in addresses}:
+            addresses.append(address)
+    return addresses
+
+
+def _microdata_objects(soup: BeautifulSoup) -> list[dict]:
+    objects = []
+    for scope in soup.find_all(attrs={"itemscope": True}, limit=200):
+        itemtype = scope.get("itemtype") or ""
+        if isinstance(itemtype, list):
+            itemtype = " ".join(itemtype)
+        if not itemtype:
+            continue
+        values: dict[str, object] = {"@type": str(itemtype).rsplit("/", 1)[-1], "@source": "Microdata"}
+        for prop in scope.find_all(attrs={"itemprop": True}):
+            parent_scope = prop.find_parent(attrs={"itemscope": True})
+            if parent_scope is not None and parent_scope is not scope:
+                continue
+            names = prop.get("itemprop") or []
+            if isinstance(names, str):
+                names = names.split()
+            value = (prop.get("content") or prop.get("href") or prop.get("src")
+                     or prop.get("datetime") or prop.get("value")
+                     or prop.get_text(" ", strip=True))
+            if value:
+                for name in names:
+                    values[str(name)] = _clean(str(value))
+        objects.append(values)
+    return objects
+
+
+def _entity_type(value: object) -> str:
+    values = value if isinstance(value, list) else [value]
+    for raw in values:
+        name = str(raw or "").rstrip("/").rsplit("/", 1)[-1].rsplit("#", 1)[-1]
+        folded = name.casefold()
+        if folded == "person":
+            return "Person"
+        if (folded.endswith("organization") or folded in {
+                "localbusiness", "store", "restaurant", "hotel", "hospital", "school"}):
+            return "Organization"
+    return ""
+
+
+def extract_entities(
+    soup: BeautifulSoup, structured: list[dict], meta: dict[str, str],
+    datasets: list[Dataset] | None = None,
+) -> list[dict[str, str | float]]:
+    entities: list[dict[str, str | float]] = []
+    seen: dict[tuple[str, str, str], dict[str, str | float]] = {}
+    seen_by_name: dict[tuple[str, str], list[dict[str, str | float]]] = {}
+    candidates = [(obj, str(obj.get("@source") or "JSON-LD")) for obj in _iter_structured_objects(
+        [*structured, *_microdata_objects(soup)])]
+
+    def add(entity_type: str, name: str, source: str, obj: dict | None = None) -> None:
+        name = _clean(name)[:300]
+        if not name or not entity_type:
+            return
+        obj = obj or {}
+        role = _schema_text(obj.get("jobTitle") or obj.get("hasOccupation"))
+        organization = _schema_text(obj.get("worksFor") or obj.get("affiliation"))
+        address = _schema_address(obj.get("address"))
+        email = _schema_text(obj.get("email"))
+        if email.casefold().startswith("mailto:"):
+            email = email[7:]
+        phone = _schema_text(obj.get("telephone"))
+        if phone.casefold().startswith("tel:"):
+            phone = phone[4:]
+        item = {
+            "type": entity_type, "name": name,
+            "url": _schema_text(obj.get("url") or obj.get("@id")),
+            "role": role, "organization": organization, "address": address,
+            "email": email, "phone": phone,
+            "profiles": _schema_text(obj.get("sameAs")),
+            "source": source, "confidence": {
+                "JSON-LD": 0.95, "Microdata": 0.9, "Metadata": 0.85,
+                "Repeated item list": 0.75,
+            }.get(source, 0.75),
+        }
+        key = (entity_type.casefold(), name.casefold(), str(item["url"]).casefold())
+        identity = key[:2]
+        existing = seen.get(key)
+        if existing is None:
+            matches = seen_by_name.get(identity, [])
+            if len(matches) == 1 and (not matches[0]["url"] or not item["url"]):
+                existing = matches[0]
+        if existing is None:
+            if len(entities) >= 500:
+                return
+            seen[key] = item
+            seen_by_name.setdefault(identity, []).append(item)
+            entities.append(item)
+            return
+        seen[key] = existing
+        for field_name in ("url", "role", "organization", "address", "email", "phone", "profiles"):
+            if not existing[field_name] and item[field_name]:
+                existing[field_name] = item[field_name]
+        if source not in str(existing["source"]).split("; "):
+            existing["source"] = f"{existing['source']}; {source}"
+        existing["confidence"] = max(float(existing["confidence"]), float(item["confidence"]))
+
+    for obj, source in candidates:
+        entity_type = _entity_type(obj.get("@type") or obj.get("itemtype"))
+        if entity_type:
+            add(entity_type, _schema_text(obj.get("name")), source, obj)
+        schema_kind = str(obj.get("@type") or "").casefold()
+        if "article" in schema_kind:
+            for role, value in (("author", obj.get("author")), ("publisher", obj.get("publisher"))):
+                if isinstance(value, str):
+                    add("Person" if role == "author" else "Organization", value, source)
+
+    for key, value in meta.items():
+        if key.casefold().rsplit(":", 1)[-1] in {"author", "article:author"} and value:
+            add("Person", value, "Metadata")
+    if meta.get("og:site_name"):
+        add("Organization", meta["og:site_name"], "Metadata")
+    for dataset in datasets or []:
+        if dataset.kind != "items":
+            continue
+        columns = {re.sub(r"[^a-z0-9]", "", header.casefold()): index
+                   for index, header in enumerate(dataset.headers)}
+        role_index = next((columns[key] for key in ("role", "jobtitle", "job", "position", "occupation")
+                           if key in columns), None)
+        name_index = next((columns[key] for key in ("name", "person", "author", "title")
+                           if key in columns), None)
+        author_index = columns.get("author")
+        if name_index is None or not (
+                role_index is not None or author_index is not None
+                or any(word in dataset.name.casefold() for word in ("people", "team", "staff", "author"))):
+            continue
+        for row in dataset.rows[:MAX_ROWS]:
+            values = {re.sub(r"[^a-z0-9]", "", header.casefold()):
+                      row[index] if index < len(row) else ""
+                      for index, header in enumerate(dataset.headers)}
+            name = row[name_index] if name_index < len(row) else ""
+            if author_index is not None:
+                name = row[author_index] if author_index < len(row) and row[author_index] else name
+            organization = next((values[key] for key in ("organization", "company", "employer")
+                                 if values.get(key)), "")
+            add("Person", str(name), "Repeated item list", {
+                "jobTitle": next((values[key] for key in ("role", "jobtitle", "job", "position", "occupation")
+                                  if values.get(key)), ""),
+                "worksFor": organization,
+                "email": values.get("email", ""),
+                "telephone": values.get("phone") or values.get("phonenumber") or values.get("telephone", ""),
+                "address": values.get("address", ""),
+            })
+            if organization:
+                add("Organization", organization, "Repeated item list")
+    return entities
+
+
+def _contact_normalized(kind: str, value: str) -> str:
+    if kind == "email":
+        return value.casefold()
+    if kind in {"phone", "fax"}:
+        match = re.match(r"^(.*?)(?:\s*(ext\.?|x)\s*(\d+))?$", value, re.I)
+        if match is None:
+            return value.casefold()
+        number, extension = match.group(1), match.group(3)
+        digits = "".join(char for char in number if char.isdigit())
+        suffix = "x" + extension if extension else ""
+        return ("+" if number.strip().startswith("+") else "") + digits + suffix
+    if kind == "address":
+        return " ".join(re.findall(r"[a-z0-9]+", value.casefold()))
+    return _clean(value).casefold()
+
+
+def _contact_details(
+    soup: BeautifulSoup, text: str, structured: list[dict], links: list[dict], meta: dict[str, str],
+) -> list[dict[str, str | float]]:
+    details: list[dict[str, str | float]] = []
+    by_identity: dict[tuple[str, str], dict[str, str | float]] = {}
+    visible_soup = BeautifulSoup(str(soup.body or soup), "html.parser")
+    _strip_noise(visible_soup)
+    for tag in visible_soup.find_all(("code", "pre")):
+        tag.decompose()
+    visible_text = _clean(visible_soup.get_text(" ", strip=True)) or text
+    cue = re.compile(r"\b(?:phone|telephone|tel|call|fax|mobile|whats\s?app)\b", re.I)
+    date_like = re.compile(r"^(?:\d{4}[-/.]\d{1,2}[-/.]\d{1,2}|\d{1,2}[-/.]\d{1,2}[-/.]\d{4})$")
+
+    def add(kind: str, value: str, source: str, confidence: float, context: str = "") -> None:
+        value = _clean(value)[:1000]
+        if not value:
+            return
+        normalized = _contact_normalized(kind, value)
+        if not normalized:
+            return
+        identity = (kind, normalized)
+        if identity in by_identity:
+            current = by_identity[identity]
+            if source not in str(current["source"]).split("; "):
+                current["source"] = f"{current['source']}; {source}"
+            if not current["context"] and context:
+                current["context"] = _clean(context)[:240]
+            current["confidence"] = max(float(current["confidence"]), confidence)
+            return
+        if kind == "address":
+            new_tokens = set(normalized.split())
+            for current in details:
+                if current["kind"] != "address":
+                    continue
+                old_normalized = str(current["normalized"])
+                old_tokens = set(old_normalized.split())
+                smaller, larger = sorted((old_tokens, new_tokens), key=len)
+                if len(smaller) >= 3 and smaller.issubset(larger) and len(smaller) / len(larger) >= 0.7:
+                    old_identity = ("address", old_normalized)
+                    if len(new_tokens) > len(old_tokens):
+                        current["value"] = value
+                        current["normalized"] = normalized
+                        by_identity.pop(old_identity, None)
+                        by_identity[identity] = current
+                    if source not in str(current["source"]).split("; "):
+                        current["source"] = f"{current['source']}; {source}"
+                    if not current["context"] and context:
+                        current["context"] = _clean(context)[:240]
+                    current["confidence"] = max(float(current["confidence"]), confidence)
+                    return
+        if len(details) >= 500:
+            return
+        detail: dict[str, str | float] = {
+            "kind": kind, "value": value, "normalized": normalized,
+            "source": source, "confidence": confidence, "context": _clean(context)[:240],
+        }
+        by_identity[identity] = detail
+        details.append(detail)
+
     for anchor in soup.find_all("a", href=True):
-        href = anchor["href"].strip()
-        if href.casefold().startswith("mailto:"):
-            address = href[7:].split("?")[0].strip()
-            if _EMAIL.fullmatch(address):
-                emails[address] = None
-        elif href.casefold().startswith("tel:"):
-            number = _clean(href[4:])
+        href = unquote(anchor["href"].strip())
+        context = _clean(anchor.get_text(" ", strip=True) or anchor.get("aria-label") or "")
+        lowered = href.casefold()
+        if lowered.startswith("mailto:"):
+            address_text = href[7:].split("?", 1)[0]
+            for address in _email_addresses(address_text):
+                add("email", address, "mailto link", 1.0, context)
+        elif lowered.startswith(("tel:", "sms:")):
+            number = href.split(":", 1)[1].split("?", 1)[0]
+            extension = re.search(r";ext=([^;]+)", number, re.I)
+            number = number.split(";", 1)[0]
+            if extension:
+                number += " ext " + extension.group(1)
             if number:
-                phones[number] = None
-    for address in _EMAIL.findall(text):
-        emails[address] = None
-    result = {}
-    if emails:
-        result["emails"] = list(emails)[:50]
-    if phones:
-        result["phones"] = list(phones)[:50]
+                add("phone", number, f"{lowered.split(':', 1)[0]} link", 1.0, context)
+
+    for address_match in _EMAIL.finditer(visible_text):
+        start, end = address_match.span()
+        add("email", address_match.group(), "visible text", 0.9,
+            visible_text[max(0, start - 60):min(len(visible_text), end + 60)])
+    for address in _OBFUSCATED_EMAIL.finditer(visible_text):
+        local, domain = address.groups()
+        decoded_domain = re.sub(
+            r"\s*(?:\[\s*dot\s*\]|\(\s*dot\s*\)|\{\s*dot\s*\}|\s+dot\s+)\s*",
+            ".", domain, flags=re.I,
+        )
+        start, end = address.span()
+        add("email", f"{local}@{decoded_domain}", "visible text", 0.78,
+            visible_text[max(0, start - 60):min(len(visible_text), end + 60)])
+
+    for match in _PHONE_CANDIDATE.finditer(visible_text):
+        value = match.group().strip()
+        digits = "".join(char for char in value if char.isdigit())
+        if not 7 <= len(digits) <= 15 or date_like.fullmatch(value):
+            continue
+        groups = re.findall(r"\d+", value)
+        context = visible_text[max(0, match.start() - 70):min(len(visible_text), match.end() + 70)]
+        has_phone_cue = bool(cue.search(context))
+        if not has_phone_cue and len(groups) not in (3, 4) and not value.startswith("+"):
+            continue
+        if (len(groups) == 3 and len(groups[-1]) == 4
+                and groups[0].isdigit() and groups[1].isdigit()
+                and int(groups[0]) <= 12 and int(groups[1]) <= 31):
+            continue
+        if len(groups) == 2 and all(len(group) == 4 for group in groups):
+            continue
+        start, end = match.span()
+        before = visible_text[max(0, start - 12):start]
+        if re.search(r"(?:[$£€¥₹]|\b(?:usd|eur|gbp|pkr|inr|price|cost)\s*)\s*$", before, re.I):
+            continue
+        add("phone", value, "visible text", 0.96 if has_phone_cue else 0.82, context)
+
+    for tag in soup.find_all("address"):
+        value = _clean(tag.get_text(" ", strip=True))
+        if value:
+            add("address", value, "address element", 0.95, value)
+
+    microdata = _microdata_objects(soup)
+    for obj in _iter_structured_objects([*structured, *microdata]):
+        source = str(obj.get("@source") or "JSON-LD")
+        for kind, field_name in (("email", "email"), ("phone", "telephone"), ("fax", "faxNumber")):
+            raw = _schema_text(obj.get(field_name))
+            if kind == "email":
+                raw = raw.removeprefix("mailto:")
+                for address in _email_addresses(raw):
+                    add(kind, address, source, 0.98, _schema_text(obj.get("name")))
+            elif raw:
+                add(kind, raw, source, 0.98, _schema_text(obj.get("name")))
+        address = _schema_address(obj.get("address"))
+        if not address and "postaladdress" in _schema_text(obj.get("@type")).casefold():
+            address = _schema_address(obj)
+        if address:
+            add("address", address, source, 0.98, _schema_text(obj.get("name")))
+        same_as = obj.get("sameAs")
+        profile_values = same_as if isinstance(same_as, list) else [same_as]
+        for profile in profile_values:
+            profile_url = _schema_text(profile)
+            platform = _social_platform(profile_url)
+            if platform or profile_url.startswith(("http://", "https://")):
+                add("social profile", profile_url, source, 0.98, platform or "schema.org sameAs")
+
+    address_meta = []
+    for key, value in meta.items():
+        folded_key = key.casefold()
+        if "email" in folded_key or folded_key in {"author", "contact"}:
+            for address in _email_addresses(value):
+                add("email", address, "metadata", 0.9, key)
+        if any(token in folded_key for token in ("phone", "telephone", "fax")) and value.strip():
+            kind = "fax" if "fax" in folded_key else "phone"
+            add(kind, value, "metadata", 0.85, key)
+        if any(token in folded_key for token in (
+                "address", "street-address", "locality", "region", "postal-code", "country-name")):
+            if value.strip():
+                address_meta.append(value)
+    if address_meta:
+        add("address", ", ".join(dict.fromkeys(address_meta)), "metadata", 0.85, "Page metadata")
+
+    for link in links:
+        if link.get("category") == "social profile":
+            add("social profile", str(link.get("url") or ""), "social profile link", 0.95,
+                str(link.get("text") or link.get("platform") or ""))
+
+    return details[:500]
+
+
+def _contacts_from_details(details: list[dict[str, str | float]]) -> dict[str, list[str]]:
+    groups = {
+        "email": "emails", "phone": "phones", "fax": "faxes",
+        "address": "addresses", "social profile": "social_profiles",
+    }
+    result: dict[str, list[str]] = {}
+    for item in details:
+        group = groups.get(str(item["kind"]))
+        value = str(item["value"])
+        if group and value not in result.setdefault(group, []):
+            result[group].append(value)
     return result
+
+
+def extract_contacts(
+    soup: BeautifulSoup, text: str, structured: list[dict] | None = None,
+    links: list[dict] | None = None, meta: dict[str, str] | None = None,
+) -> dict[str, list[str]]:
+    """Compatibility wrapper returning categorized contact values."""
+    return _contacts_from_details(
+        _contact_details(soup, text, structured or [], links or [], meta or {}))
 
 
 _PAGINATION_CONTAINER_WORDS = re.compile(r"pag(?:e|ing|inat)|pager", re.I)
@@ -1053,7 +1545,9 @@ def parse_page(html: str, url: str, status: int = 200, rules: list | None = None
     page.text = extract_text(soup)
     page.links = extract_links(soup, url)
     page.images = extract_images(soup, url, page.meta, page.structured)
-    page.contacts = extract_contacts(soup, page.text)
+    page.contact_details = _contact_details(soup, page.text, page.structured, page.links, page.meta)
+    page.contacts = _contacts_from_details(page.contact_details)
+    page.entities = extract_entities(soup, page.structured, page.meta, page.datasets)
     page.next_url = find_next_url(soup, url)
     if rules:
         import site_custom
@@ -1225,6 +1719,39 @@ def parse_xml_feed_response(text: str, url: str, status: int = 200) -> PageData:
 
     fields = ("title", "link", "published", "author", "summary", "id", "categories")
     headers = [field_name for field_name in fields if any(record[field_name] for record in records)]
+    seen_authors: set[str] = set()
+    seen_author_emails: set[str] = set()
+    for record in records:
+        author = record["author"]
+        if not author:
+            continue
+        email_matches = _email_addresses(author)
+        for email in email_matches:
+            normalized = _contact_normalized("email", email)
+            if normalized in seen_author_emails:
+                continue
+            seen_author_emails.add(normalized)
+            page.contact_details.append({
+                "kind": "email", "value": email, "normalized": normalized,
+                "source": "RSS/Atom author", "confidence": 0.8,
+                "context": record["title"][:240],
+            })
+        if email_matches:
+            page.contacts["emails"] = list(dict.fromkeys(
+                [*page.contacts.get("emails", []), *email_matches]))
+        author_name = author
+        for email in email_matches:
+            author_name = author_name.replace(email, "")
+        author_name = author_name.strip(" <>(),")
+        author_key = author_name.casefold()
+        if author_name and author_key not in seen_authors:
+            seen_authors.add(author_key)
+            page.entities.append({
+                "type": "Person", "name": author_name, "url": "", "role": "",
+                "organization": "", "address": "",
+                "email": email_matches[0] if email_matches else "", "phone": "",
+                "profiles": "", "source": "RSS/Atom item author", "confidence": 0.8,
+            })
     if records and headers:
         page.datasets.append(Dataset(
             "Feed items", "structured", headers,

@@ -224,6 +224,9 @@ class ParsePageTests(unittest.TestCase):
         self.assertEqual(items.headers[0], "title")
         self.assertEqual([r[0] for r in items.rows], ["Ada Lovelace", "Grace Hopper", "Alan Turing"])
         self.assertIn("Mathematician", " ".join(items.rows[0]))
+        people = {entity["name"]: entity for entity in page.entities if entity["type"] == "Person"}
+        self.assertEqual(people["Ada Lovelace"]["role"], "Mathematician")
+        self.assertEqual(people["Ada Lovelace"]["source"], "Repeated item list")
 
     def test_data_embedded_as_json_becomes_a_table(self):
         page = site_scraper.parse_page(NEXT_DATA, "http://x.test/next")
