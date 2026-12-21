@@ -72,18 +72,43 @@ def _sheet_name(raw: str, used: set[str]) -> str:
 
 
 def _all_tables(site: SiteData) -> list[Dataset]:
-    """Every table to export, including the always-useful links / images / text tables."""
+    """Every collected value as a consistent table for Excel and CSV exports."""
     tables = list(site.datasets)
+    if site.pages:
+        if not any(table.kind == "pages" for table in tables):
+            tables.append(Dataset("Pages", "pages", ["URL", "HTTP status", "Title", "Description", "Language"], [
+                [p.final_url or p.url, str(p.status), p.title, p.description, p.language] for p in site.pages]))
+        details = [
+            [p.final_url or p.url, key, value]
+            for p in site.pages
+            for key, value in p.meta.items()
+        ]
+        if details:
+            tables.append(Dataset("Page details", "details", ["Page", "Field", "Value"], details))
+        headings = [
+            [p.final_url or p.url, str(index), str(level), text]
+            for p in site.pages
+            for index, (level, text) in enumerate(p.headings, start=1)
+        ]
+        if headings:
+            tables.append(Dataset("Headings", "headings", ["Page", "Position", "Level", "Heading"], headings))
+        text_blocks = [
+            [p.final_url or p.url, str(index), block]
+            for p in site.pages
+            for index, block in enumerate(p.text.split("\n\n"), start=1)
+            if block.strip()
+        ]
+        if text_blocks:
+            tables.append(Dataset("Text", "text", ["Page", "Block", "Text"], text_blocks))
+
     links = [(p.final_url or p.url, link) for p in site.pages for link in p.links]
     if links:
-        multi = len(site.pages) > 1
-        tables.append(Dataset("Links", "links", ["Text", "URL", "Type"] + (["Found on"] if multi else []), [
-            [l["text"], l["url"], l["type"]] + ([src] if multi else []) for src, l in links][:50_000]))
+        tables.append(Dataset("Links", "links", ["Text", "URL", "Type", "Found on"], [
+            [l["text"], l["url"], l["type"], src] for src, l in links][:50_000]))
     images = [(p.final_url or p.url, img) for p in site.pages for img in p.images]
     if images:
-        multi = len(site.pages) > 1
-        tables.append(Dataset("Images", "images", ["URL", "Description (alt)", "Width", "Height"] + (["Found on"] if multi else []), [
-            [i["url"], i["alt"], i["width"], i["height"]] + ([src] if multi else []) for src, i in images][:20_000]))
+        tables.append(Dataset("Images", "images", ["URL", "Description (alt)", "Width", "Height", "Found on"], [
+            [i["url"], i["alt"], i["width"], i["height"], src] for src, i in images][:20_000]))
     contacts = [(k, v, p.final_url or p.url) for p in site.pages for k, vs in p.contacts.items() for v in vs]
     if contacts:
         tables.append(Dataset("Contacts", "contacts", ["Kind", "Value", "Found on"], [list(c) for c in contacts]))
@@ -187,18 +212,6 @@ def write_xlsx(site: SiteData, path: Path) -> Path:
              [[f.get("url", ""), f.get("message", "")] for f in site.failures])
         failed_sheet.column_dimensions["A"].width = 70
         failed_sheet.column_dimensions["B"].width = 70
-    if site.pages:
-        text_sheet = workbook.create_sheet(_sheet_name("Text", used))
-        multi = len(site.pages) > 1
-        blocks = []
-        for page in site.pages:
-            for part in page.text.split("\n\n"):
-                if part.strip():
-                    blocks.append([part[:32000]] + ([page.final_url or page.url] if multi else []))
-        fill(text_sheet, ["Text"] + (["Page"] if multi else []), blocks)
-        text_sheet.column_dimensions["A"].width = 110
-        for row in text_sheet.iter_rows(min_row=2):
-            row[0].alignment = Alignment(wrap_text=True, vertical="top")
     workbook.save(path)
     return path
 
@@ -302,7 +315,7 @@ def write_markdown(site: SiteData, path: Path) -> Path:
         if page.text:
             lines.append("### Text" if len(site.pages) > 1 else "## Text")
             lines += ["", page.text, ""]
-    tables = [t for t in _all_tables(site) if t.kind not in {"links", "images"}]
+    tables = [t for t in _all_tables(site) if t.kind not in {"text", "headings"}]
     for table in tables:
         lines += [f"## {table.name}", ""]
         if table.confidence >= 0:
@@ -319,9 +332,6 @@ def write_markdown(site: SiteData, path: Path) -> Path:
             lines.append("")
             lines.append(f"_{len(table.rows) - _MD_ROW_LIMIT} more rows are in the Excel / CSV / JSON files._")
         lines.append("")
-    links = [l for p in site.pages for l in p.links if l["type"] == "internal"][:100]
-    if links:
-        lines += ["## Main links", ""] + [f"- [{l['text'] or l['url']}]({l['url']})" for l in links] + [""]
     path.write_text("\n".join(lines).rstrip() + "\n", encoding="utf-8")
     return path
 
@@ -354,5 +364,5 @@ def export_site(site: SiteData, base_folder: Path, formats: tuple[str, ...] | li
         files.append(write_markdown(site, folder / f"{stem}.md"))
     if "sqlite" in chosen:
         import site_sqlite
-        files.append(site_sqlite.write_sqlite(site, folder / f"{stem}.sqlite"))
+        files.append(site_sqlite.write_sqlite(site, folder / f"{stem}.sqlite", _all_tables(site)))
     return folder, files

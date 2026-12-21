@@ -149,6 +149,43 @@ class ParsePageTests(unittest.TestCase):
         self.assertNotIn("Example", page.text)
         self.assertEqual(page.headings, [(1, "How tides work")])
 
+    def test_text_inside_generic_content_blocks_is_extracted(self):
+        html = """<html><body><header>Site header</header><main><h1>Research</h1>
+        <div class="content"><div>The study followed participants for twelve months and reported clear outcomes.</div>
+        <section><span>Researchers published the complete results after reviewing the collected data.</span></section></div>
+        </main><footer>Copyright footer</footer></body></html>"""
+        page = site_scraper.parse_page(html, "http://x.test/research")
+        self.assertIn("followed participants for twelve months", page.text)
+        self.assertIn("published the complete results", page.text)
+        self.assertNotIn("Site header", page.text)
+        self.assertNotIn("Copyright footer", page.text)
+
+    def test_lazy_responsive_and_structured_images_are_found_once(self):
+        html = """<html><head><meta name="twitter:image" content="/social.png"></head><body>
+        <picture><source type="image/webp" srcset="/small.webp 320w, /large.webp 1200w">
+        <img src="/placeholder.gif" alt="Product photo"></picture>
+        <img src="/placeholder.jpg" data-src="/lazy.jpg" alt="Lazy image">
+        <script type="application/ld+json">{"@type":"Product","image":{"@type":"ImageObject","url":"/schema.jpg"}}</script>
+        </body></html>"""
+        page = site_scraper.parse_page(html, "http://x.test/product")
+        images = {image["url"]: image for image in page.images}
+        self.assertEqual(set(images), {
+            "http://x.test/social.png", "http://x.test/large.webp",
+            "http://x.test/lazy.jpg", "http://x.test/schema.jpg",
+        })
+        self.assertEqual(images["http://x.test/large.webp"]["alt"], "Product photo")
+        self.assertEqual(images["http://x.test/lazy.jpg"]["alt"], "Lazy image")
+
+        cards = "".join(
+            f'<div class="product-card"><h3><a href="/item/{number}">Item {number}</a></h3>'
+            f'<picture><source srcset="/item-{number}-small.webp 320w, /item-{number}-large.webp 1200w">'
+            f'<img src="/item-{number}-placeholder.jpg"></picture></div>'
+            for number in range(1, 4)
+        )
+        item_page = site_scraper.parse_page(f"<html><body><main>{cards}</main></body></html>", "http://x.test/shop")
+        items = next(dataset for dataset in item_page.datasets if dataset.kind == "items")
+        self.assertEqual(dict(zip(items.headers, items.rows[0]))["image"], "http://x.test/item-1-large.webp")
+
     def test_plain_list_of_people(self):
         page = site_scraper.parse_page(PEOPLE, "http://x.test/team")
         items = [d for d in page.datasets if d.kind == "items"][0]
@@ -459,9 +496,10 @@ class NetworkTests(unittest.TestCase):
     def test_export_writes_every_format(self):
         site = site_scraper.scrape(self.base + "/shop", follow="next", max_pages=2, delay=0)
         with tempfile.TemporaryDirectory() as tmp:
-            folder, files = site_export.export_site(site, Path(tmp), ("xlsx", "csv", "json", "md"))
+            folder, files = site_export.export_site(site, Path(tmp), ("xlsx", "csv", "json", "md", "sqlite"))
             names = {f.name for f in files}
             self.assertIn("127-0-0-1.xlsx", names)
+            self.assertIn("127-0-0-1.sqlite", names)
             self.assertTrue(any(n.endswith("-items-1-products.csv") or "items" in n for n in names))
             data = json.loads((folder / "127-0-0-1.json").read_text(encoding="utf-8"))
             self.assertEqual(len(data["pages"]), 2)
@@ -479,10 +517,35 @@ class NetworkTests(unittest.TestCase):
             workbook = load_workbook(folder / "127-0-0-1.xlsx")
             self.assertIn("Summary", workbook.sheetnames)
             self.assertIn("Links", workbook.sheetnames)
+            self.assertIn("Pages", workbook.sheetnames)
+            self.assertIn("Page details", workbook.sheetnames)
+            self.assertIn("Headings", workbook.sheetnames)
+            self.assertIn("Text", workbook.sheetnames)
             sheet = workbook[[n for n in workbook.sheetnames if n.startswith("Items")][0]]
             self.assertEqual(sheet.max_row, 9)
             self.assertEqual(sheet["A2"].value, "Alpha 14")
             self.assertEqual(sheet.freeze_panes, "A2")
+            page_csv = next((folder / "csv").glob("*pages.csv"))
+            with page_csv.open(encoding="utf-8-sig", newline="") as handle:
+                page_rows = list(csv.reader(handle))
+            self.assertEqual(page_rows[0], [
+                "URL", "HTTP status", "Title", "Description", "Language", "Main heading",
+                "Words", "Tables found", "Soft failure", "Notes",
+            ])
+            self.assertEqual(len(page_rows), 3)
+            text_csv = next((folder / "csv").glob("*text.csv"))
+            with text_csv.open(encoding="utf-8-sig", newline="") as handle:
+                text_rows = list(csv.reader(handle))
+            self.assertIn("Laptops", " ".join(cell for row in text_rows for cell in row))
+            self.assertIn("## Page details", markdown)
+            self.assertIn("## Images", (folder / "127-0-0-1.md").read_text(encoding="utf-8"))
+            import sqlite3
+            db = sqlite3.connect(folder / "127-0-0-1.sqlite")
+            try:
+                tables = {row[0] for row in db.execute('SELECT name FROM "_tables"')}
+            finally:
+                db.close()
+            self.assertTrue({"Pages", "Page details", "Headings", "Text", "Links", "Images"} <= tables)
             second_folder, _ = site_export.export_site(site, Path(tmp), ("json",))
             self.assertNotEqual(folder, second_folder)
 

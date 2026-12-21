@@ -1,7 +1,7 @@
-# v13 test and behavior checklist
+# v14 test and behavior checklist
 
-Detailed case-by-case procedures for startup, URL input, and direct downloads
-are in [TEST_CASES.md](./TEST_CASES.md). The technical requirements and
+Detailed case-by-case procedures for startup, URL input, and downloads are in
+[TEST_CASES.md](./TEST_CASES.md). The technical requirements and
 acceptance mapping are in [SOFTWARE_REQUIREMENTS.md](./SOFTWARE_REQUIREMENTS.md),
 and plain-language user stories and testing guidance are in
 [USER_GUIDE.md](./USER_GUIDE.md).
@@ -16,36 +16,20 @@ The checklist tests use temporary directories and databases, mocked HTTP and
 subprocess responses, and test doubles for application state. They do not
 change network adapters, sleep the computer, or access normal user history.
 
-## Progress from the previous pass
+## Website data scenario coverage
 
-Earlier passes completed Sections 1–14 and passed 181 tests. The Section 15–20
-extension added 10 regression tests, bringing the suite to 191. This
-localization/accessibility pass added four tests, bringing the total to 195.
-The suite now passes 213 automated tests, including separate-player, compact
-control-layout, bundled VLC startup, same-surface fullscreen, seek/time, and
-responsive-layout regression coverage. A live Windows test using a verified
-portable VLC runtime also rendered a generated video in fullscreen and restored
-the player window to its original size.
+The website-data tests use saved public-theme fixtures and local mock servers,
+not requests to arbitrary live websites. They cover HTML tables (including
+malformed and spanning cells), repeated product/article cards, JSON-LD and
+embedded JSON, direct JSON/CSV feeds, pagination, sitemaps, lazy and responsive
+images, generic content blocks, encodings, redirects, failures, robots rules,
+and resume/checkpoint behavior. Export scenarios check that the page overview,
+metadata, headings, text, links, images, and extracted datasets remain
+separately addressable in the selected formats.
 
-| Behavior | Before this extension | After this extension |
-| --- | --- | --- |
-| Queued cancellation | Set a cancellation event; queued executor work could still wait for a worker. | Keep the job's `Future` and cancel it if it has not started; active work remains event-cancelled without a UI-thread join. |
-| Direct resume | Checked that a returned range began at the partial-file size. | Also reject a wrong offset, incomplete range, or mismatched range length; an oversized partial is not accepted as complete from a mismatched 416. |
-| Parallel assembly | Copied segment files in one non-interruptible operation. | Copies in bounded chunks, checks cancellation between chunks, closes handles, and removes an incomplete assembled `.part` while retaining segment files for retry. |
-| aria2 RPC | Could keep polling indefinitely if aria2 stayed alive but stopped answering status requests. | Fails after a bounded RPC outage and terminates the helper process. |
-| Image tools and preview | Pillow decompression-bomb exceptions were not normalized into the UI's handled image errors. | Convert bomb errors to user-facing validation errors in image processing and preview. |
-| Batch and clipboard | Clipboard read failures could interrupt polling, and the app did not have regression coverage for 100-link batches or clipboard recovery. | Clipboard read errors are reported and polling continues; 100-link batches are covered. Clipboard polling remains autofill-only (see Section 15 limitation below). |
-| UI event load | Rapid same-status progress callbacks could enqueue updates faster than the interface needs to render them. | Same-status progress events are throttled to about 20 updates per second per job; status transitions remain immediate. |
-| Filename and assembly locks | Long names could lose useful extensions, and a transient Windows file lock could fail assembly immediately. | Long names preserve ordinary extensions; atomic replacement retries transient permission locks and reports a persistent lock clearly. |
-| Parallel state recovery | Corrupt range metadata or an externally enlarged segment could interfere with a later retry. | Malformed metadata starts with fresh range state, and segments with a size mismatch are discarded and fetched again. |
-| Urdu and keyboard accessibility | Urdu coverage did not include several primary controls, and link/queue/status focus shortcuts were not available. | Primary navigation and download controls have Urdu labels; shortcuts focus the URL field, queue, and progress status; Space toggles pause/resume while the queue has focus. |
-| VLC player/fullscreen behavior | Playback was constrained to the Media preview and fullscreen created a second native video surface, which could leave VLC rendering to a black or hidden surface. | Playback opens in its own resizable window with a seek timeline; fullscreen expands that same window and retains the original video surface, leaving the downloader window unchanged. |
-| Narrow display clipping | Fixed minimum app width and wide three-column inspector actions could push right-side controls offscreen. | Root sizing follows available screen width; narrow layouts stack the inspector and collapse navigation when needed; the inspector actions use two columns to reduce their minimum width. |
-
-The suite also covers bandwidth-limit edge cases, schedule validation,
-concurrent history writes, SQL-like URL text, chunked checksum reads,
-notification failures, and aria2 process cleanup. Mocked checks do not
-substitute for device, OS, network, or packaged-app tests.
+These scenarios improve coverage but cannot guarantee extraction from every
+website. Live site markup changes, JavaScript rendering, sign-in requirements,
+rate limits, and bot protections remain environment- and site-specific.
 
 ## Automated coverage
 
