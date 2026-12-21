@@ -179,6 +179,8 @@ the checklist, but do not include private credentials.
 
 What is collected: tables, lists of similar items (products, articles, listings, people), readable text in both semantic elements and common generic content blocks, headings, page details (title, description, social tags), structured data the site embeds (JSON-LD and JSON blobs), links, images and public contact details (emails, phone numbers). Card lists can use a full link title when its visible heading is shortened; two-column specification tables keep their field names and values together. Image discovery includes common lazy-loaded and responsive image markup, social preview metadata, and JSON-LD image fields. A link that points straight at a JSON or CSV file also works.
 
+Public RSS and Atom feed links are also read as structured feed items. The results include available titles, links, publication dates, authors, summaries, IDs, and categories; feed title, description, and language are kept with the page details. Feed summaries are converted to readable text, and item links are included in the links export. The normal robots.txt checks and request pacing still apply.
+
 Exports keep page-level information organized alongside extracted records. Excel, CSV, and SQLite include a page overview with HTTP status, title, description, language, headings, and readable text; page metadata, links, images, and contacts are kept in separate tables with their source page. Markdown includes the readable page content and organized data tables, while JSON preserves the nested page, metadata, structured-data, and record details.
 
 Limits, honestly:
