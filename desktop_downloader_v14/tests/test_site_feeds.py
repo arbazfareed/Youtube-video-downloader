@@ -73,6 +73,7 @@ class XMLFeedResponseTests(unittest.TestCase):
         self.assertEqual(record["categories"], "Research")
         self.assertEqual(record["id"], "story-1")
         self.assertIn("First story", page.text)
+        self.assertIn("Alex Writer", [entity["name"] for entity in page.entities])
         self.assertEqual(page.links[0]["url"], "https://feeds.example/stories/first")
         self.assertEqual(page.links[0]["type"], "internal")
 
@@ -91,6 +92,7 @@ class XMLFeedResponseTests(unittest.TestCase):
         self.assertEqual(record["summary"], "A safer update")
         self.assertEqual(record["categories"], "release")
         self.assertEqual(record["id"], "urn:release:2")
+        self.assertIn("Ada Lovelace", [entity["name"] for entity in page.entities])
         self.assertEqual(page.links[0]["url"], "https://updates.example/releases/2")
 
     def test_non_feed_xml_keeps_the_existing_page_parser(self):
