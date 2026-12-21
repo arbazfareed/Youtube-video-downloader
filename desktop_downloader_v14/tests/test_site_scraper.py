@@ -135,6 +135,38 @@ class ParsePageTests(unittest.TestCase):
         self.assertEqual([r[1] for r in kinds["structured"].rows], ["Alpha 14", "Beta 15"])
         self.assertIn("http://x.test/img/og.png", [i["url"] for i in page.images])
 
+    def test_book_cards_keep_full_titles_and_do_not_mistake_price_color_for_color(self):
+        cards = "".join(
+            f'<li><article class="product_pod"><h3><a href="/book/{index}" '
+            f'title="The complete title for book {index}">The complete title...</a></h3>'
+            f'<p class="price_color">£{index + 10}.77</p>'
+            f'<p class="instock availability">In stock</p></article></li>'
+            for index in range(3)
+        )
+        page = site_scraper.parse_page(f"<html><body><main><ul>{cards}</ul></main></body></html>", "http://x.test/")
+        items = next(dataset for dataset in page.datasets if dataset.kind == "items")
+        first = dict(zip(items.headers, items.rows[0]))
+        self.assertEqual(first["title"], "The complete title for book 0")
+        self.assertEqual(first["price"], "£10.77")
+        self.assertEqual(first["stock"], "In stock")
+        self.assertNotIn("description", first)
+        self.assertNotIn("color", items.headers)
+
+    def test_key_value_tables_have_semantic_field_and_value_columns(self):
+        html = """<html><body><table><tbody>
+        <tr><th>UPC</th><td>a897fe39b1053632</td></tr>
+        <tr><th>Product Type</th><td>Books</td></tr>
+        <tr><th>Price (excl. tax)</th><td>£51.77</td></tr>
+        </tbody></table></body></html>"""
+        page = site_scraper.parse_page(html, "http://x.test/book")
+        table = next(dataset for dataset in page.datasets if dataset.kind == "table")
+        self.assertEqual(table.headers, ["Field", "Value"])
+        self.assertEqual(table.rows, [
+            ["UPC", "a897fe39b1053632"],
+            ["Product Type", "Books"],
+            ["Price (excl. tax)", "£51.77"],
+        ])
+
     def test_menus_and_footers_are_not_reported_as_data(self):
         page = site_scraper.parse_page(SHOP, "http://x.test/shop")
         for dataset in page.datasets:

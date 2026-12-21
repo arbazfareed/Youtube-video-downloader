@@ -34,6 +34,7 @@ import sys
 import tempfile
 import time
 import weakref
+import xml.etree.ElementTree as ET
 from collections import Counter, deque
 from dataclasses import asdict, dataclass, field, replace
 from datetime import datetime, timezone
@@ -335,6 +336,23 @@ def extract_tables(soup: BeautifulSoup) -> list[Dataset]:
         width = max(len(r) for r, _, _ in rows)
         if width < 2:
             continue
+        key_value_rows = []
+        for row in table.find_all("tr"):
+            if row.find_parent("table") is not table:
+                continue
+            cells = row.find_all(["th", "td"], recursive=False)
+            if len(cells) != 2 or cells[0].name != "th" or cells[1].name != "td":
+                key_value_rows = []
+                break
+            key_value_rows.append([
+                _clean(cells[0].get_text(" ", strip=True)),
+                _clean(cells[1].get_text(" ", strip=True)),
+            ])
+        if len(key_value_rows) == len(rows) and len(key_value_rows) >= 2:
+            caption = table.find("caption")
+            name = _clean(caption.get_text()) if caption else f"Table {index}"
+            found.append(Dataset(name, "table", ["Field", "Value"], key_value_rows[:MAX_ROWS]))
+            continue
         if not table.find("th") and len({n for _, _, n in rows}) > 1:
             continue                                   # no headings and ragged rows: page layout, not data
         header_row = rows[0][0] if (rows[0][1] or table.find("thead")) else None
@@ -381,7 +399,16 @@ def _item_record(element: Tag, base: str) -> dict[str, str]:
         link_tag = element if element.name == "a" and element.get("href") else next(
             (a for a in element.find_all("a", href=True) if len(_clean(a.get_text(" ", strip=True))) >= 3),
             element.find("a", href=True))
-    title = _clean(title_tag.get_text(" ", strip=True)) if title_tag else ""
+    visible_title = _clean(title_tag.get_text(" ", strip=True)) if title_tag else ""
+    title = visible_title
+    if link_tag is not None:
+        link_title = _clean(link_tag.get("title") or link_tag.get("aria-label") or "")
+        if link_title and (
+            not title
+            or title.endswith(("...", "…"))
+            and link_title.casefold().startswith(title.rstrip(".… ").casefold())
+        ):
+            title = link_title
     if not title and link_tag is not None:
         title = _clean(link_tag.get_text(" ", strip=True)) or _clean(link_tag.get("title") or "")
     if not title:
@@ -426,15 +453,23 @@ def _item_record(element: Tag, base: str) -> dict[str, str]:
             continue
         if leaf.find(["div", "p", "li", "ul", "table"]):
             continue
-        classes = " ".join(leaf.get("class") or []).casefold()
+        class_tokens = {
+            token
+            for name in (leaf.get("class") or [])
+            for token in re.split(r"[-_]+", name.casefold())
+            if token
+        }
         value = _clean(leaf.get_text(" ", strip=True))
         if not value or value == title or len(value) > 200:
             continue
         for label in _FIELD_LABELS:
-            if label in classes and label not in record:
+            matches = label in class_tokens or label == "stock" and "instock" in class_tokens
+            if label == "color" and "price" in class_tokens:
+                matches = False
+            if matches and label not in record:
                 record[label] = value
                 break
-    used = {title, rating_text, time_text, record.get("price", ""), record.get("rating", ""), record.get("date", "")} | {
+    used = {title, visible_title, rating_text, time_text, record.get("price", ""), record.get("rating", ""), record.get("date", "")} | {
         v for k, v in record.items() if k in _FIELD_LABELS}
     remainder = text
     for control in element.find_all(attrs={"class": re.compile(r"button|btn|add_to_cart|cart", re.I)}):
@@ -1095,6 +1130,130 @@ def parse_csv_response(text: str, url: str) -> PageData:
     return page
 
 
+def _xml_local_name(tag: str) -> str:
+    return tag.rsplit("}", 1)[-1].casefold()
+
+
+def _xml_feed_root(text: str) -> ET.Element | None:
+    try:
+        root = ET.fromstring(text)
+    except (ET.ParseError, ValueError):
+        return None
+    return root if _xml_local_name(root.tag) in {"rss", "feed", "rdf"} else None
+
+
+def _xml_child(element: ET.Element, names: set[str]) -> ET.Element | None:
+    return next((child for child in element if _xml_local_name(child.tag) in names), None)
+
+
+def _xml_value(element: ET.Element, names: set[str]) -> str:
+    child = _xml_child(element, names)
+    if child is None:
+        return ""
+    raw = (ET.tostring(child, encoding="unicode", method="html")
+           if len(child) else "".join(child.itertext())).strip()
+    if not raw:
+        return ""
+    if not re.search(r"<[A-Za-z!/][^>]*>|&lt;/?[A-Za-z]", raw, re.IGNORECASE):
+        return _clean(unescape(raw))
+    parsed = BeautifulSoup(unescape(raw), "html.parser")
+    _strip_noise(parsed)
+    return _clean(parsed.get_text(" ", strip=True))
+
+
+def _xml_feed_item_link(item: ET.Element, atom: bool) -> str:
+    links = [child for child in item if _xml_local_name(child.tag) == "link"]
+    if atom:
+        alternate = next((link for link in links if link.get("rel", "alternate") == "alternate"), None)
+        link = alternate if alternate is not None else next(
+            (candidate for candidate in links if candidate.get("href")), None)
+        return (link.get("href") or "").strip() if link is not None else ""
+    return "".join(links[0].itertext()).strip() if links else ""
+
+
+def parse_xml_feed_response(text: str, url: str, status: int = 200) -> PageData:
+    """Convert a public RSS/Atom feed into readable page details and a records table."""
+    root = _xml_feed_root(text)
+    if root is None:
+        raise ScrapeError("The link did not contain a readable RSS or Atom feed.", "parse")
+
+    root_name = _xml_local_name(root.tag)
+    atom = root_name == "feed"
+    channel = root if atom else _xml_child(root, {"channel"})
+    if channel is None:
+        channel = root
+    item_parent = root if root_name == "rdf" else channel
+    item_name = "entry" if atom else "item"
+    items = [child for child in item_parent if _xml_local_name(child.tag) == item_name]
+    feed_title = _xml_value(channel, {"title"})
+    feed_description = _xml_value(channel, {"description", "subtitle"})
+    page = PageData(
+        url=url, final_url=url, status=status,
+        title=feed_title or (urlsplit(url).path.rsplit("/", 1)[-1] or url),
+        description=feed_description,
+        language=channel.get("{http://www.w3.org/XML/1998/namespace}lang", "")
+        or _xml_value(channel, {"language"}),
+        fetched_at=datetime.now(timezone.utc).isoformat(timespec="seconds"),
+        meta={"feed:type": "Atom" if atom else "RSS"},
+    )
+    for key, names in (
+        ("generator", {"generator"}), ("updated", {"lastbuilddate", "updated"}),
+        ("link", {"link"}), ("language", {"language"}),
+    ):
+        value = _xml_value(channel, names)
+        if value:
+            page.meta[key] = value
+    if feed_title:
+        page.headings.append((1, feed_title))
+
+    records: list[dict[str, str]] = []
+    for item in items[:MAX_ROWS]:
+        record = {
+            "title": _xml_value(item, {"title"}),
+            "link": _xml_feed_item_link(item, atom),
+            "published": _xml_value(item, {"pubdate", "published", "updated", "date"}),
+            "author": _xml_value(item, {"creator", "author"}),
+            "summary": _xml_value(item, {"description", "summary", "content", "encoded"}),
+            "id": _xml_value(item, {"guid", "id"}),
+            "categories": ", ".join(
+                (child.get("term") or " ".join(child.itertext())).strip()
+                for child in item if _xml_local_name(child.tag) == "category"
+            ),
+        }
+        if any(record.values()):
+            records.append(record)
+
+    fields = ("title", "link", "published", "author", "summary", "id", "categories")
+    headers = [field_name for field_name in fields if any(record[field_name] for record in records)]
+    if records and headers:
+        page.datasets.append(Dataset(
+            "Feed items", "structured", headers,
+            [[record[field_name] for field_name in headers] for record in records], url,
+        ))
+        page.structured = records
+        page.text = "\n\n".join(
+            block for record in records
+            for block in (record["title"], record["summary"])
+            if block
+        )[:MAX_TEXT_CHARS]
+        host = urlsplit(url).netloc.casefold().removeprefix("www.")
+        for record in records:
+            target = _absolute(url, record["link"])
+            if not target:
+                continue
+            target_host = urlsplit(target).netloc.casefold().removeprefix("www.")
+            page.links.append({
+                "text": record["title"][:200], "url": target,
+                "type": "internal" if target_host == host else "external",
+            })
+            if len(page.links) >= MAX_LINKS:
+                break
+        score_dataset(page.datasets[0])
+    else:
+        page.notes.append("The RSS/Atom feed did not contain readable item records.")
+    return page
+
+
 # ------------------------------------------------------------------------ network
 def find_browser() -> str | None:
     """Edge / Chrome / Chromium already installed on this computer (nothing is bundled)."""
@@ -1727,7 +1886,17 @@ def meta_refresh_target(text: str, base_url: str) -> str:
 
 def _page_from_response(final_url: str, status: int, content_type: str, text: str, rules: list | None = None, rules_only: bool = False) -> PageData:
     head = text.lstrip()[:1]
-    if "json" in content_type or (head in "[{" and not content_type.startswith("text/html")):
+    lowered_text = text.lstrip().casefold()
+    xml_candidate = (
+        "xml" in content_type
+        or lowered_text.startswith(("<?xml", "<rss", "<feed", "<rdf:rdf"))
+    )
+    is_xml_feed = "rss" in content_type or "atom" in content_type
+    if not is_xml_feed and xml_candidate:
+        is_xml_feed = _xml_feed_root(text) is not None
+    if is_xml_feed:
+        page = parse_xml_feed_response(text, final_url, status)
+    elif "json" in content_type or (head in "[{" and not content_type.startswith("text/html")):
         page = parse_json_response(text, final_url)
     elif "csv" in content_type:
         page = parse_csv_response(text, final_url)

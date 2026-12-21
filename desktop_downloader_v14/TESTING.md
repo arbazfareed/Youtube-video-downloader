@@ -23,7 +23,11 @@ not requests to arbitrary live websites. They cover HTML tables (including
 malformed and spanning cells), repeated product/article cards, JSON-LD and
 embedded JSON, direct JSON/CSV feeds, pagination, sitemaps, lazy and responsive
 images, generic content blocks, encodings, redirects, failures, robots rules,
-and resume/checkpoint behavior. Export scenarios check that the page overview,
+full link titles behind shortened card headings, CSS classes that could be
+mistaken for unrelated fields, key/value specification tables, and
+resume/checkpoint behavior. Dedicated feed regressions cover RSS 2.0 and
+namespaced Atom items, readable summaries, item links, malformed feeds, and
+preserving the existing parser for non-feed XML. Export scenarios check that the page overview,
 metadata, headings, text, links, images, and extracted datasets remain
 separately addressable in the selected formats.
 
