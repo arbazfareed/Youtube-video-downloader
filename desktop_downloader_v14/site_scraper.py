@@ -335,6 +335,23 @@ def extract_tables(soup: BeautifulSoup) -> list[Dataset]:
         width = max(len(r) for r, _, _ in rows)
         if width < 2:
             continue
+        key_value_rows = []
+        for row in table.find_all("tr"):
+            if row.find_parent("table") is not table:
+                continue
+            cells = row.find_all(["th", "td"], recursive=False)
+            if len(cells) != 2 or cells[0].name != "th" or cells[1].name != "td":
+                key_value_rows = []
+                break
+            key_value_rows.append([
+                _clean(cells[0].get_text(" ", strip=True)),
+                _clean(cells[1].get_text(" ", strip=True)),
+            ])
+        if len(key_value_rows) == len(rows) and len(key_value_rows) >= 2:
+            caption = table.find("caption")
+            name = _clean(caption.get_text()) if caption else f"Table {index}"
+            found.append(Dataset(name, "table", ["Field", "Value"], key_value_rows[:MAX_ROWS]))
+            continue
         if not table.find("th") and len({n for _, _, n in rows}) > 1:
             continue                                   # no headings and ragged rows: page layout, not data
         header_row = rows[0][0] if (rows[0][1] or table.find("thead")) else None
@@ -381,7 +398,16 @@ def _item_record(element: Tag, base: str) -> dict[str, str]:
         link_tag = element if element.name == "a" and element.get("href") else next(
             (a for a in element.find_all("a", href=True) if len(_clean(a.get_text(" ", strip=True))) >= 3),
             element.find("a", href=True))
-    title = _clean(title_tag.get_text(" ", strip=True)) if title_tag else ""
+    visible_title = _clean(title_tag.get_text(" ", strip=True)) if title_tag else ""
+    title = visible_title
+    if link_tag is not None:
+        link_title = _clean(link_tag.get("title") or link_tag.get("aria-label") or "")
+        if link_title and (
+            not title
+            or title.endswith(("...", "…"))
+            and link_title.casefold().startswith(title.rstrip(".… ").casefold())
+        ):
+            title = link_title
     if not title and link_tag is not None:
         title = _clean(link_tag.get_text(" ", strip=True)) or _clean(link_tag.get("title") or "")
     if not title:
@@ -426,15 +452,23 @@ def _item_record(element: Tag, base: str) -> dict[str, str]:
             continue
         if leaf.find(["div", "p", "li", "ul", "table"]):
             continue
-        classes = " ".join(leaf.get("class") or []).casefold()
+        class_tokens = {
+            token
+            for name in (leaf.get("class") or [])
+            for token in re.split(r"[-_]+", name.casefold())
+            if token
+        }
         value = _clean(leaf.get_text(" ", strip=True))
         if not value or value == title or len(value) > 200:
             continue
         for label in _FIELD_LABELS:
-            if label in classes and label not in record:
+            matches = label in class_tokens or label == "stock" and "instock" in class_tokens
+            if label == "color" and "price" in class_tokens:
+                matches = False
+            if matches and label not in record:
                 record[label] = value
                 break
-    used = {title, rating_text, time_text, record.get("price", ""), record.get("rating", ""), record.get("date", "")} | {
+    used = {title, visible_title, rating_text, time_text, record.get("price", ""), record.get("rating", ""), record.get("date", "")} | {
         v for k, v in record.items() if k in _FIELD_LABELS}
     remainder = text
     for control in element.find_all(attrs={"class": re.compile(r"button|btn|add_to_cart|cart", re.I)}):
