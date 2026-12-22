@@ -129,7 +129,7 @@ def _nav(username: str) -> str:
         '<div class="nav"><strong>License administration</strong>'
         '<span style="float:right">'
         '<a href="/admin">Overview</a><a href="/admin/licenses">Licenses</a>'
-        '<a href="/admin/audit">Audit</a>'
+        '<a href="/admin/audit">Audit</a><a href="/admin/settings">Settings</a>'
         f'<span class="muted" style="margin-right:12px">{_esc(username)}</span>'
         '<form style="display:inline" method="post" action="/admin/logout">'
         '<button type="submit">Sign out</button></form></span></div>'
@@ -201,6 +201,72 @@ def create_app(
     @app.post("/admin/logout")
     async def logout_post(request: Request):
         response = RedirectResponse("/admin/login", status_code=303)
+        response.delete_cookie("admin_session")
+        return response
+
+    @app.get("/admin/settings", response_class=HTMLResponse)
+    async def settings_page(request: Request):
+        actor = username(request)
+        if actor is None:
+            return RedirectResponse("/admin/login", status_code=303)
+        body = (
+            _nav(actor)
+            + '<div class="wrap"><div class="card"><h2>Administrator settings</h2>'
+            '<form method="post" action="/admin/settings/password">'
+            f'<input type="hidden" name="csrf" value="{_csrf_token(actor, secret)}">'
+            '<label>Current password<input name="current_password" type="password" autocomplete="current-password" required></label>'
+            '<label style="display:block;margin-top:10px">New password (12+ characters)'
+            '<input name="new_password" type="password" autocomplete="new-password" minlength="12" required></label>'
+            '<label style="display:block;margin-top:10px">Confirm new password'
+            '<input name="confirm_password" type="password" autocomplete="new-password" minlength="12" required></label>'
+            '<div style="margin-top:12px"><button type="submit">Change password</button></div>'
+            '</form></div>'
+            '<div class="card"><h2>Database</h2>'
+            f'<p><strong>Location:</strong> <span class="code">{_esc(store.database_path)}</span></p>'
+            '<p class="muted">Customers, licenses, activation records, and audit events are stored in this SQLite database.</p>'
+            '</div></div>'
+        )
+        return _page("Administrator settings", body)
+
+    @app.post("/admin/settings/password")
+    async def change_password(
+        request: Request,
+        current_password: str = Form(...),
+        new_password: str = Form(...),
+        confirm_password: str = Form(...),
+        csrf: str = Form(...),
+    ):
+        actor = username(request)
+        if actor is None:
+            return RedirectResponse("/admin/login", status_code=303)
+        if not hmac.compare_digest(csrf, _csrf_token(actor, secret)):
+            return _page(
+                "CSRF rejected",
+                _nav(actor) + '<div class="wrap"><div class="card bad">The form session expired.</div></div>',
+                status=400,
+            )
+        if not store.authenticate(actor, current_password):
+            return _page(
+                "Password change failed",
+                _nav(actor) + '<div class="wrap"><div class="card bad">The current password is incorrect.</div></div>',
+                status=400,
+            )
+        if new_password != confirm_password:
+            return _page(
+                "Password change failed",
+                _nav(actor) + '<div class="wrap"><div class="card bad">The new passwords do not match.</div></div>',
+                status=400,
+            )
+        try:
+            store.reset_admin_password(actor, new_password)
+            store.add_audit(actor, "admin_password_changed", actor, "")
+        except ValueError as error:
+            return _page(
+                "Password change failed",
+                _nav(actor) + f'<div class="wrap"><div class="card bad">{_esc(error)}</div></div>',
+                status=400,
+            )
+        response = RedirectResponse("/admin/settings", status_code=303)
         response.delete_cookie("admin_session")
         return response
 

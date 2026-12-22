@@ -125,6 +125,39 @@ class PrivateAdminDashboardTests(unittest.TestCase):
         revoked = self.store.license(renewed["id"])
         self.assertEqual(revoked["status"], "revoked")
 
+    def test_administrator_password_change_requires_current_password(self):
+        self.login()
+        settings = self.client.get("/admin/settings")
+        self.assertEqual(settings.status_code, 200)
+        marker = 'name="csrf" value="'
+        csrf = settings.text.split(marker, 1)[1].split('"', 1)[0]
+
+        failed = self.client.post(
+            "/admin/settings/password",
+            data={
+                "current_password": "incorrect-password",
+                "new_password": "a-new-secure-password",
+                "confirm_password": "a-new-secure-password",
+                "csrf": csrf,
+            },
+            follow_redirects=False,
+        )
+        self.assertEqual(failed.status_code, 400)
+        self.assertTrue(self.store.authenticate("admin", "a-long-admin-password"))
+
+        changed = self.client.post(
+            "/admin/settings/password",
+            data={
+                "current_password": "a-long-admin-password",
+                "new_password": "a-new-secure-password",
+                "confirm_password": "a-new-secure-password",
+                "csrf": csrf,
+            },
+            follow_redirects=False,
+        )
+        self.assertEqual(changed.status_code, 303)
+        self.assertTrue(self.store.authenticate("admin", "a-new-secure-password"))
+
     def test_activation_reporting_requires_token_and_records_audit(self):
         denied = self.client.post(
             "/api/v1/activations",
