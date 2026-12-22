@@ -109,6 +109,12 @@ class SiteDataMixin:
         get_files = tk.BooleanVar(value=False)
         ttk.Checkbutton(extras, text=self._t("Also save the images"), variable=get_images).pack(side="left")
         ttk.Checkbutton(extras, text=self._t("Also save linked documents (PDF, Word, Excel, ZIP…)"), variable=get_files).pack(side="left", padx=12)
+        convert_assets = tk.BooleanVar(value=False)
+        ttk.Checkbutton(
+            body,
+            text=self._t("Convert linked documents and images to Markdown (images need Tesseract OCR)"),
+            variable=convert_assets,
+        ).grid(row=19, column=0, sticky="w", pady=(4, 0))
         repeat = tk.StringVar(value="Don't repeat")
         repeat_row = ttk.Frame(body)
         repeat_row.grid(row=14, column=0, sticky="w", pady=(6, 0))
@@ -450,6 +456,7 @@ class SiteDataMixin:
                 "click_selector": profile.click_selector, "click_limit": profile.click_limit,
                 "track_fields": profile.track_fields, "repeat": repeat.get(),
                 "images": get_images.get(), "documents": get_files.get(), "preview": True,
+                "markdown_assets": convert_assets.get(),
                 "rules_text": profile.rules_text, "rules_only": profile.rules_only,
                 "clean": profile.clean, "use_feeds": profile.use_feeds,
             }
@@ -545,13 +552,30 @@ class SiteDataMixin:
                 state["message"] = writing_text
                 folder, files = site_export.export_site(site, settings["folder"], settings["formats"])
                 problems: list[str] = []
-                if settings.get("images") or settings.get("documents"):
+                convert_assets = bool(settings.get("markdown_assets"))
+                if settings.get("images") or settings.get("documents") or convert_assets:
                     saved, problems = site_assets.save_assets(
-                        site, folder, images=bool(settings.get("images")), documents=bool(settings.get("documents")),
+                        site, folder,
+                        images=bool(settings.get("images")) or convert_assets,
+                        documents=bool(settings.get("documents")) or convert_assets,
                         progress=lambda msg: state.__setitem__("message", msg), cancelled=cancel.is_set)
                     files.extend(saved)
                     if problems:
                         site.notes.append(f"{len(problems)} image/file(s) could not be saved, e.g. {problems[0]}")
+                    if convert_assets:
+                        if saved:
+                            from file_markdown import convert_files
+
+                            conversion = convert_files(saved, folder)
+                            files.extend(conversion.files)
+                            files.append(conversion.combined_file)
+                            if conversion.problems:
+                                site.notes.append(
+                                    f"{len(conversion.problems)} saved file(s) could not be converted; "
+                                    f"details are listed in {conversion.combined_file.name}."
+                                )
+                        else:
+                            site.notes.append("No linked files or images were saved for Markdown conversion.")
                 change_text = ""
                 if not settings.get("schedule_id") and settings.get("compare", True):
                     import site_history
@@ -810,7 +834,8 @@ class SiteDataMixin:
             wait_selector=settings.get("wait_selector", ""), click_selector=settings.get("click_selector", ""),
             click_limit=settings.get("click_limit", 1), track_fields=list(settings.get("track_fields", [])),
             rules_text=settings.get("rules_text", ""), rules_only=bool(settings.get("rules_only")),
-            clean=bool(settings.get("clean")), use_feeds=bool(settings.get("use_feeds")))
+            clean=bool(settings.get("clean")), use_feeds=bool(settings.get("use_feeds")),
+            markdown_assets=bool(settings.get("markdown_assets")))
         snapshot = first_folder / "snapshot.json"
         snapshot.write_text(json.dumps(site_export.site_to_dict(site), ensure_ascii=False), encoding="utf-8")
         site_schedule.mark_run(schedule, "First run saved", str(snapshot))
@@ -843,6 +868,7 @@ class SiteDataMixin:
             "wait_selector": schedule.wait_selector, "click_selector": schedule.click_selector,
             "click_limit": schedule.click_limit, "track_fields": schedule.track_fields,
             "rules_text": schedule.rules_text, "rules_only": schedule.rules_only, "clean": schedule.clean, "use_feeds": schedule.use_feeds,
+            "markdown_assets": schedule.markdown_assets,
             "schedule_id": schedule.id, "last_json": schedule.last_json})
 
     def _site_scheduled_run_finished(self, settings: dict, outcome) -> None:

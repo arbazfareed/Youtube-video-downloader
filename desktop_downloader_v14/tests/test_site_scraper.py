@@ -137,6 +137,25 @@ class Handler(http.server.BaseHTTPRequestHandler):
 
 
 class ParsePageTests(unittest.TestCase):
+    def test_supported_markdown_inputs_are_classified_as_document_links(self):
+        page = site_scraper.parse_page(
+            """<html><body><main>
+            <a href="/data.json">JSON</a><a href="/records.tsv">TSV</a>
+            <a href="/page.html">HTML</a><a href="/backup.tar.gz">Archive</a>
+            </main></body></html>""",
+            "http://x.test/",
+        )
+
+        self.assertEqual(
+            {link["url"]: link["category"] for link in page.links},
+            {
+                "http://x.test/data.json": "document",
+                "http://x.test/records.tsv": "document",
+                "http://x.test/page.html": "document",
+                "http://x.test/backup.tar.gz": "document",
+            },
+        )
+
     def test_shop_page_gives_cards_table_structured_data_and_details(self):
         page = site_scraper.parse_page(SHOP, "http://x.test/shop")
         self.assertEqual(page.title, "Demo Shop – Laptops")
@@ -1720,10 +1739,17 @@ class AppFlowTests(unittest.TestCase):
         ]
         self.assertIn("Word document (.docx)", format_labels)
         go = [w for w in walk(dialog) if w.winfo_class() == "TButton" and str(w.cget("text")) == "Get data"][0]
+        markdown_option = [
+            widget for widget in walk(dialog)
+            if widget.winfo_class() == "TCheckbutton"
+            and str(widget.cget("text")).startswith("Convert linked documents and images to Markdown")
+        ][0]
+        markdown_option.invoke()
         with mock.patch.object(self.app, "_run_site_scrape", side_effect=captured.append):
             go.invoke()
         self.assertTrue(captured[0]["clean"])
         self.assertTrue(captured[0]["use_feeds"])
+        self.assertTrue(captured[0]["markdown_assets"])
         self.assertNotIn("docx", captured[0]["formats"])
 
     def test_saved_profile_applies_selectors_and_monitored_fields_to_the_crawl(self):
@@ -1923,7 +1949,7 @@ class ScheduleTests(unittest.TestCase):
         item = sc.Schedule(
             "http://x.test/", "/tmp", ["json"], 60, next_run=1000,
             wait_selector="main", click_selector="button.more", click_limit=2,
-            track_fields=["Price"],
+            track_fields=["Price"], markdown_assets=True,
         )
         self.assertEqual(sc.due([item], now=999), [])
         self.assertEqual(sc.due([item], now=10_000_000), [item])
@@ -1935,7 +1961,12 @@ class ScheduleTests(unittest.TestCase):
         self.assertEqual((again[0].wait_selector, again[0].click_selector, again[0].click_limit), (
             "main", "button.more", 2))
         self.assertEqual(again[0].track_fields, ["Price"])
-        self.assertEqual(sc.load('[{"url":"https://old.test/","folder":"/tmp","formats":["json"],"every_minutes":60}]')[0].track_fields, [])
+        self.assertTrue(again[0].markdown_assets)
+        old_schedule = sc.load(
+            '[{"url":"https://old.test/","folder":"/tmp","formats":["json"],"every_minutes":60}]'
+        )[0]
+        self.assertEqual(old_schedule.track_fields, [])
+        self.assertFalse(old_schedule.markdown_assets)
         self.assertEqual(sc.load("not json"), [])
 
     def test_diff_finds_new_gone_and_changed_rows(self):
