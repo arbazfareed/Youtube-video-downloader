@@ -8,7 +8,7 @@ import secrets
 import sqlite3
 import threading
 from contextlib import closing
-from datetime import date, datetime, timezone
+from datetime import date, datetime, timedelta, timezone
 from pathlib import Path
 from typing import Iterable
 
@@ -93,6 +93,7 @@ class AdminStore:
                     code TEXT NOT NULL,
                     expires TEXT NOT NULL,
                     features TEXT NOT NULL,
+                    duration_days INTEGER NOT NULL DEFAULT 0,
                     status TEXT NOT NULL DEFAULT 'active',
                     issued_at TEXT NOT NULL,
                     revoked_at TEXT,
@@ -116,6 +117,15 @@ class AdminStore:
                 """
             )
             connection.commit()
+            columns = {
+                str(row["name"])
+                for row in connection.execute("PRAGMA table_info(licenses)").fetchall()
+            }
+            if "duration_days" not in columns:
+                connection.execute(
+                    "ALTER TABLE licenses ADD COLUMN duration_days INTEGER NOT NULL DEFAULT 0"
+                )
+                connection.commit()
 
     def ensure_session_secret(self) -> str:
         with self._lock, closing(self._connect()) as connection:
@@ -238,6 +248,7 @@ class AdminStore:
         expires: str,
         features: Iterable[str],
         issued_by: str,
+        duration_days: int = 0,
     ) -> int:
         if not self.customer(customer_id):
             raise ValueError("Customer was not found.")
@@ -247,9 +258,9 @@ class AdminStore:
             cursor = connection.execute(
                 """
                 INSERT INTO licenses(
-                    customer_id, device_id, code, expires, features,
+                    customer_id, device_id, code, expires, features, duration_days,
                     status, issued_at, issued_by
-                ) VALUES(?, ?, ?, ?, ?, 'active', ?, ?)
+                ) VALUES(?, ?, ?, ?, ?, ?, 'active', ?, ?)
                 """,
                 (
                     customer_id,
@@ -257,6 +268,7 @@ class AdminStore:
                     code,
                     expires,
                     feature_json,
+                    max(0, int(duration_days)),
                     now,
                     issued_by,
                 ),
@@ -311,6 +323,7 @@ class AdminStore:
         expires: str,
         features: Iterable[str],
         issued_by: str,
+        duration_days: int = 0,
     ) -> int:
         old = self.license(old_license_id)
         if old is None:
@@ -322,6 +335,7 @@ class AdminStore:
             expires=expires,
             features=features,
             issued_by=issued_by,
+            duration_days=duration_days,
         )
         now = _utc_now()
         with self._lock, closing(self._connect()) as connection:
@@ -336,7 +350,7 @@ class AdminStore:
         now = _utc_now()
         with self._lock, closing(self._connect()) as connection:
             row = connection.execute(
-                "SELECT id, status FROM licenses WHERE code = ?",
+                "SELECT id, status, duration_days, expires FROM licenses WHERE code = ?",
                 (code,),
             ).fetchone()
             if row is None:
@@ -359,10 +373,26 @@ class AdminStore:
                 UPDATE licenses
                 SET first_activated_at = COALESCE(first_activated_at, ?),
                     last_activated_at = ?,
-                    activation_count = activation_count + 1
+                    activation_count = activation_count + 1,
+                    expires = CASE
+                        WHEN duration_days > 0 AND first_activated_at IS NULL
+                            THEN ?
+                        ELSE expires
+                    END
                 WHERE id = ?
                 """,
-                (now, now, license_id),
+                (
+                    now,
+                    now,
+                    (
+                        date.fromisoformat(now[:10]) + timedelta(
+                            days=int(row["duration_days"] or 0)
+                        )
+                    ).isoformat()
+                    if int(row["duration_days"] or 0) > 0
+                    else str(row["expires"] or "On activation"),
+                    license_id,
+                ),
             )
             connection.execute(
                 "INSERT INTO audit(at, actor, action, target, details) VALUES(?, ?, ?, ?, ?)",

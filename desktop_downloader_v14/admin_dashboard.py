@@ -16,7 +16,12 @@ from fastapi.responses import HTMLResponse, RedirectResponse
 from pydantic import BaseModel, Field
 
 from admin_store import AdminStore
-from license_manager import KNOWN_FEATURES, issue_license, verify_license
+from license_manager import (
+    KNOWN_FEATURES,
+    issue_license,
+    issue_subscription,
+    verify_license,
+)
 
 
 DEFAULT_DATABASE = Path(
@@ -32,6 +37,19 @@ ACTIVATION_TOKEN = os.environ.get("SMART_DOWNLOADER_ADMIN_ACTIVATION_TOKEN", "")
 
 def _esc(value: object) -> str:
     return html.escape(str(value if value is not None else ""), quote=True)
+
+
+def _license_status(item: dict) -> str:
+    status = str(item.get("status", ""))
+    if status != "active":
+        return status
+    expires = str(item.get("expires", "")).strip()
+    if expires in {"", "On activation"}:
+        return "starts on activation"
+    try:
+        return "active" if date.fromisoformat(expires[:10]) >= date.today() else "expired"
+    except ValueError:
+        return "invalid expiry"
 
 
 def _signed_session(username: str, secret: str, lifetime_seconds: int = 12 * 60 * 60) -> str:
@@ -281,8 +299,7 @@ def create_app(
         active = sum(
             1
             for item in license_rows
-            if item["status"] == "active"
-            and date.fromisoformat(str(item["expires"])) >= date.today()
+            if _license_status(item) in {"active", "starts on activation"}
         )
         revoked = sum(1 for item in license_rows if item["status"] == "revoked")
         body = _nav(actor) + (
@@ -358,7 +375,13 @@ def create_app(
         body += (
             '</select></label>'
             '<label>Device ID<input name="device_id" required minlength="32" maxlength="32" pattern="[0-9A-Fa-f]{32}" title="32-character device ID"></label>'
-            f'<label>Expiry<input name="expires" type="date" value="{date.today().isoformat()}" required></label>'
+            '<label>Subscription length<select name="duration_days" required>'
+            '<option value="7">7 days</option>'
+            '<option value="30" selected>30 days</option>'
+            '<option value="90">90 days / 3 months</option>'
+            '<option value="180">180 days / 6 months</option>'
+            '<option value="365">365 days / 1 year</option>'
+            '</select></label>'
             '</div><label style="display:block;margin-top:10px">Features</label>'
             '<select name="features" multiple size="5">'
             '<option value="*" selected>All premium features (*)</option>'
@@ -376,15 +399,13 @@ def create_app(
             '<th>Status</th><th>Activations</th><th>Actions</th></tr></thead><tbody>'
         )
         for item in licenses:
-            status_name = str(item["status"])
-            if status_name == "active" and date.fromisoformat(str(item["expires"])) < date.today():
-                status_name = "expired"
+            status_name = _license_status(item)
             actions = (
                 f'<a class="button" href="/admin/licenses/{item["id"]}">View</a>'
                 f'<form style="display:inline" method="post" action="/admin/licenses/{item["id"]}/renew">'
                 f'<input type="hidden" name="csrf" value="{_csrf_token(actor, secret)}">'
-                '<input type="hidden" name="expires" value="">'
-                '<button type="submit" onclick="this.previousElementSibling.value=prompt(\'New expiry YYYY-MM-DD\', \'\')||\'\'">Renew</button>'
+                '<input type="hidden" name="duration_days" value="30">'
+                '<button type="submit" onclick="this.previousElementSibling.value=prompt(\'Renew for how many days? (30, 90, 180, 365)\', \'30\')||\'30\'">Renew</button>'
                 '</form>'
             )
             if status_name == "active":
@@ -408,7 +429,7 @@ def create_app(
         request: Request,
         customer_id: int = Form(...),
         device_id: str = Form(...),
-        expires: str = Form(...),
+        duration_days: int = Form(...),
         features: list[str] = Form(default=["*"]),
         csrf: str = Form(...),
     ):
@@ -421,10 +442,10 @@ def create_app(
         if not private_key_path.is_file():
             return _page("Issuer key missing", _nav(actor) + '<div class="wrap"><div class="card bad">Configure SMART_DOWNLOADER_LICENSE_PRIVATE_KEY to a private Ed25519 PEM file.</div></div>', status=500)
         try:
-            code = issue_license(
+            code = issue_subscription(
                 private_key_path.read_bytes(),
                 target_device=device_id,
-                expires=expires,
+                duration_days=duration_days,
                 features=features or ["*"],
                 customer=str((store.customer(customer_id) or {}).get("name", "")),
             )
@@ -432,11 +453,17 @@ def create_app(
                 customer_id=customer_id,
                 device_id=device_id,
                 code=code,
-                expires=date.fromisoformat(expires).isoformat(),
+                expires="On activation",
                 features=features or ["*"],
                 issued_by=actor,
+                duration_days=duration_days,
             )
-            store.add_audit(actor, "license_issued", str(license_id), f"device={device_id}; expires={expires}")
+            store.add_audit(
+                actor,
+                "license_issued",
+                str(license_id),
+                f"device={device_id}; starts_on_activation={duration_days}_days",
+            )
         except (OSError, ValueError) as error:
             return _page("License error", _nav(actor) + f'<div class="wrap"><div class="card bad">{_esc(error)}</div></div>', status=400)
         return RedirectResponse(f"/admin/licenses/{license_id}", status_code=303)
@@ -458,7 +485,8 @@ def create_app(
             + '<div class="wrap"><div class="card">'
             f'<h2>License {item["id"]} — {_esc(item["customer_name"])}</h2>'
             f'<p><strong>Device:</strong> <span class="code">{_esc(item["device_id"])}</span></p>'
-            f'<p><strong>Expires:</strong> {_esc(item["expires"])}</p>'
+            f'<p><strong>Expiry:</strong> {_esc(item["expires"])}</p>'
+            f'<p><strong>Duration:</strong> {_esc(item.get("duration_days") or "Fixed expiry")} days</p>'
             f'<p><strong>Status:</strong> {_esc(item["status"])}</p>'
             f'<p><strong>Features:</strong> {_esc(", ".join(feature_items) or "*")}</p>'
             f'<p><strong>Activations:</strong> {item["activation_count"]}</p>'
@@ -470,7 +498,7 @@ def create_app(
         return _page("License detail", body)
 
     @app.post("/admin/licenses/{license_id}/renew")
-    async def renew_license_route(request: Request, license_id: int, expires: str = Form(...), csrf: str = Form(...)):
+    async def renew_license_route(request: Request, license_id: int, duration_days: int = Form(...), csrf: str = Form(...)):
         actor = username(request)
         if actor is None:
             return RedirectResponse("/admin/login", status_code=303)
@@ -479,25 +507,29 @@ def create_app(
         item = store.license(license_id)
         if item is None:
             return _page("License not found", _nav(actor) + '<div class="wrap"><div class="card bad">License not found.</div></div>', status=404)
-        if not expires:
-            return _page("Renewal error", _nav(actor) + '<div class="wrap"><div class="card bad">Enter a renewal expiry date.</div></div>', status=400)
         try:
             features = __import__("json").loads(str(item["features"]))
-            code = issue_license(
+            code = issue_subscription(
                 private_key_path.read_bytes(),
                 target_device=str(item["device_id"]),
-                expires=expires,
+                duration_days=duration_days,
                 features=features,
                 customer=str(item["customer_name"]),
             )
             new_id = store.renew_license(
                 license_id,
                 code=code,
-                expires=date.fromisoformat(expires).isoformat(),
+                expires="On activation",
                 features=features,
                 issued_by=actor,
+                duration_days=duration_days,
             )
-            store.add_audit(actor, "license_renewed", str(new_id), f"supersedes={license_id}; expires={expires}")
+            store.add_audit(
+                actor,
+                "license_renewed",
+                str(new_id),
+                f"supersedes={license_id}; starts_on_activation={duration_days}_days",
+            )
         except (OSError, ValueError) as error:
             return _page("Renewal error", _nav(actor) + f'<div class="wrap"><div class="card bad">{_esc(error)}</div></div>', status=400)
         return RedirectResponse(f"/admin/licenses/{new_id}", status_code=303)

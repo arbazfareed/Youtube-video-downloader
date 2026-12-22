@@ -14,6 +14,7 @@ from license_manager import (
     activate_license,
     has_premium_feature,
     issue_license,
+    issue_subscription,
     private_key_pem,
     public_key_pem,
     read_status,
@@ -127,6 +128,63 @@ class LicenseManagerTests(unittest.TestCase):
             remove_license(history)
             self.assertEqual(history.get_setting(LICENSE_SETTING_KEY, ""), "")
             self.assertFalse(has_premium_feature(history, "premium_monitoring"))
+
+    def test_subscription_starts_on_first_activation_not_issue_time(self):
+        code = issue_subscription(
+            self.private_pem,
+            target_device=self.device,
+            duration_days=30,
+            features=("*",),
+            customer="Monthly Customer",
+        )
+
+        self.assertFalse(verify_license(
+            code,
+            target_device=self.device,
+            public_key_pem=self.public_pem,
+        ).valid)
+
+        with tempfile.TemporaryDirectory() as temporary:
+            history = DownloadHistory(Path(temporary) / "history.sqlite3")
+            activated = activate_license(
+                history,
+                code,
+                public_key_pem=self.public_pem,
+                target_device=self.device,
+            )
+            self.assertTrue(activated.valid)
+            activation_key = history.get_setting("premium_license_activated_at", "")
+            self.assertTrue(activation_key)
+
+            persisted = read_status(
+                history,
+                public_key_pem=self.public_pem,
+                target_device=self.device,
+            )
+            self.assertTrue(persisted.valid)
+            activation_date = date.fromisoformat(activation_key)
+            self.assertEqual(
+                persisted.expires,
+                (activation_date + timedelta(days=30)).isoformat(),
+            )
+
+    def test_subscription_expiry_is_relative_to_saved_activation_date(self):
+        code = issue_subscription(
+            self.private_pem,
+            target_device=self.device,
+            duration_days=7,
+            features=("*",),
+        )
+        activation_date = date.today() - timedelta(days=10)
+        status = verify_license(
+            code,
+            target_device=self.device,
+            public_key_pem=self.public_pem,
+            activated_at=activation_date.isoformat(),
+            now=date.today(),
+        )
+        self.assertFalse(status.valid)
+        self.assertIn("expired", status.message)
 
 
 if __name__ == "__main__":

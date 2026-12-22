@@ -176,6 +176,11 @@ The license is stored locally in the app's settings database. Use **Remove
 license** to deactivate it on that computer. No sign-in, password, or network
 license call is required.
 
+When the administrator issues a duration-based license, the timer starts on the
+customer's first activation. For example, a 30-day code issued today may start
+next month if it is activated then. The app saves the activation date locally,
+so the same subscription continues without repeated network checks.
+
 ## Private administrator dashboard
 
 The application administrator can run a private dashboard on their own computer
