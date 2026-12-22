@@ -402,6 +402,13 @@ would need a separate application and platform-specific packaging.
   the background and does not replace an existing file unless you confirm it
   in the save dialog. Scanned PDFs need OCR separately, and complex page
   layouts may not convert perfectly.
+- **Premium licensing foundation:** The **Settings > Premium** tab shows the
+  license status and this computer's device ID, activates a signed code, and
+  removes the local license. Codes are verified offline with an Ed25519
+  signature and are bound to one computer; they include an expiry date and
+  optional feature entitlements. The private issuer command is
+  `python tools/license_admin.py`; keep its private key outside the source
+  repository and never put private keys in packaged app files.
 - **Convert files to Markdown:** In **Tools & utilities**, select one or more
   PDF, DOCX, XLSX, CSV/TSV, JSON/JSONL, HTML/XML, text/Markdown, or image files,
   or ZIP/TAR/RAR/EPUB archives. The app writes a Markdown file for each readable

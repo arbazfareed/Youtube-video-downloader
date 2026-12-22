@@ -1,0 +1,283 @@
+"""Offline, device-bound signed license verification."""
+from __future__ import annotations
+
+import base64
+import hashlib
+import json
+import os
+import platform
+import re
+import uuid
+from dataclasses import dataclass
+from datetime import date, datetime, timezone
+from pathlib import Path
+
+from cryptography.exceptions import InvalidSignature
+from cryptography.hazmat.primitives import serialization
+from cryptography.hazmat.primitives.asymmetric.ed25519 import (
+    Ed25519PrivateKey,
+    Ed25519PublicKey,
+)
+
+LICENSE_SETTING_KEY = "premium_license"
+DEVICE_LICENSE_FEATURE = "*"
+KNOWN_FEATURES = (
+    "premium_monitoring",
+    "advanced_exports",
+    "download_productivity",
+    "unattended_scheduler",
+    "licensing",
+)
+
+APP_PUBLIC_KEY_PEM = b"""-----BEGIN PUBLIC KEY-----
+MCowBQYDK2VwAyEAIEfG+Jq3dRq52GmkscAVTVSXn2tT8TVpTbVLI/+KmGg=
+-----END PUBLIC KEY-----
+"""
+
+
+class LicenseError(ValueError):
+    """A license code cannot be parsed or accepted."""
+
+
+@dataclass(frozen=True)
+class LicenseStatus:
+    valid: bool
+    device_id: str
+    customer: str = ""
+    expires: str = ""
+    features: tuple[str, ...] = ()
+    message: str = ""
+
+    def has_feature(self, feature: str) -> bool:
+        return self.valid and (
+            DEVICE_LICENSE_FEATURE in self.features or feature in self.features
+        )
+
+
+def _base64url_encode(value: bytes) -> str:
+    return base64.urlsafe_b64encode(value).rstrip(b"=").decode("ascii")
+
+
+def _base64url_decode(value: str) -> bytes:
+    if not value or not re.fullmatch(r"[A-Za-z0-9_-]+", value):
+        raise LicenseError("The license code contains invalid characters.")
+    padded = value + "=" * ((4 - len(value) % 4) % 4)
+    try:
+        return base64.urlsafe_b64decode(padded.encode("ascii"))
+    except ValueError as error:
+        raise LicenseError("The license code is not valid base64.") from error
+
+
+def device_id() -> str:
+    """Return a stable, hashed device identifier for this app installation."""
+    candidates: list[str] = []
+    if os.name == "nt":
+        try:
+            import winreg
+
+            with winreg.OpenKey(
+                winreg.HKEY_LOCAL_MACHINE,
+                r"SOFTWARE\Microsoft\Cryptography",
+            ) as key:
+                machine_guid, _kind = winreg.QueryValueEx(key, "MachineGuid")
+                candidates.append(str(machine_guid))
+        except (OSError, ImportError):
+            pass
+    for path_text in (
+        "/etc/machine-id",
+        "/var/lib/dbus/machine-id",
+        "/sys/class/dmi/id/product_uuid",
+    ):
+        path = Path(path_text)
+        try:
+            value = path.read_text(encoding="ascii").strip()
+            if value:
+                candidates.append(value)
+                break
+        except (OSError, UnicodeError):
+            pass
+    if not candidates:
+        candidates.append(str(uuid.getnode()))
+        candidates.append(platform.node())
+    raw = "\n".join(part.strip().casefold() for part in candidates if part.strip())
+    return hashlib.sha256(raw.encode("utf-8")).hexdigest()[:32]
+
+
+def generate_private_key() -> Ed25519PrivateKey:
+    return Ed25519PrivateKey.generate()
+
+
+def private_key_pem(private_key: Ed25519PrivateKey) -> bytes:
+    return private_key.private_bytes(
+        serialization.Encoding.PEM,
+        serialization.PrivateFormat.PKCS8,
+        serialization.NoEncryption(),
+    )
+
+
+def public_key_pem(private_key: Ed25519PrivateKey) -> bytes:
+    return private_key.public_key().public_bytes(
+        serialization.Encoding.PEM,
+        serialization.PublicFormat.SubjectPublicKeyInfo,
+    )
+
+
+def issue_license(
+    private_key_pem: bytes,
+    *,
+    target_device: str,
+    expires: str,
+    features: list[str] | tuple[str, ...] = (),
+    customer: str = "",
+    issued_at: str | None = None,
+) -> str:
+    """Create a signed license code using the private issuer key."""
+    try:
+        private_key = serialization.load_pem_private_key(
+            private_key_pem,
+            password=None,
+        )
+    except (TypeError, ValueError) as error:
+        raise LicenseError("The issuer private key is invalid.") from error
+    if not isinstance(private_key, Ed25519PrivateKey):
+        raise LicenseError("The issuer key must be an Ed25519 private key.")
+    normalized_device = target_device.strip().casefold()
+    if not re.fullmatch(r"[0-9a-f]{32}", normalized_device):
+        raise LicenseError("Target device must be a 32-character lowercase SHA-256 identifier.")
+    try:
+        parsed_expiry = date.fromisoformat(expires)
+    except ValueError as error:
+        raise LicenseError("Expiry must use YYYY-MM-DD format.") from error
+    if parsed_expiry < date.today():
+        raise LicenseError("Expiry cannot be in the past.")
+    normalized_features = tuple(
+        sorted({str(feature).strip() for feature in features if str(feature).strip()})
+    )
+    payload = {
+        "schema": 1,
+        "device": normalized_device,
+        "expires": parsed_expiry.isoformat(),
+        "features": list(normalized_features),
+        "customer": customer.strip()[:200],
+        "issued_at": issued_at
+        or datetime.now(timezone.utc).isoformat(timespec="seconds"),
+    }
+    encoded_payload = json.dumps(
+        payload,
+        ensure_ascii=False,
+        sort_keys=True,
+        separators=(",", ":"),
+    ).encode("utf-8")
+    signature = private_key.sign(encoded_payload)
+    return (
+        _base64url_encode(encoded_payload)
+        + "."
+        + _base64url_encode(signature)
+    )
+
+
+def verify_license(
+    code: str,
+    *,
+    target_device: str | None = None,
+    public_key_pem: bytes | None = None,
+    now: date | None = None,
+) -> LicenseStatus:
+    """Verify signature, device binding, expiry, and features locally."""
+    public_key_pem = public_key_pem or APP_PUBLIC_KEY_PEM
+    cleaned = "".join(str(code).split())
+    try:
+        encoded_payload, encoded_signature = cleaned.rsplit(".", 1)
+        payload_bytes = _base64url_decode(encoded_payload)
+        signature = _base64url_decode(encoded_signature)
+    except (LicenseError, ValueError) as error:
+        return LicenseStatus(
+            valid=False,
+            device_id=target_device or device_id(),
+            message=str(error),
+        )
+    try:
+        public_key = serialization.load_pem_public_key(public_key_pem)
+        if not isinstance(public_key, Ed25519PublicKey):
+            raise LicenseError("The app license public key is not Ed25519.")
+        public_key.verify(signature, payload_bytes)
+        payload = json.loads(payload_bytes.decode("utf-8"))
+    except (InvalidSignature, LicenseError, json.JSONDecodeError, UnicodeDecodeError, TypeError, ValueError) as error:
+        return LicenseStatus(
+            valid=False,
+            device_id=target_device or device_id(),
+            message="Invalid or untrusted license signature.",
+        )
+    current_device = (target_device or device_id()).strip().casefold()
+    licensed_device = str(payload.get("device", "")).strip().casefold()
+    if licensed_device != current_device:
+        return LicenseStatus(
+            valid=False,
+            device_id=current_device,
+            message="This license belongs to another computer.",
+        )
+    try:
+        expires = date.fromisoformat(str(payload.get("expires", "")))
+    except ValueError:
+        return LicenseStatus(
+            valid=False,
+            device_id=current_device,
+            message="The license has an invalid expiry date.",
+        )
+    if expires < (now or date.today()):
+        return LicenseStatus(
+            valid=False,
+            device_id=current_device,
+            customer=str(payload.get("customer", "")),
+            expires=expires.isoformat(),
+            features=tuple(str(value) for value in payload.get("features", [])),
+            message=f"The license expired on {expires.isoformat()}.",
+        )
+    if payload.get("schema") != 1:
+        return LicenseStatus(
+            valid=False,
+            device_id=current_device,
+            message="The license format is not supported.",
+        )
+    return LicenseStatus(
+        valid=True,
+        device_id=current_device,
+        customer=str(payload.get("customer", "")),
+        expires=expires.isoformat(),
+        features=tuple(str(value) for value in payload.get("features", [])),
+        message="Premium license is active.",
+    )
+
+
+def read_status(history, public_key_pem: bytes | None = None) -> LicenseStatus:
+    code = history.get_setting(LICENSE_SETTING_KEY, "")
+    return verify_license(code, public_key_pem=public_key_pem) if code else LicenseStatus(
+        valid=False,
+        device_id=device_id(),
+        message="No premium license is activated.",
+    )
+
+
+def activate_license(
+    history,
+    code: str,
+    public_key_pem: bytes | None = None,
+    target_device: str | None = None,
+) -> LicenseStatus:
+    status = verify_license(
+        code,
+        target_device=target_device,
+        public_key_pem=public_key_pem,
+    )
+    if not status.valid:
+        return status
+    history.set_setting(LICENSE_SETTING_KEY, "".join(str(code).split()))
+    return status
+
+
+def remove_license(history) -> None:
+    history.set_setting(LICENSE_SETTING_KEY, "")
+
+
+def has_premium_feature(history, feature: str) -> bool:
+    return read_status(history).has_feature(feature)

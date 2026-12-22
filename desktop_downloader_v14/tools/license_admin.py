@@ -1,0 +1,79 @@
+"""Offline administration tool for issuing device-bound premium codes."""
+from __future__ import annotations
+
+import argparse
+import sys
+from pathlib import Path
+
+ROOT = Path(__file__).resolve().parent.parent
+if str(ROOT) not in sys.path:
+    sys.path.insert(0, str(ROOT))
+
+from license_manager import (
+    KNOWN_FEATURES,
+    generate_private_key,
+    issue_license,
+    private_key_pem,
+    public_key_pem,
+)
+
+
+def generate_keys(private_path: Path, public_path: Path) -> None:
+    private_key = generate_private_key()
+    private_path.parent.mkdir(parents=True, exist_ok=True)
+    public_path.parent.mkdir(parents=True, exist_ok=True)
+    private_path.write_bytes(private_key_pem(private_key))
+    public_path.write_bytes(public_key_pem(private_key))
+    private_path.chmod(0o600)
+    print(f"Private key: {private_path}")
+    print(f"Public key:  {public_path}")
+
+
+def main() -> int:
+    parser = argparse.ArgumentParser(
+        description="Generate license keys and issue signed premium codes.",
+    )
+    subparsers = parser.add_subparsers(dest="command", required=True)
+
+    generate = subparsers.add_parser("generate-keys")
+    generate.add_argument("--private", required=True, type=Path)
+    generate.add_argument("--public", required=True, type=Path)
+
+    issue = subparsers.add_parser("issue")
+    issue.add_argument("--private", required=True, type=Path)
+    issue.add_argument("--device", required=True)
+    issue.add_argument("--expires", required=True)
+    issue.add_argument("--customer", default="")
+    issue.add_argument("--features", default="*", help="Comma-separated features or *")
+    issue.add_argument(
+        "--list-features",
+        action="store_true",
+        help="Print known feature names and exit.",
+    )
+
+    args = parser.parse_args()
+    if args.command == "generate-keys":
+        generate_keys(args.private, args.public)
+        return 0
+    if args.list_features:
+        print("\n".join(KNOWN_FEATURES))
+        return 0
+    key_data = args.private.read_bytes()
+    features = (
+        ["*"]
+        if args.features.strip() == "*"
+        else [value.strip() for value in args.features.split(",") if value.strip()]
+    )
+    code = issue_license(
+        key_data,
+        target_device=args.device,
+        expires=args.expires,
+        features=features,
+        customer=args.customer,
+    )
+    print(code)
+    return 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

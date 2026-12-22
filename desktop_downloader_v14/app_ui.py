@@ -1748,6 +1748,59 @@ class UiMixin:
             command=self._export_history_csv,
         ).pack(side="left")
 
+        license_tab = ttk.Frame(notebook, padding=16)
+        license_tab.columnconfigure(1, weight=1)
+        notebook.add(license_tab, text=self._t("Premium"))
+        ttk.Label(
+            license_tab,
+            text=self._t("Premium license"),
+            style="Section.TLabel",
+        ).grid(row=0, column=0, columnspan=2, sticky="w", pady=(0, 8))
+        self.license_status_text = tk.StringVar(value="")
+        ttk.Label(
+            license_tab,
+            textvariable=self.license_status_text,
+            wraplength=620,
+        ).grid(row=1, column=0, columnspan=2, sticky="w", pady=(0, 12))
+        ttk.Label(license_tab, text=self._t("License code")).grid(
+            row=2, column=0, sticky="nw", pady=7,
+        )
+        self.license_code = tk.StringVar(value="")
+        license_entry = ttk.Entry(
+            license_tab,
+            textvariable=self.license_code,
+            width=78,
+        )
+        license_entry.grid(row=2, column=1, sticky="ew", padx=10, pady=7)
+        license_buttons = ttk.Frame(license_tab)
+        license_buttons.grid(row=3, column=0, columnspan=2, sticky="w", pady=(6, 0))
+        ttk.Button(
+            license_buttons,
+            text=self._t("Activate"),
+            command=self._activate_premium_license,
+            style="Accent.TButton",
+        ).pack(side="left", padx=(0, 8))
+        ttk.Button(
+            license_buttons,
+            text=self._t("Copy this computer ID"),
+            command=self._copy_device_id,
+        ).pack(side="left", padx=(0, 8))
+        ttk.Button(
+            license_buttons,
+            text=self._t("Remove license"),
+            command=self._remove_premium_license,
+        ).pack(side="left")
+        ttk.Label(
+            license_tab,
+            text=self._t(
+                "Licenses are checked locally and bound to one computer. "
+                "No network sign-in is required."
+            ),
+            style="Hint.TLabel",
+            wraplength=620,
+        ).grid(row=4, column=0, columnspan=2, sticky="w", pady=(12, 0))
+        self._refresh_license_status()
+
         transfer = ttk.Frame(notebook, padding=16)
         transfer.columnconfigure(1, weight=1)
         notebook.add(transfer, text=self._t("Speed & checks"))
