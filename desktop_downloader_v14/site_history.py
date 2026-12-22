@@ -17,10 +17,13 @@ KEEP_RUNS = 30                      # per website and settings
 
 def config_key(url: str, follow: str, max_pages: int, rules_signature: str = "", rules_only: bool = False,
                clean: bool = False, render_js: bool = False, use_feeds: bool = False,
-               scroll_for_more: bool = False) -> str:
+               scroll_for_more: bool = False, track_fields: list[str] | tuple[str, ...] | None = None,
+               wait_selector: str = "", click_selector: str = "", click_limit: int = 1) -> str:
     """Return a stable history key; runs with different data-acquisition modes are not comparable."""
+    tracked = ",".join(sorted({str(name).strip().casefold() for name in (track_fields or []) if str(name).strip()}))
     raw = "|".join([url.strip(), follow, str(max_pages), rules_signature, str(bool(rules_only)),
-                    str(bool(clean)), str(bool(render_js)), str(bool(use_feeds)), str(bool(scroll_for_more))])
+                    str(bool(clean)), str(bool(render_js)), str(bool(use_feeds)), str(bool(scroll_for_more)),
+                    tracked, wait_selector.strip(), click_selector.strip(), str(click_limit)])
     return hashlib.sha256(raw.encode("utf-8")).hexdigest()[:24]
 
 
@@ -43,10 +46,11 @@ def _connect(path: Path) -> sqlite3.Connection:
     return conn
 
 
-def _slim(current: dict) -> dict:
+def _slim(current: dict, track_fields: list[str] | tuple[str, ...] | None = None) -> dict:
     """Only what comparing needs (tables), not every page's text and links."""
     return {"address": current.get("address", ""), "read_on": current.get("read_on", ""),
-            "summary": current.get("summary", ""), "tables": current.get("tables", [])}
+            "summary": current.get("summary", ""), "tables": current.get("tables", []),
+            "track_fields": list(track_fields or [])}
 
 
 def last_run(db_path: Path, key: str) -> tuple[dict, str] | None:
@@ -66,9 +70,10 @@ def _count_rows(current: dict) -> tuple[int, int]:
     return sum(len(t.get("rows", [])) for t in tables), len(tables)
 
 
-def record_run(db_path: Path, key: str, url: str, current: dict, folder: str = "", changes: str = "") -> bool:
+def record_run(db_path: Path, key: str, url: str, current: dict, folder: str = "", changes: str = "",
+               track_fields: list[str] | tuple[str, ...] | None = None) -> bool:
     """Save this run (keeping the newest ``KEEP_RUNS``).  False if the database could not be written."""
-    blob = gzip.compress(json.dumps(_slim(current), ensure_ascii=False).encode("utf-8"))
+    blob = gzip.compress(json.dumps(_slim(current, track_fields), ensure_ascii=False).encode("utf-8"))
     try:
         conn = _connect(Path(db_path))
         try:
@@ -87,7 +92,10 @@ def record_run(db_path: Path, key: str, url: str, current: dict, folder: str = "
         return False
 
 
-def compare_and_record(db_path: Path, key: str, url: str, current: dict, report_path: Path | None = None) -> str:
+def compare_and_record(
+    db_path: Path, key: str, url: str, current: dict, report_path: Path | None = None,
+    track_fields: list[str] | tuple[str, ...] | None = None,
+) -> str:
     """Compare with the previous run, write ``changes.md`` if there is one, remember this run.
 
     Returns a short plain sentence for the person ("3 new, 1 gone, 2 changed", "First run…").
@@ -99,7 +107,7 @@ def compare_and_record(db_path: Path, key: str, url: str, current: dict, report_
             text = "First run with these settings (nothing to compare yet)"
         else:
             old, when = previous
-            changes = site_schedule.diff_tables(old, current)
+            changes = site_schedule.diff_tables(old, current, track_fields=track_fields)
             text = f"Since {when[:16].replace('T', ' ')} UTC: {site_schedule.summarize(changes)}"
             if report_path is not None:
                 try:
@@ -107,7 +115,7 @@ def compare_and_record(db_path: Path, key: str, url: str, current: dict, report_
                 except OSError:
                     pass                                # a report that cannot be written must not lose the history entry
         folder = str(Path(report_path).parent) if report_path is not None else ""
-        if not record_run(db_path, key, url, current, folder, text):
+        if not record_run(db_path, key, url, current, folder, text, track_fields):
             text += " (could not save this run to the history)"
         return text
     except Exception as error:          # noqa: BLE001 - never break the scrape
@@ -157,7 +165,12 @@ def changes_for_run(db_path: Path, run_id: int) -> list[dict] | None:
             before = conn.execute("SELECT id FROM runs WHERE key=? AND id<? ORDER BY id DESC LIMIT 1", (row[0], run_id)).fetchone()
             if not before:
                 return None
-            return site_schedule.diff_tables(_snapshot(conn, before[0]), _snapshot(conn, run_id))
+            previous = _snapshot(conn, before[0])
+            current = _snapshot(conn, run_id)
+            if previous is None or current is None:
+                return None
+            return site_schedule.diff_tables(
+                previous, current, track_fields=current.get("track_fields", []))
     except (sqlite3.Error, OSError, ValueError, EOFError):
         return None
 

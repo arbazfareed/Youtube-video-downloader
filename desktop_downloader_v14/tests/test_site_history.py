@@ -133,6 +133,19 @@ class HistoryTests(unittest.TestCase):
         site_history.compare_and_record(self.db, a, "http://x/", snapshot([("Pen", "10")]))
         self.assertIn("First run", site_history.compare_and_record(self.db, b, "http://x/", snapshot([("Pen", "10")])))
 
+    def test_selected_fields_are_saved_and_used_when_reviewing_history(self):
+        track_fields = ["Price"]
+        first = site_history.compare_and_record(
+            self.db, "tracked", "http://x/", snapshot([("Pen", "10")]), track_fields=track_fields)
+        second = site_history.compare_and_record(
+            self.db, "tracked", "http://x/", snapshot([("Pen", "11")]), track_fields=track_fields)
+
+        self.assertIn("First run", first)
+        self.assertIn("1 changed", second)
+        run = site_history.list_runs(self.db, "tracked")[0]
+        changes = site_history.changes_for_run(self.db, run["id"])
+        self.assertEqual(changes[0]["changed"][0]["fields"], {"Price": ("10", "11")})
+
     def test_javascript_and_public_feed_modes_have_separate_history(self):
         base = ("http://x/", "site", 5, "", False, False)
         normal = site_history.config_key(*base)
@@ -148,6 +161,14 @@ class HistoryTests(unittest.TestCase):
         # A repeat in the same mode still compares normally.
         result = site_history.compare_and_record(self.db, feeds, "http://x/", snapshot([("Pen", "12")]))
         self.assertIn("1 changed", result)
+
+    def test_interaction_selectors_and_monitored_fields_separate_history_modes(self):
+        base = ("http://x/", "site", 5)
+        basic = site_history.config_key(*base)
+        wait = site_history.config_key(*base, wait_selector="main article")
+        click = site_history.config_key(*base, click_selector="button.more", click_limit=2)
+        tracked = site_history.config_key(*base, track_fields=["Price"])
+        self.assertEqual(len({basic, wait, click, tracked}), 4)
 
     def test_scroll_for_more_has_its_own_history_separate_from_a_single_shot_render(self):
         """Turning "scroll for more" on or off can change what a JavaScript-rendered page
