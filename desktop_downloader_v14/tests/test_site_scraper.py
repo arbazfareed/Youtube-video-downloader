@@ -242,6 +242,34 @@ class ParsePageTests(unittest.TestCase):
         items = next(dataset for dataset in item_page.datasets if dataset.kind == "items")
         self.assertEqual(dict(zip(items.headers, items.rows[0]))["image"], "http://x.test/item-1-large.webp")
 
+    def test_image_discovery_handles_lazy_responsive_sources_and_backgrounds(self):
+        html = """<html><body><main>
+        <picture>
+          <source type="image/webp" srcset="/small.webp 320w, /medium.webp 640w">
+          <source type="image/avif" data-srcset="/large.avif 1600w">
+          <img src="/placeholder.gif" data-src="/original.jpg" alt="Responsive item">
+        </picture>
+        <img src="/tiny.jpg" data-zoom-image="/zoom.jpg" alt="Zoom image">
+        <img srcset="data:image/svg+xml,%3Csvg%3E 3x, /real.webp 1x" src="/fallback.webp">
+        <div data-background-image="/lazy-background.webp"></div>
+        <div data-bgset="/background-small.webp 320w, /background-large.webp 1600w"></div>
+        <div style="background-image: url('/inline-background.webp')"></div>
+        </main></body></html>"""
+
+        page = site_scraper.parse_page(html, "https://x.test/catalog")
+        images = {image["url"]: image for image in page.images}
+
+        self.assertIn("https://x.test/large.avif", images)
+        self.assertNotIn("https://x.test/medium.webp", images)
+        self.assertEqual(images["https://x.test/large.avif"]["alt"], "Responsive item")
+        self.assertIn("https://x.test/zoom.jpg", images)
+        self.assertIn("https://x.test/real.webp", images)
+        self.assertNotIn("https://x.test/%3Csvg%3E", images)
+        self.assertIn("https://x.test/lazy-background.webp", images)
+        self.assertIn("https://x.test/background-large.webp", images)
+        self.assertNotIn("https://x.test/background-small.webp", images)
+        self.assertIn("https://x.test/inline-background.webp", images)
+
     def test_plain_list_of_people(self):
         page = site_scraper.parse_page(PEOPLE, "http://x.test/team")
         items = [d for d in page.datasets if d.kind == "items"][0]
@@ -579,7 +607,7 @@ class NetworkTests(unittest.TestCase):
             self.assertIn("Pages", workbook.sheetnames)
             self.assertIn("Page details", workbook.sheetnames)
             self.assertIn("Headings", workbook.sheetnames)
-            self.assertIn("Text", workbook.sheetnames)
+            self.assertIn("Text blocks", workbook.sheetnames)
             sheet = workbook[[n for n in workbook.sheetnames if n.startswith("Items")][0]]
             self.assertEqual(sheet.max_row, 9)
             self.assertEqual(sheet["A2"].value, "Alpha 14")
@@ -592,7 +620,17 @@ class NetworkTests(unittest.TestCase):
                 "Words", "Tables found", "Soft failure", "Notes",
             ])
             self.assertEqual(len(page_rows), 3)
-            text_csv = next((folder / "csv").glob("*text.csv"))
+            detail_csv = next((folder / "csv").glob("*page-details.csv"))
+            with detail_csv.open(encoding="utf-8-sig", newline="") as handle:
+                detail_rows = list(csv.reader(handle))
+            self.assertEqual(detail_rows[0], ["Page", "Field", "Value"])
+            self.assertTrue(any(row[1] == "description" for row in detail_rows[1:]))
+            headings_csv = next((folder / "csv").glob("*headings.csv"))
+            with headings_csv.open(encoding="utf-8-sig", newline="") as handle:
+                headings_rows = list(csv.reader(handle))
+            self.assertEqual(headings_rows[0], ["Page", "Position", "Level", "Heading"])
+            self.assertTrue(any(row[3] == "Laptops" for row in headings_rows[1:]))
+            text_csv = next((folder / "csv").glob("*text-blocks.csv"))
             with text_csv.open(encoding="utf-8-sig", newline="") as handle:
                 text_rows = list(csv.reader(handle))
             self.assertIn("Laptops", " ".join(cell for row in text_rows for cell in row))
@@ -604,7 +642,7 @@ class NetworkTests(unittest.TestCase):
                 tables = {row[0] for row in db.execute('SELECT name FROM "_tables"')}
             finally:
                 db.close()
-            self.assertTrue({"Pages", "Page details", "Headings", "Text", "Links", "Images"} <= tables)
+            self.assertTrue({"Pages", "Page details", "Headings", "Text blocks", "Links", "Images"} <= tables)
             second_folder, _ = site_export.export_site(site, Path(tmp), ("json",))
             self.assertNotEqual(folder, second_folder)
 

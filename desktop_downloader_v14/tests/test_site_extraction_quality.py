@@ -224,6 +224,26 @@ class ExtractionQualityTests(unittest.TestCase):
             finally:
                 database.close()
 
+    def test_page_export_tables_are_present_when_optional_page_fields_are_empty(self):
+        url = "https://example.test/empty"
+        site = site_scraper.SiteData(url, pages=[site_scraper.PageData(url)])
+        expected = {"Pages", "Page details", "Headings", "Text blocks"}
+        tables = {table.name: table for table in site_export._all_tables(site)}
+
+        self.assertTrue(expected.issubset(tables))
+        self.assertEqual(tables["Page details"].rows, [])
+        self.assertEqual(tables["Headings"].rows, [])
+        self.assertEqual(tables["Text blocks"].rows, [])
+
+        with tempfile.TemporaryDirectory() as temporary:
+            folder, files = site_export.export_site(site, Path(temporary), ("csv", "xlsx"))
+            from openpyxl import load_workbook
+            workbook = load_workbook(next(path for path in files if path.suffix == ".xlsx"))
+            self.assertTrue(expected.issubset(set(workbook.sheetnames)))
+            csv_names = {path.name for path in (folder / "csv").glob("*.csv")}
+            for name in ("pages", "page-details", "headings", "text-blocks"):
+                self.assertTrue(any(filename.endswith(f"-{name}.csv") for filename in csv_names), name)
+
 
 if __name__ == "__main__":
     unittest.main()
