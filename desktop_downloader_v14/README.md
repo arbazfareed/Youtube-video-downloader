@@ -402,6 +402,13 @@ would need a separate application and platform-specific packaging.
   the background and does not replace an existing file unless you confirm it
   in the save dialog. Scanned PDFs need OCR separately, and complex page
   layouts may not convert perfectly.
+- **Premium licensing foundation:** The **Settings > Premium** tab shows the
+  license status and this computer's device ID, activates a signed code, and
+  removes the local license. Codes are verified offline with an Ed25519
+  signature and are bound to one computer; they include an expiry date and
+  optional feature entitlements. The private issuer command is
+  `python tools/license_admin.py`; keep its private key outside the source
+  repository and never put private keys in packaged app files.
 - **History:** Use the **History** menu to hide, restore, and clear finished
   downloads without deleting their saved records.
 - **Persistent history:** Entries are saved in the app's local

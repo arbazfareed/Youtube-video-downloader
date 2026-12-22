@@ -33,6 +33,77 @@ from download_scheduler import (
 )
 
 class PreferencesMixin:
+    def _refresh_license_status(self) -> None:
+        from license_manager import read_status
+
+        if not hasattr(self, "license_status_text"):
+            return
+        status = read_status(self.history)
+        if status.valid:
+            feature_text = ", ".join(status.features) or "all premium features"
+            text = (
+                f"Premium active\nCustomer: {status.customer or 'Not specified'}\n"
+                f"Expires: {status.expires}\nFeatures: {feature_text}"
+            )
+        else:
+            text = f"Not active — {status.message}\nThis computer ID: {status.device_id}"
+        self.license_status_text.set(text)
+
+    def _activate_premium_license(self) -> None:
+        from license_manager import activate_license
+
+        code = getattr(self, "license_code", None)
+        if code is None:
+            messagebox.showerror("Premium license", "The license field is unavailable.", parent=getattr(self, "settings_window", self.root))
+            return
+        status = activate_license(self.history, code.get())
+        if status.valid:
+            code.set("")
+            messagebox.showinfo(
+                "Premium license activated",
+                f"The license is active until {status.expires}.",
+                parent=getattr(self, "settings_window", self.root),
+            )
+        else:
+            messagebox.showerror(
+                "License not activated",
+                status.message,
+                parent=getattr(self, "settings_window", self.root),
+            )
+        self._refresh_license_status()
+
+    def _remove_premium_license(self) -> None:
+        from license_manager import remove_license
+
+        if not messagebox.askyesno(
+            "Remove premium license",
+            "Remove the activated premium license from this computer?",
+            parent=getattr(self, "settings_window", self.root),
+        ):
+            return
+        remove_license(self.history)
+        if hasattr(self, "license_code"):
+            self.license_code.set("")
+        self._refresh_license_status()
+
+    def _copy_device_id(self) -> None:
+        from license_manager import device_id
+
+        try:
+            self.root.clipboard_clear()
+            self.root.clipboard_append(device_id())
+            messagebox.showinfo(
+                "Device ID copied",
+                "Send this ID to the administrator to prepare a license.",
+                parent=getattr(self, "settings_window", self.root),
+            )
+        except tk.TclError as error:
+            messagebox.showerror(
+                "Could not copy Device ID",
+                str(error),
+                parent=getattr(self, "settings_window", self.root),
+            )
+
     def _choose_cookies_file(self) -> None:
         """Pick an exported cookies.txt; the browser setting then shows file:<path>."""
         path = filedialog.askopenfilename(

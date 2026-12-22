@@ -163,6 +163,19 @@ you left it at instead of always resetting to whatever the previous file happene
 file you have never adjusted still starts at whatever volume/speed the preview currently has. This
 is scoped to the embedded preview only; the separate Smart VLC window is unaffected.
 
+## Activate a premium license
+
+Open **Settings**, then **Premium**. Press **Copy this computer ID** and send
+that ID to the application administrator. The administrator issues a signed
+license for that exact computer, expiry date, and selected features. Paste the
+license code into **License code** and press **Activate**.
+
+The app checks licenses entirely offline. A license can expire or belong to a
+different computer, and activation fails with a plain explanation in both cases.
+The license is stored locally in the app's settings database. Use **Remove
+license** to deactivate it on that computer. No sign-in, password, or network
+license call is required.
+
 ## Where to get help
 
 For installation and troubleshooting, follow [SETUP.md](./SETUP.md). For
