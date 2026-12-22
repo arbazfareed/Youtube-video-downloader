@@ -273,6 +273,50 @@ class DisplayScaleTests(unittest.TestCase):
                     window = card = controls = root = None
                     gc.collect()     # free Tk objects on this thread, not later from a worker thread
 
+    def test_controls_fit_their_bar_on_high_dpi_windows(self):
+        import os
+        import tempfile
+        tk, probe = _tk()
+        probe.destroy()
+        os.environ["XDG_DATA_HOME"] = tempfile.mkdtemp()
+        import app as appmod
+        root = tk.Tk()
+        try:
+            root.tk.call("tk", "scaling", 1.5 * 96 / 72)
+            window = appmod.DownloaderApp(root)
+            window.preview_player_controls.grid()
+            root.geometry("1366x768")
+            root.update()
+            root.update_idletasks()
+            controls = window.preview_player_controls
+            card = window.preview_container
+            widgets = (
+                window.preview_player_back_button,
+                window.preview_player_play_button,
+                window._preview_volume_icon,
+                window.preview_player_volume_slider,
+                window.preview_player_volume_label,
+                window.preview_player_settings_button,
+                window.preview_player_fullscreen_button,
+            )
+            controls_right = controls.winfo_rootx() + controls.winfo_width()
+            card_right = card.winfo_rootx() + card.winfo_width()
+            content_right = max(widget.winfo_rootx() + widget.winfo_width() for widget in widgets)
+            content_bottom = max(widget.winfo_rooty() + widget.winfo_height() for widget in widgets)
+            card_bottom = card.winfo_rooty() + card.winfo_height()
+            self.assertLessEqual(content_right, controls_right, "a preview control extends beyond its bar")
+            self.assertLessEqual(content_right, card_right, "a preview control extends beyond its card")
+            self.assertLessEqual(content_bottom, card_bottom, "a preview control extends below its card")
+        finally:
+            try:
+                for after_id in root.tk.call("after", "info"):
+                    root.tk.call("after", "cancel", after_id)
+                root.destroy()
+            except tk.TclError:
+                pass
+            window = controls = card = root = None
+            gc.collect()
+
 
 class VideoStageSizeTests(unittest.TestCase):
     """The card as a whole could already pass its "did not collapse" check (WholeAppTests /
