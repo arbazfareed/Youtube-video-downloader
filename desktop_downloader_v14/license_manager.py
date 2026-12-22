@@ -9,7 +9,7 @@ import platform
 import re
 import uuid
 from dataclasses import dataclass
-from datetime import date, datetime, timezone
+from datetime import date, datetime, timedelta, timezone
 from pathlib import Path
 from urllib import request
 
@@ -21,6 +21,8 @@ from cryptography.hazmat.primitives.asymmetric.ed25519 import (
 )
 
 LICENSE_SETTING_KEY = "premium_license"
+LICENSE_ACTIVATED_AT_KEY = "premium_license_activated_at"
+LICENSE_ACTIVATED_CODE_KEY = "premium_license_activated_code"
 DEVICE_LICENSE_FEATURE = "*"
 KNOWN_FEATURES = (
     "premium_monitoring",
@@ -177,12 +179,73 @@ def issue_license(
     )
 
 
+def issue_subscription(
+    private_key_pem: bytes,
+    *,
+    target_device: str,
+    duration_days: int | None = None,
+    duration_seconds: int | None = None,
+    features: list[str] | tuple[str, ...] = (),
+    customer: str = "",
+    issued_at: str | None = None,
+) -> str:
+    """Create a code that starts when it is first activated on the device."""
+    try:
+        private_key = serialization.load_pem_private_key(
+            private_key_pem,
+            password=None,
+        )
+    except (TypeError, ValueError) as error:
+        raise LicenseError("The issuer private key is invalid.") from error
+    if not isinstance(private_key, Ed25519PrivateKey):
+        raise LicenseError("The issuer key must be an Ed25519 private key.")
+    normalized_device = target_device.strip().casefold()
+    if not re.fullmatch(r"[0-9a-f]{32}", normalized_device):
+        raise LicenseError("Target device must be a 32-character lowercase SHA-256 identifier.")
+    if duration_seconds is None:
+        try:
+            duration_seconds = int(duration_days or 0) * 86400
+        except (TypeError, ValueError) as error:
+            raise LicenseError("Subscription duration must be a whole number.") from error
+    try:
+        duration = int(duration_seconds)
+    except (TypeError, ValueError) as error:
+        raise LicenseError("Subscription duration must be a whole number of seconds.") from error
+    if duration < 60 or duration > 36500 * 86400:
+        raise LicenseError("Subscription duration must be at least 60 seconds and at most 36500 days.")
+    normalized_features = tuple(
+        sorted({str(feature).strip() for feature in features if str(feature).strip()})
+    )
+    payload = {
+        "schema": 2,
+        "device": normalized_device,
+        "duration_seconds": duration,
+        "features": list(normalized_features),
+        "customer": customer.strip()[:200],
+        "issued_at": issued_at
+        or datetime.now(timezone.utc).isoformat(timespec="seconds"),
+    }
+    encoded_payload = json.dumps(
+        payload,
+        ensure_ascii=False,
+        sort_keys=True,
+        separators=(",", ":"),
+    ).encode("utf-8")
+    signature = private_key.sign(encoded_payload)
+    return (
+        _base64url_encode(encoded_payload)
+        + "."
+        + _base64url_encode(signature)
+    )
+
+
 def verify_license(
     code: str,
     *,
     target_device: str | None = None,
     public_key_pem: bytes | None = None,
-    now: date | None = None,
+    now: date | datetime | None = None,
+    activated_at: str | None = None,
 ) -> LicenseStatus:
     """Verify signature, device binding, expiry, and features locally."""
     public_key_pem = public_key_pem or APP_PUBLIC_KEY_PEM
@@ -217,45 +280,114 @@ def verify_license(
             device_id=current_device,
             message="This license belongs to another computer.",
         )
-    try:
-        expires = date.fromisoformat(str(payload.get("expires", "")))
-    except ValueError:
-        return LicenseStatus(
-            valid=False,
-            device_id=current_device,
-            message="The license has an invalid expiry date.",
-        )
-    if expires < (now or date.today()):
-        return LicenseStatus(
-            valid=False,
-            device_id=current_device,
-            customer=str(payload.get("customer", "")),
-            expires=expires.isoformat(),
-            features=tuple(str(value) for value in payload.get("features", [])),
-            message=f"The license expired on {expires.isoformat()}.",
-        )
-    if payload.get("schema") != 1:
+    schema = payload.get("schema")
+    if schema not in {1, 2}:
         return LicenseStatus(
             valid=False,
             device_id=current_device,
             message="The license format is not supported.",
         )
+    if schema == 2:
+        try:
+            duration = int(payload.get("duration_seconds", payload.get("duration_days", 0)))
+            if "duration_seconds" not in payload:
+                duration *= 86400
+        except (TypeError, ValueError):
+            duration = 0
+        if duration < 60:
+            return LicenseStatus(
+                valid=False,
+                device_id=current_device,
+                message="The subscription duration is invalid.",
+            )
+        if not activated_at:
+            return LicenseStatus(
+                valid=False,
+                device_id=current_device,
+                customer=str(payload.get("customer", "")),
+                features=tuple(str(value) for value in payload.get("features", [])),
+                message="Activate this code first; its subscription starts on activation.",
+            )
+        try:
+            start_text = str(activated_at).strip()
+            if "T" in start_text:
+                start = datetime.fromisoformat(start_text.replace("Z", "+00:00"))
+            else:
+                start = datetime.combine(
+                    date.fromisoformat(start_text[:10]),
+                    datetime.min.time(),
+                )
+        except (ValueError, TypeError):
+            return LicenseStatus(
+                valid=False,
+                device_id=current_device,
+                message="The activation date is invalid.",
+            )
+        expires_at = start + timedelta(seconds=duration)
+        expires = expires_at.date()
+    else:
+        try:
+            expires = date.fromisoformat(str(payload.get("expires", "")))
+        except ValueError:
+            return LicenseStatus(
+                valid=False,
+                device_id=current_device,
+                message="The license has an invalid expiry date.",
+            )
+    if schema == 2:
+        current_time = now or datetime.now(timezone.utc)
+        if isinstance(current_time, date) and not isinstance(current_time, datetime):
+            current_time = datetime.combine(current_time, datetime.min.time())
+        if expires_at.tzinfo is not None and current_time.tzinfo is None:
+            current_time = current_time.replace(tzinfo=timezone.utc)
+        elif expires_at.tzinfo is None and current_time.tzinfo is not None:
+            expires_at = expires_at.replace(tzinfo=timezone.utc)
+        expired = expires_at <= current_time
+    else:
+        current_date = now.date() if isinstance(now, datetime) else (now or date.today())
+        expired = expires < current_date
+    if expired:
+        return LicenseStatus(
+            valid=False,
+            device_id=current_device,
+            customer=str(payload.get("customer", "")),
+            expires=expires_at.isoformat(timespec="seconds") if schema == 2 else expires.isoformat(),
+            features=tuple(str(value) for value in payload.get("features", [])),
+            message=f"The license expired on {expires.isoformat()}.",
+        )
     return LicenseStatus(
         valid=True,
         device_id=current_device,
         customer=str(payload.get("customer", "")),
-        expires=expires.isoformat(),
+        expires=expires_at.isoformat(timespec="seconds") if schema == 2 else expires.isoformat(),
         features=tuple(str(value) for value in payload.get("features", [])),
         message="Premium license is active.",
     )
 
 
-def read_status(history, public_key_pem: bytes | None = None) -> LicenseStatus:
+def read_status(
+    history,
+    public_key_pem: bytes | None = None,
+    target_device: str | None = None,
+) -> LicenseStatus:
     code = history.get_setting(LICENSE_SETTING_KEY, "")
-    return verify_license(code, public_key_pem=public_key_pem) if code else LicenseStatus(
-        valid=False,
-        device_id=device_id(),
-        message="No premium license is activated.",
+    if not code:
+        return LicenseStatus(
+            valid=False,
+            device_id=device_id(),
+            message="No premium license is activated.",
+        )
+    activated_code = history.get_setting(LICENSE_ACTIVATED_CODE_KEY, "")
+    activated_at = (
+        history.get_setting(LICENSE_ACTIVATED_AT_KEY, "")
+        if activated_code == code
+        else None
+    )
+    return verify_license(
+        code,
+        target_device=target_device,
+        public_key_pem=public_key_pem,
+        activated_at=activated_at,
     )
 
 
@@ -265,14 +397,37 @@ def activate_license(
     public_key_pem: bytes | None = None,
     target_device: str | None = None,
 ) -> LicenseStatus:
-    status = verify_license(
-        code,
-        target_device=target_device,
-        public_key_pem=public_key_pem,
-    )
+    cleaned = "".join(str(code).split())
+    activation_date = None
+    try:
+        encoded_payload, _signature = cleaned.rsplit(".", 1)
+        payload = json.loads(_base64url_decode(encoded_payload).decode("utf-8"))
+    except (LicenseError, json.JSONDecodeError, UnicodeDecodeError, ValueError):
+        payload = {}
+    if payload.get("schema") == 2:
+        previous_code = history.get_setting(LICENSE_ACTIVATED_CODE_KEY, "")
+        if previous_code == cleaned:
+            activation_date = history.get_setting(LICENSE_ACTIVATED_AT_KEY, "")
+        if not activation_date:
+            activation_date = datetime.now(timezone.utc).isoformat(timespec="seconds")
+        status = verify_license(
+            cleaned,
+            target_device=target_device,
+            public_key_pem=public_key_pem,
+            activated_at=activation_date,
+        )
+    else:
+        status = verify_license(
+            cleaned,
+            target_device=target_device,
+            public_key_pem=public_key_pem,
+        )
     if not status.valid:
         return status
-    history.set_setting(LICENSE_SETTING_KEY, "".join(str(code).split()))
+    history.set_setting(LICENSE_SETTING_KEY, cleaned)
+    if payload.get("schema") == 2 and activation_date:
+        history.set_setting(LICENSE_ACTIVATED_CODE_KEY, cleaned)
+        history.set_setting(LICENSE_ACTIVATED_AT_KEY, activation_date)
     activation_url = os.environ.get("SMART_DOWNLOADER_LICENSE_ACTIVATION_URL", "").strip()
     activation_token = os.environ.get("SMART_DOWNLOADER_LICENSE_ACTIVATION_TOKEN", "").strip()
     if not activation_url or not activation_token:
@@ -317,6 +472,8 @@ def activate_license(
 
 def remove_license(history) -> None:
     history.set_setting(LICENSE_SETTING_KEY, "")
+    history.set_setting(LICENSE_ACTIVATED_CODE_KEY, "")
+    history.set_setting(LICENSE_ACTIVATED_AT_KEY, "")
 
 
 def has_premium_feature(history, feature: str) -> bool:

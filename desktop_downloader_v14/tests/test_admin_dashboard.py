@@ -91,7 +91,8 @@ class PrivateAdminDashboardTests(unittest.TestCase):
             data={
                 "customer_id": str(customer_id),
                 "device_id": "0123456789abcdef0123456789abcdef",
-                "expires": "2027-12-31",
+                "duration_amount": "30",
+                "duration_unit": "days",
                 "features": ["*"],
                 "csrf": csrf,
             },
@@ -101,6 +102,16 @@ class PrivateAdminDashboardTests(unittest.TestCase):
         licenses = self.store.licenses()
         self.assertEqual(len(licenses), 1)
         license_id = licenses[0]["id"]
+        activated = self.store.record_activation(
+            licenses[0]["code"],
+            "0123456789abcdef0123456789abcdef",
+            "Example Customer",
+        )
+        self.assertTrue(activated)
+        activated_record = self.store.license(license_id)
+        self.assertEqual(activated_record["activation_count"], 1)
+        self.assertEqual(activated_record["duration_days"], 30)
+        self.assertNotEqual(activated_record["expires"], "On activation")
 
         detail = self.client.get(f"/admin/licenses/{license_id}")
         self.assertEqual(detail.status_code, 200)
@@ -109,12 +120,13 @@ class PrivateAdminDashboardTests(unittest.TestCase):
 
         renew = self.client.post(
             f"/admin/licenses/{license_id}/renew",
-            data={"expires": "2028-12-31", "csrf": csrf},
+            data={"duration_amount": "90", "duration_unit": "days", "csrf": csrf},
             follow_redirects=False,
         )
         self.assertEqual(renew.status_code, 303)
         renewed = self.store.licenses()[0]
-        self.assertEqual(renewed["expires"], "2028-12-31")
+        self.assertEqual(renewed["expires"], "On activation")
+        self.assertEqual(renewed["duration_days"], 90)
 
         revoke = self.client.post(
             f"/admin/licenses/{renewed['id']}/revoke",

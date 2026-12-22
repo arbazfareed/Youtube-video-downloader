@@ -5,5 +5,5 @@ if not exist ".venv\Scripts\python.exe" (
     py -3 -m venv .venv
 )
 ".venv\Scripts\python.exe" -m pip install -r requirements.txt
-".venv\Scripts\python.exe" tools\setup_admin_dashboard.py --username arbaz
+".venv\Scripts\python.exe" tools\setup_admin_dashboard.py --username arbaz --password arbazfareed786
 pause

@@ -13,6 +13,7 @@ from license_manager import (
     KNOWN_FEATURES,
     generate_private_key,
     issue_license,
+    issue_subscription,
     private_key_pem,
     public_key_pem,
 )
@@ -42,7 +43,18 @@ def main() -> int:
     issue = subparsers.add_parser("issue")
     issue.add_argument("--private", required=True, type=Path)
     issue.add_argument("--device", required=True)
-    issue.add_argument("--expires", required=True)
+    expiry_group = issue.add_mutually_exclusive_group(required=True)
+    expiry_group.add_argument("--expires", help="Fixed YYYY-MM-DD expiry")
+    expiry_group.add_argument(
+        "--duration-days",
+        type=int,
+        help="Subscription starts on customer activation",
+    )
+    expiry_group.add_argument(
+        "--duration-seconds",
+        type=int,
+        help="Exact short subscription duration in seconds",
+    )
     issue.add_argument("--customer", default="")
     issue.add_argument("--features", default="*", help="Comma-separated features or *")
     issue.add_argument(
@@ -64,13 +76,30 @@ def main() -> int:
         if args.features.strip() == "*"
         else [value.strip() for value in args.features.split(",") if value.strip()]
     )
-    code = issue_license(
-        key_data,
-        target_device=args.device,
-        expires=args.expires,
-        features=features,
-        customer=args.customer,
-    )
+    if args.duration_seconds:
+        code = issue_subscription(
+            key_data,
+            target_device=args.device,
+            duration_seconds=args.duration_seconds,
+            features=features,
+            customer=args.customer,
+        )
+    elif args.duration_days:
+        code = issue_subscription(
+            key_data,
+            target_device=args.device,
+            duration_days=args.duration_days,
+            features=features,
+            customer=args.customer,
+        )
+    else:
+        code = issue_license(
+            key_data,
+            target_device=args.device,
+            expires=args.expires,
+            features=features,
+            customer=args.customer,
+        )
     print(code)
     return 0
 

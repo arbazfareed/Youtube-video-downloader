@@ -405,7 +405,10 @@ would need a separate application and platform-specific packaging.
 - **Premium licensing foundation:** The **Settings > Premium** tab shows the
   license status and this computer's device ID, activates a signed code, and
   removes the local license. Codes are verified offline with an Ed25519
-  signature and are bound to one computer; they include an expiry date and
+  signature and are bound to one computer; they can use a fixed expiry date or
+  a duration that starts on the customer's first activation. They include
+  custom minute, hour, day, month, or year durations; 1 minute is supported
+  for short testing subscriptions.
   optional feature entitlements. The private issuer command is
   `python tools/license_admin.py`; keep its private key outside the source
   repository and never put private keys in packaged app files.
