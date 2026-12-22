@@ -211,7 +211,7 @@ class TaskSchedulerCommandTests(unittest.TestCase):
     def test_register_creates_a_minute_task_for_the_signed_in_user(self):
         completed = subprocess.CompletedProcess([], 0, "", "")
         with (
-            mock.patch.object(site_task_scheduler.os, "name", "nt"),
+            mock.patch.object(site_task_scheduler, "os", SimpleNamespace(name="nt")),
             mock.patch(
                 "site_task_scheduler._run_schtasks",
                 return_value=completed,
