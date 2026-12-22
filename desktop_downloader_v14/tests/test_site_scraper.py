@@ -164,6 +164,7 @@ class ParsePageTests(unittest.TestCase):
             f'<li><article class="product_pod"><h3><a href="/book/{index}" '
             f'title="The complete title for book {index}">The complete title...</a></h3>'
             f'<p class="price_color">£{index + 10}.77</p>'
+            f'{"<p class=price-color>Blue</p>" if index == 0 else ""}'
             f'<p class="instock availability">In stock</p></article></li>'
             for index in range(3)
         )
@@ -172,9 +173,11 @@ class ParsePageTests(unittest.TestCase):
         first = dict(zip(items.headers, items.rows[0]))
         self.assertEqual(first["title"], "The complete title for book 0")
         self.assertEqual(first["price"], "£10.77")
+        self.assertEqual(first["color"], "Blue")
+        self.assertEqual(dict(zip(items.headers, items.rows[1]))["color"], "")
         self.assertEqual(first["stock"], "In stock")
         self.assertNotIn("description", first)
-        self.assertNotIn("color", items.headers)
+        self.assertIn("color", items.headers)
 
     def test_key_value_tables_have_semantic_field_and_value_columns(self):
         html = """<html><body><table><tbody>
@@ -190,6 +193,23 @@ class ParsePageTests(unittest.TestCase):
             ["Product Type", "Books"],
             ["Price (excl. tax)", "£51.77"],
         ])
+
+    def test_key_value_table_detection_recognizes_bold_and_classed_labels(self):
+        html = """<html><body><table class="spec-sheet">
+        <tr><td class="spec-label">Processor</td><td>8-core</td></tr>
+        <tr><td><strong>Memory</strong></td><td>16 GB</td></tr>
+        </table><table class="team">
+        <tr><td><strong>Ada Lovelace</strong></td><td>Mathematician</td></tr>
+        <tr><td><strong>Grace Hopper</strong></td><td>Admiral</td></tr>
+        </table></body></html>"""
+
+        page = site_scraper.parse_page(html, "http://x.test/device")
+        tables = [table for table in page.datasets if table.kind == "table"]
+
+        self.assertEqual(len(tables), 2)
+        self.assertEqual(tables[0].headers, ["Field", "Value"])
+        self.assertEqual(tables[0].rows, [["Processor", "8-core"], ["Memory", "16 GB"]])
+        self.assertNotEqual(tables[1].headers, ["Field", "Value"])
 
     def test_menus_and_footers_are_not_reported_as_data(self):
         page = site_scraper.parse_page(SHOP, "http://x.test/shop")
@@ -1209,7 +1229,7 @@ class TranslationTests(unittest.TestCase):
         from localization import LANGUAGES, translate
         for text in ("Website data", "Get data", "How much to read", "Repeat", "Run now", "Scheduled…",
                      "Stop repeating", "Website data saved", "Open the folder now?", "Also save the images",
-                     "Many websites…", "History…", "Website history", "Open overview page", "Forget this website", "Use the site's public data feed when it has one (Shopify, WooCommerce, WordPress)", "SQLite database (.sqlite)", "Clean the data (tidy spaces, real numbers and dates, merge repeated rows)", "Custom rules…", "Test on this page", "Use these rules", "Confidence", "Insert example", "Load from a file…", "Getting website data", "Open folder", "Saved", "Failed"):
+                     "Many websites…", "History…", "Website history", "Open overview page", "Forget this website", "Use public feeds (RSS/Atom, Shopify, WooCommerce, WordPress)", "SQLite database (.sqlite)", "Clean the data (tidy spaces, real numbers and dates, merge repeated rows)", "Custom rules…", "Test on this page", "Use these rules", "Confidence", "Insert example", "Load from a file…", "Getting website data", "Open folder", "Saved", "Failed"):
             for language in LANGUAGES:
                 if language != "English":
                     self.assertNotEqual(translate(text, language), text, (text, language))

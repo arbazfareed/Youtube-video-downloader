@@ -1,12 +1,14 @@
 """Regression coverage for public RSS and Atom website feeds."""
 import sys
 import unittest
+from unittest import mock
 from pathlib import Path
 
 BASE_DIR = Path(__file__).resolve().parent.parent
 if str(BASE_DIR) not in sys.path:
     sys.path.insert(0, str(BASE_DIR))
 
+import site_export
 import site_scraper
 from site_scraper import ScrapeError
 
@@ -109,6 +111,63 @@ class XMLFeedResponseTests(unittest.TestCase):
                 "https://feeds.example/broken.xml", 200, "application/rss+xml",
                 "<rss><channel>",
             )
+
+
+class XMLFeedAutodiscoveryTests(unittest.TestCase):
+    def test_scrape_discovers_and_reads_a_same_site_atom_feed(self):
+        url = "https://updates.example/"
+        feed_url = "https://updates.example/updates.atom"
+        html = """<html><head>
+        <link rel="alternate" type="application/atom+xml; charset=utf-8" href="/updates.atom">
+        <link rel="alternate" type="application/rss+xml" href="https://external.example/feed.xml">
+        </head><body><main><h1>Updates</h1><p>Public updates on this site.</p></main></body></html>"""
+        requests = []
+        fetcher = site_scraper.Fetcher()
+
+        def get(address):
+            requests.append(address)
+            if address == url:
+                return url, 200, "text/html", html
+            if address == feed_url:
+                return feed_url, 200, "application/atom+xml", ATOM_FEED
+            raise AssertionError(f"Unexpected request: {address}")
+
+        fetcher.get = mock.Mock(side_effect=get)
+        fetcher.wait = mock.Mock()
+        fetcher.pause_for = mock.Mock(return_value=0)
+        with mock.patch.object(site_scraper, "_validate_public_url"):
+            site = site_scraper.scrape(
+                url, follow="site", max_pages=1, delay=0, use_sitemap=False,
+                use_feeds=True, fetcher=fetcher,
+            )
+
+        feed_table = next(table for table in site.datasets if table.name == "Feed items")
+        self.assertEqual(requests, [url, feed_url])
+        fetcher.pause_for.assert_called_once_with(feed_url, 0)
+        fetcher.wait.assert_called_once_with(0)
+        self.assertEqual(feed_table.rows[0][0], "Version 2 release")
+        self.assertTrue(any(link["url"] == "https://updates.example/releases/2"
+                            for link in site.pages[0].links))
+        links_table = next(table for table in site_export._all_tables(site) if table.name == "Links")
+        self.assertTrue(any(row[1] == "https://updates.example/releases/2" for row in links_table.rows))
+        self.assertTrue(any("Discovered and read" in note for note in site.notes))
+
+    def test_feed_discovery_stays_disabled_when_the_option_is_off(self):
+        url = "https://updates.example/"
+        html = """<html><head><link rel="alternate" type="application/rss+xml" href="/feed.xml">
+        </head><body><main><h1>Updates</h1><p>Page content.</p></main></body></html>"""
+        fetcher = site_scraper.Fetcher()
+        fetcher.get = mock.Mock(return_value=(url, 200, "text/html", html))
+        fetcher.wait = mock.Mock()
+
+        with mock.patch.object(site_scraper, "_validate_public_url"):
+            site = site_scraper.scrape(
+                url, follow="site", max_pages=1, delay=0, use_sitemap=False,
+                use_feeds=False, fetcher=fetcher,
+            )
+
+        fetcher.get.assert_called_once_with(url)
+        self.assertFalse(any(table.name == "Feed items" for table in site.datasets))
 
 
 if __name__ == "__main__":
