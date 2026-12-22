@@ -861,7 +861,19 @@ class SiteCrawlDiscoveryTests(unittest.TestCase):
                 path = self.path
                 owner.requested.append(path)
                 bare = path.split("?")[0]
-                if bare == "/":
+                if bare == "/priority":
+                    links = (
+                        '<a href="/help">Help</a>'
+                        '<a href="/tags/weekly">Tags</a>'
+                        '<a href="/terms">Terms</a>'
+                        '<a href="/blog/how-to-choose">Guide article</a>'
+                        '<a href="/products/widget-1">Product details</a>'
+                        '<a href="/data/specifications">Specs table</a>'
+                        '<a rel="next" href="/catalog?page=2">Next page</a>'
+                        '<a href="/search?q=widgets">Search</a>'
+                    )
+                    body, kind = page("Priority", links), "text/html"
+                elif bare == "/":
                     links = "".join(f'<a href="{h}">link</a>' for h in (
                         "/a?utm_source=news", "/a", "/a/", "/b?sort=price", "/cart", "/c", "/dupe",
                         "/trap/x/trap/x/trap/x", f"{base}/c#section"))
@@ -873,7 +885,11 @@ class SiteCrawlDiscoveryTests(unittest.TestCase):
                     kind = "application/xml"
                 elif bare == "/map2.xml":
                     body, kind = f'<urlset><url><loc>{base}/f</loc></url></urlset>', "application/xml"
-                elif bare in {"/a", "/a/", "/b", "/c", "/d", "/e", "/f", "/cart"}:
+                elif bare in {
+                    "/a", "/a/", "/b", "/c", "/d", "/e", "/f", "/cart", "/help", "/tags/weekly",
+                    "/terms", "/blog/how-to-choose", "/products/widget-1", "/data/specifications",
+                    "/catalog", "/search",
+                }:
                     body, kind = page("Page " + bare.strip("/")), "text/html"
                 elif bare == "/dupe":
                     body, kind = page("Page a again", canonical=f"{base}/a"), "text/html"
@@ -929,6 +945,86 @@ class SiteCrawlDiscoveryTests(unittest.TestCase):
         _, fetched = self.crawl(use_sitemap=False)
         self.assertNotIn("/d", fetched)
         self.assertNotIn("/f", fetched)
+
+    def test_site_frontier_fetches_content_and_pagination_before_utility_links(self):
+        self.requested.clear()
+        site_scraper.scrape(
+            self.base + "/priority", follow="site", max_pages=8, delay=0, use_sitemap=False,
+        )
+
+        fetched = [
+            path.split("?")[0]
+            for path in self.requested
+            if path not in {"/robots.txt", "/sitemap.xml", "/map2.xml"}
+        ]
+        high_value = {
+            "/catalog", "/products/widget-1", "/blog/how-to-choose", "/data/specifications",
+        }
+        low_value = {"/help", "/tags/weekly", "/terms"}
+        positions = {path: fetched.index(path) for path in high_value | low_value}
+
+        self.assertTrue(high_value.issubset(positions))
+        self.assertTrue(low_value.issubset(positions))
+        self.assertLess(max(positions[path] for path in high_value), min(positions[path] for path in low_value))
+        self.assertNotIn("/search", fetched)
+
+    def test_link_relevance_scores_prioritize_content_and_pagination(self):
+        score = site_scraper.crawl_link_relevance
+
+        self.assertGreater(score("https://example.test/products/shoe"), score("https://example.test/tags/shoes"))
+        self.assertGreater(score("https://example.test/catalog?page=2", "Next page", is_next=True),
+                           score("https://example.test/help", "Help"))
+        self.assertGreater(score("https://example.test/articles/story"), score("https://example.test/terms"))
+
+    def test_frontier_upgrades_a_queued_url_when_it_is_rediscovered_as_relevant(self):
+        frontier = site_scraper.CrawlFrontier()
+        frontier.add("https://example.test/help", 1)
+        frontier.add("https://example.test/target", 2)
+        frontier.raise_priority("https://example.test/help", 10)
+
+        self.assertEqual(frontier.popleft(), "https://example.test/help")
+        self.assertEqual(frontier.popleft(), "https://example.test/target")
+        self.assertFalse(frontier)
+
+    def test_checkpoint_restores_frontier_scores_and_fifo_ties(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            path = str(Path(tmp) / "crawl.json")
+            start = "https://example.test/"
+            frontier = site_scraper.CrawlFrontier()
+            frontier.add("https://example.test/help", 1)
+            frontier.add("https://example.test/products/shoe", 10)
+            frontier.add("https://example.test/articles/story", 10)
+            site_scraper._write_checkpoint(
+                path, site_scraper.SiteData(start, pages=[site_scraper.PageData(start)]),
+                frontier, set(), {},
+            )
+
+            restored = site_scraper._load_checkpoint(path, start, {})
+
+            self.assertIsNotNone(restored)
+            self.assertEqual(
+                list(restored[1]),
+                ["https://example.test/products/shoe", "https://example.test/articles/story",
+                 "https://example.test/help"],
+            )
+
+    def test_old_string_queue_checkpoints_still_load(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp) / "crawl.json"
+            start = "https://example.test/"
+            site_scraper._write_checkpoint(
+                str(path), site_scraper.SiteData(start), ["https://example.test/help",
+                                                          "https://example.test/products/shoe"],
+                set(), {},
+            )
+            payload = json.loads(path.read_text(encoding="utf-8"))
+            payload.pop("frontier_scores")
+            path.write_text(json.dumps(payload), encoding="utf-8")
+
+            restored = site_scraper._load_checkpoint(str(path), start, {})
+
+            self.assertIsNotNone(restored)
+            self.assertEqual(restored[1].popleft(), "https://example.test/products/shoe")
 
 
 class ConditionalRequestTests(unittest.TestCase):

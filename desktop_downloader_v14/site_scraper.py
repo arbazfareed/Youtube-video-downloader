@@ -22,6 +22,7 @@ import copy
 import csv
 import email.utils
 import hashlib
+import heapq
 import io
 import ipaddress
 import json
@@ -35,12 +36,12 @@ import tempfile
 import time
 import weakref
 import xml.etree.ElementTree as ET
-from collections import Counter, deque
+from collections import Counter
 from dataclasses import asdict, dataclass, field, replace
 from datetime import datetime, timezone
-from typing import Callable
+from typing import Callable, Iterable, Iterator
 from html import unescape
-from urllib.parse import urldefrag, unquote, urljoin, urlsplit
+from urllib.parse import parse_qsl, urldefrag, unquote, urljoin, urlsplit
 
 import requests
 import urllib3
@@ -2444,6 +2445,123 @@ def _same_site(a: str, b: str) -> bool:
     return urlsplit(a).netloc.casefold().removeprefix("www.") == urlsplit(b).netloc.casefold().removeprefix("www.")
 
 
+_CRAWL_CONTENT_PATH_TERMS = {
+    "article", "articles", "blog", "blogs", "news", "story", "stories", "guide", "guides",
+    "review", "reviews", "product", "products", "item", "items", "listing", "listings",
+    "table", "tables", "data", "dataset", "datasets", "spec", "specs", "specification",
+    "specifications", "catalog", "catalogue",
+}
+_CRAWL_LOW_VALUE_PATH_TERMS = {
+    "login", "log-in", "signin", "sign-in", "signup", "sign-up", "register", "account",
+    "accounts", "tag", "tags", "search", "help", "support", "contact", "privacy", "terms",
+    "legal", "cookies", "settings",
+}
+_CRAWL_LOW_VALUE_QUERY_TERMS = {"q", "query", "search", "tag", "tags", "sort", "filter"}
+_CRAWL_PAGINATION_LABEL = re.compile(
+    r"\b(?:next|older|load more|show more|page\s*\d+)\b|[›»→]", re.I
+)
+
+
+def crawl_link_relevance(url: str, link_text: str = "", *, is_next: bool = False) -> int:
+    """Score discovered links so useful public content is crawled before utility pages."""
+    try:
+        parts = urlsplit(url)
+    except ValueError:
+        return -10
+    path_terms = {
+        token.casefold()
+        for segment in unquote(parts.path).split("/")
+        if segment
+        for token in re.findall(r"[a-z0-9]+", segment.casefold())
+    }
+    label_terms = set(re.findall(r"[a-z0-9]+", unquote(link_text).casefold()))
+    score = 20 if is_next or _CRAWL_PAGINATION_LABEL.search(link_text) else 0
+
+    for term in path_terms & _CRAWL_CONTENT_PATH_TERMS:
+        score += 12 if term in {"product", "products", "item", "items"} else 10
+    score += 4 * len(label_terms & _CRAWL_CONTENT_PATH_TERMS)
+
+    query_terms = {
+        token.casefold()
+        for key, value in parse_qsl(parts.query, keep_blank_values=False)
+        for token in re.findall(r"[a-z0-9]+", f"{key} {value}")
+    }
+    if path_terms & {"page", "pagination", "paged"} or query_terms & {
+        "page", "paged", "offset", "cursor"
+    }:
+        score += 8
+
+    score -= 14 * len(path_terms & _CRAWL_LOW_VALUE_PATH_TERMS)
+    score -= 10 * len(query_terms & _CRAWL_LOW_VALUE_QUERY_TERMS)
+    score -= 3 * len(label_terms & {"help", "support", "contact", "privacy", "terms", "legal"})
+    return score
+
+
+class CrawlFrontier:
+    """Stable max-priority queue that preserves URL/score pairs in checkpoints."""
+
+    def __init__(self, urls: Iterable[str] = (), scores: dict[str, int] | None = None):
+        self._heap: list[tuple[int, int, str]] = []
+        self._active: dict[str, tuple[int, int, str]] = {}
+        self._sequence = 0
+        for url in urls:
+            self.add(url, (scores or {}).get(url))
+
+    def __bool__(self) -> bool:
+        return bool(self._active)
+
+    def __len__(self) -> int:
+        return len(self._active)
+
+    def __iter__(self) -> Iterator[str]:
+        return (entry[2] for entry in sorted(self._active.values()))
+
+    def add(self, url: str, score: int | None = None) -> bool:
+        if url in self._active:
+            return False
+        priority = crawl_link_relevance(url) if score is None else score
+        entry = (-priority, self._sequence, url)
+        self._sequence += 1
+        self._active[url] = entry
+        heapq.heappush(self._heap, entry)
+        return True
+
+    def raise_priority(self, url: str, score: int) -> None:
+        current = self._active.get(url)
+        if current is not None and score > -current[0]:
+            del self._active[url]
+            self.add(url, score)
+
+    def append(self, url: str) -> None:
+        self.add(url)
+
+    def appendleft(self, url: str) -> None:
+        highest = max((-entry[0] for entry in self._active.values()), default=0)
+        self.add(url, highest + 1)
+
+    def extend(self, urls: Iterable[str]) -> None:
+        for url in urls:
+            self.append(url)
+
+    def extend_fifo(self, urls: Iterable[str], *, after_existing: bool = False) -> None:
+        """Add URLs in order, optionally placing them behind the existing frontier."""
+        current_scores = [-entry[0] for entry in self._active.values()]
+        score = min(current_scores, default=0) - 1 if after_existing else max(current_scores, default=0) + 1
+        for url in urls:
+            self.add(url, score)
+
+    def popleft(self) -> str:
+        while self._heap:
+            entry = heapq.heappop(self._heap)
+            if self._active.get(entry[2]) == entry:
+                del self._active[entry[2]]
+                return entry[2]
+        raise IndexError("pop from an empty crawl frontier")
+
+    def checkpoint_scores(self) -> dict[str, int]:
+        return {url: -entry[0] for url, entry in self._active.items()}
+
+
 def merge_datasets(pages: list[PageData]) -> list[Dataset]:
     """Combine tables with the same columns from different pages, dropping repeated rows."""
     merged: dict[tuple, Dataset] = {}
@@ -2525,16 +2643,26 @@ def _checkpoint_config(*, follow: str, max_pages: int, render_js: bool, fetcher:
     }
 
 
-def _checkpoint_payload(site: SiteData, queue: deque[str], seen: set[str], config: dict) -> dict:
+def _checkpoint_payload(
+    site: SiteData, queue: CrawlFrontier | Iterable[str], seen: set[str], config: dict,
+) -> dict:
+    queue_items = list(queue)
     return {
         "version": 1, "config": config, "start_url": site.start_url,
         "fetched_at": site.fetched_at, "notes": site.notes,
         "pages": [asdict(page) for page in site.pages],
-        "queue": list(queue), "seen": sorted(seen), "failures": list(site.failures),
+        "queue": queue_items,
+        "frontier_scores": (
+            queue.checkpoint_scores() if isinstance(queue, CrawlFrontier)
+            else {address: crawl_link_relevance(address) for address in queue_items}
+        ),
+        "seen": sorted(seen), "failures": list(site.failures),
     }
 
 
-def _write_checkpoint(path: str, site: SiteData, queue: deque[str], seen: set[str], config: dict) -> None:
+def _write_checkpoint(
+    path: str, site: SiteData, queue: CrawlFrontier | Iterable[str], seen: set[str], config: dict,
+) -> None:
     """Atomically persist completed pages and the remaining frontier."""
     directory = os.path.dirname(os.path.abspath(path))
     os.makedirs(directory, exist_ok=True)
@@ -2566,7 +2694,9 @@ def _remove_checkpoint(path: str) -> None:
         pass
 
 
-def _save_checkpoint(path: str | None, site: SiteData, queue: deque[str], seen: set[str], config: dict) -> None:
+def _save_checkpoint(
+    path: str | None, site: SiteData, queue: CrawlFrontier | Iterable[str], seen: set[str], config: dict,
+) -> None:
     """Only a crawl that already has pages is worth resuming; otherwise leave nothing behind."""
     if not path:
         return
@@ -2576,7 +2706,7 @@ def _save_checkpoint(path: str | None, site: SiteData, queue: deque[str], seen: 
         _remove_checkpoint(path)
 
 
-def _load_checkpoint(path: str, url: str, config: dict) -> tuple[SiteData, deque[str], set[str]] | None:
+def _load_checkpoint(path: str, url: str, config: dict) -> tuple[SiteData, CrawlFrontier, set[str]] | None:
     try:
         if os.path.getsize(path) > MAX_CHECKPOINT_BYTES:
             return None
@@ -2597,11 +2727,18 @@ def _load_checkpoint(path: str, url: str, config: dict) -> tuple[SiteData, deque
                 or not isinstance(seen_items, list) or not all(isinstance(item, str) for item in seen_items)
                 or len(pages) > MAX_SITE_PAGES):
             return None
+        raw_scores = payload.get("frontier_scores", {})
+        if not isinstance(raw_scores, dict):
+            return None
+        frontier_scores = {
+            item: score for item, score in raw_scores.items()
+            if item in queue_items and isinstance(score, int) and not isinstance(score, bool)
+        }
         notes = [n for n in payload.get("notes", []) if not str(n).startswith("Scraping was cancelled")]
         failures = [f for f in payload.get("failures", []) if isinstance(f, dict)]
         site = SiteData(url, pages=pages, notes=notes, failures=failures,
                         fetched_at=str(payload.get("fetched_at") or ""))
-        return site, deque(queue_items), set(seen_items)
+        return site, CrawlFrontier(queue_items, frontier_scores), set(seen_items)
     except (OSError, ValueError, TypeError, KeyError, AttributeError):
         return None
 
@@ -2714,23 +2851,32 @@ def scrape(
     restored = _load_checkpoint(checkpoint_path, url, checkpoint_config) if checkpoint_path else None
     if restored is None:
         site = SiteData(url, fetched_at=datetime.now(timezone.utc).isoformat(timespec="seconds"))
-        queue: deque[str] = deque([url])
+        queue = CrawlFrontier([url])
         seen: set[str] = set()
     else:
         site, queue, seen = restored
     keys: set[str] = {site_discovery.site_key(u) for u in (*seen, *queue)}
+    queued_by_key = {site_discovery.site_key(address): address for address in queue}
     read_keys: set[str] = {site_discovery.site_key(p.final_url or p.url) for p in site.pages}
     sitemap_done = bool(site.pages)
 
-    def enqueue(target: str) -> None:
+    def enqueue(target: str, link_text: str = "", *, is_next: bool = False) -> None:
         if (not _same_site(url, target) or _SKIP_LINK_EXT.search(urlsplit(target).path)
-                or site_discovery.is_noise_url(target) or len(queue) >= MAX_QUEUED_URLS):
+                or site_discovery.is_noise_url(target)):
             return
         key = site_discovery.site_key(target)
+        score = crawl_link_relevance(target, link_text, is_next=is_next)
         if key in keys:
+            queued = queued_by_key.get(key)
+            if queued:
+                queue.raise_priority(queued, score)
+            return
+        if len(queue) >= MAX_QUEUED_URLS:
             return
         keys.add(key)
-        queue.append(site_discovery.normalize_url(target))
+        normalized = site_discovery.normalize_url(target)
+        queue.add(normalized, score)
+        queued_by_key[key] = normalized
 
     platform = ""
     started_at = time.monotonic()
@@ -2764,9 +2910,10 @@ def scrape(
             except ScrapeError:
                 site.notes.append("Stopped before every page was read.")
                 break
-            queue.extend(deferred)
+            queue.extend_fifo(deferred)
             for address in deferred:
                 seen.discard(address)
+                queued_by_key[site_discovery.site_key(address)] = address
             retried.update(deferred)
             deferred.clear()
         if time.monotonic() - started_at >= time_budget:
@@ -2776,6 +2923,9 @@ def scrape(
             site.notes.append("Stopped before every page was read.")
             break
         current = queue.popleft()
+        current_key = site_discovery.site_key(current)
+        if queued_by_key.get(current_key) == current:
+            del queued_by_key[current_key]
         if current in seen:
             continue
         seen.add(current)
@@ -2820,12 +2970,14 @@ def scrape(
         except ScrapeError as error:
             if error.reason == "cancelled":
                 queue.appendleft(current)
+                queued_by_key[current_key] = current
                 seen.discard(current)              # not read yet: a resumed crawl must fetch it
                 site.notes.append("Scraping was cancelled. Results already collected were kept; no incomplete page was added.")
                 _save_checkpoint(checkpoint_path, site, queue, seen, checkpoint_config)
                 break
             if error.reason == "crawl_budget" and site.pages:
                 queue.appendleft(current)           # not read: one clear stop instead of a failure for every page left
+                queued_by_key[current_key] = current
                 seen.discard(current)
                 site.notes.append(
                     f"Stopped after {len(site.pages)} pages: the crawl reached its "
@@ -2854,10 +3006,15 @@ def scrape(
             platform = site_platforms.detect(text)
         if follow == "next" and page.next_url and page.next_url not in seen and _same_site(url, page.next_url):
             queue.append(page.next_url)
+            queued_by_key[site_discovery.site_key(page.next_url)] = page.next_url
         elif follow == "site":
+            next_key = site_discovery.site_key(page.next_url) if page.next_url else ""
             for link in page.links:
                 if link["type"] == "internal":
-                    enqueue(link["url"])
+                    link_key = site_discovery.site_key(link["url"])
+                    enqueue(link["url"], link.get("text", ""), is_next=link_key == next_key)
+            if page.next_url:
+                enqueue(page.next_url, "Next page", is_next=True)
             if use_sitemap and not sitemap_done:
                 sitemap_done = True
                 report("Looking for the site's sitemap…")
@@ -2869,7 +3026,9 @@ def scrape(
         if checkpoint_path and (len(site.pages) - last_checkpoint["pages"] >= max(CHECKPOINT_EVERY_PAGES, len(site.pages) // 10)
                                 or time.monotonic() - last_checkpoint["at"] >= CHECKPOINT_EVERY_SECONDS
                                 or len(site.pages) <= 1):
-            _write_checkpoint(checkpoint_path, site, deque([*queue, *deferred]), seen - set(deferred), checkpoint_config)
+            pending = CrawlFrontier(queue, queue.checkpoint_scores())
+            pending.extend_fifo(deferred, after_existing=True)
+            _write_checkpoint(checkpoint_path, site, pending, seen - set(deferred), checkpoint_config)
             last_checkpoint.update(pages=len(site.pages), at=time.monotonic())
         if queue and len(site.pages) < max_pages:
             pause = fetcher.pause_for(final_url, delay)

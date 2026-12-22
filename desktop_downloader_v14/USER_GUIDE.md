@@ -234,6 +234,7 @@ When you choose "other pages of the same website", the app now:
 
 - reads the site's **sitemap** (from `robots.txt` or `/sitemap.xml`) and adds pages that nothing links to;
 - treats `/page`, `/page/`, `/page?utm_source=…` and `#section` links as **one page**, and removes tracking parameters before asking the site;
+- ranks discovered links so product, article, data/table and next-page links are fetched before lower-value utility pages; lower-priority links remain eligible if the crawl has room;
 - skips **sorted or filtered views** (`?sort=`, `?filter…`, `?orderby=`), carts, logins, accounts, feeds, and endless-path traps;
 - drops a page that says (`rel=canonical`) it is just another address of a page it already read.
 
