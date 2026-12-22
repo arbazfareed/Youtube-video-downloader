@@ -145,7 +145,7 @@ class SiteDataMixin:
             variable=clean).grid(row=18, column=0, sticky="w", pady=(6, 0))
         feeds = tk.BooleanVar(value=True)
         ttk.Checkbutton(
-            body, text=self._t("Use the site's public data feed when it has one (Shopify, WooCommerce, WordPress)"),
+            body, text=self._t("Use public feeds (RSS/Atom, Shopify, WooCommerce, WordPress)"),
             variable=feeds).grid(row=19, column=0, sticky="w", pady=(2, 0))
         rules_state = {"text": "", "only": False}
         rules_label = tk.StringVar(value="")

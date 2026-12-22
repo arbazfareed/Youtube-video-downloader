@@ -131,6 +131,14 @@ _FIELD_LABELS = (
     "rating", "reviews", "views", "duration",
     "size", "year", "status", "publisher", "source", "model", "color", "discount", "score", "comments", "age", "user",
 )
+_SPEC_KEY_VALUE_LABELS = {
+    "brand", "manufacturer", "model", "product type", "sku", "upc", "ean", "isbn", "mpn",
+    "price", "regular price", "sale price", "currency", "material", "color", "colour", "size",
+    "dimensions", "weight", "height", "width", "depth", "capacity", "memory", "ram", "storage",
+    "disk", "display", "screen", "screen size", "resolution", "processor", "cpu", "operating system",
+    "battery", "connectivity", "ports", "warranty", "condition", "availability", "stock", "rating",
+    "release date", "country of origin", "energy rating", "voltage", "frequency",
+}
 
 
 def iter_arrived(response, size: int = 65536):
@@ -396,6 +404,30 @@ def _span(cell: Tag, name: str, limit: int) -> int:
         return 1
 
 
+def _is_key_value_row(cells: list[Tag], *, spec_table: bool = False) -> bool:
+    if len(cells) != 2 or cells[1].name not in {"td", "th"}:
+        return False
+    label = _clean(cells[0].get_text(" ", strip=True))
+    if not label:
+        return False
+    if cells[0].name == "th" and cells[1].name == "td":
+        return True
+    semantic_values = []
+    for attr in ("class", "id"):
+        value = cells[0].get(attr) or []
+        semantic_values.extend([value] if isinstance(value, str) else value)
+    semantic_tokens = {
+        token for value in semantic_values for token in re.findall(r"[a-z0-9]+", str(value).casefold())
+    }
+    if semantic_tokens & {"field", "key", "label", "parameter", "property", "spec", "term"}:
+        return True
+    if spec_table and cells[0].find(["b", "strong"]):
+        return True
+    normalized = re.sub(r"\s*\([^)]*\)\s*$", "", label.casefold())
+    normalized = re.sub(r"[^a-z0-9]+", " ", normalized).strip()
+    return normalized in _SPEC_KEY_VALUE_LABELS
+
+
 def _table_rows(table: Tag) -> list[tuple[list[str], bool, int]]:
     """Rows of text.  A cell that spans several rows or columns is repeated / padded so every value
     stays under the right heading (a rowspan used to shift the rest of the row to the left)."""
@@ -447,12 +479,21 @@ def extract_tables(soup: BeautifulSoup) -> list[Dataset]:
         width = max(len(r) for r, _, _ in rows)
         if width < 2:
             continue
+        table_tokens = set()
+        for attr in ("class", "id"):
+            value = table.get(attr) or []
+            table_tokens.update(
+                token
+                for raw in ([value] if isinstance(value, str) else value)
+                for token in re.findall(r"[a-z0-9]+", str(raw).casefold())
+            )
+        spec_table = bool(table_tokens & {"spec", "specs", "specification", "specifications", "technical"})
         key_value_rows = []
         for row in table.find_all("tr"):
             if row.find_parent("table") is not table:
                 continue
             cells = row.find_all(["th", "td"], recursive=False)
-            if len(cells) != 2 or cells[0].name != "th" or cells[1].name != "td":
+            if not _is_key_value_row(cells, spec_table=spec_table):
                 key_value_rows = []
                 break
             key_value_rows.append([
@@ -570,7 +611,7 @@ def _item_record(element: Tag, base: str) -> dict[str, str]:
             continue
         for label in _FIELD_LABELS:
             matches = label in class_tokens or label == "stock" and "instock" in class_tokens
-            if label == "color" and "price" in class_tokens:
+            if label == "color" and "price" in class_tokens and _PRICE.fullmatch(value):
                 matches = False
             if matches and label not in record:
                 record[label] = value
@@ -1728,6 +1769,30 @@ def _xml_feed_root(text: str) -> ET.Element | None:
     return root if _xml_local_name(root.tag) in {"rss", "feed", "rdf"} else None
 
 
+def _discover_xml_feed_urls(html: str, base: str) -> list[str]:
+    soup = BeautifulSoup(html, "html.parser")
+    feed_types = {"application/atom+xml", "application/rss+xml", "application/rdf+xml"}
+    feeds = []
+    seen = set()
+    for link in soup.find_all("link", href=True):
+        rel = link.get("rel", [])
+        rel_values = rel.split() if isinstance(rel, str) else rel
+        rel_tokens = {str(token).casefold() for token in rel_values}
+        content_type = str(link.get("type") or "").split(";", 1)[0].strip().casefold()
+        if "alternate" not in rel_tokens or content_type not in feed_types:
+            continue
+        target = _absolute(base, str(link.get("href") or ""))
+        if not target or not _same_site(base, target):
+            continue
+        key = site_discovery.site_key(target)
+        if key not in seen:
+            seen.add(key)
+            feeds.append(target)
+        if len(feeds) >= 3:
+            break
+    return feeds
+
+
 def _xml_child(element: ET.Element, names: set[str]) -> ET.Element | None:
     return next((child for child in element if _xml_local_name(child.tag) in names), None)
 
@@ -2704,6 +2769,25 @@ def pages_overview(pages: list[PageData]) -> Dataset:
           site_soft404.LABELS.get(p.soft_failure, ""), " ".join(p.notes)] for p in pages])
 
 
+def _read_discovered_xml_feed(
+    fetcher: Fetcher, address: str, delay: float, report: Callable[[str], None],
+) -> tuple[PageData | None, str]:
+    report(f"Reading discovered RSS/Atom feed: {address}")
+    try:
+        fetcher.wait(fetcher.pause_for(address, delay))
+        final_url, status, content_type, text = fetcher.get(address)
+        page = _page_from_response(final_url, status, content_type, text)
+    except RobotsDisallowed:
+        return None, f"Skipped the discovered feed because robots.txt disallows it: {address}"
+    except ScrapeError as error:
+        if error.reason == "cancelled":
+            return None, "Feed reading was cancelled; page results were kept."
+        return None, f"Could not read the discovered feed {address}: {error}"
+    if page.meta.get("feed:type") not in {"RSS", "Atom"}:
+        return None, f"The discovered feed link did not contain RSS/Atom data: {address}"
+    return page, ""
+
+
 def _checkpoint_headers_fingerprint(headers) -> str:
     """Fingerprint request headers without writing credentials into checkpoint files."""
     items = headers.items() if hasattr(headers, "items") else ()
@@ -2970,6 +3054,7 @@ def scrape(
         queued_by_key[key] = normalized
 
     platform = ""
+    discovered_feed_urls: list[str] = []
     started_at = time.monotonic()
     time_budget = min(MAX_CRAWL_SECONDS_LARGE, max(MAX_CRAWL_SECONDS, max_pages * CRAWL_SECONDS_PER_PAGE))
     last_checkpoint = {"pages": len(site.pages), "at": time.monotonic()}
@@ -3092,6 +3177,8 @@ def scrape(
             continue                                  # same page under another address
         read_keys.update({final_key, canonical_key})
         site.pages.append(page)
+        if use_feeds and follow != "none" and len(site.pages) == 1:
+            discovered_feed_urls = _discover_xml_feed_urls(text, final_url)
         if use_feeds and not platform and len(site.pages) == 1:
             import site_platforms
             platform = site_platforms.detect(text)
@@ -3154,6 +3241,31 @@ def scrape(
         feed_tables, feed_notes = site_platforms.read_feed(fetcher, platform, url, delay, report)
         site.datasets = feed_tables + site.datasets
         site.notes.extend(feed_notes)
+    elif use_feeds and discovered_feed_urls and follow != "none" and not (cancelled and cancelled()):
+        for address in discovered_feed_urls:
+            feed_page, feed_note = _read_discovered_xml_feed(fetcher, address, delay, report)
+            if feed_note:
+                site.notes.append(feed_note)
+                if cancelled and cancelled():
+                    break
+                continue
+            if feed_page is None:
+                continue
+            site.datasets = feed_page.datasets + site.datasets
+            site.notes.extend(feed_page.notes)
+            if site.pages:
+                known_links = {link.get("url", "") for link in site.pages[0].links}
+                for link in feed_page.links:
+                    if len(site.pages[0].links) >= MAX_LINKS:
+                        break
+                    if link.get("url") and link["url"] not in known_links:
+                        site.pages[0].links.append(link)
+                        known_links.add(link["url"])
+            item_count = sum(len(dataset.rows) for dataset in feed_page.datasets)
+            site.notes.append(
+                f"Discovered and read the site's {feed_page.meta['feed:type']} feed "
+                f"({item_count} item(s)).")
+            break
     if checkpoint_path:
         if queue:
             _save_checkpoint(checkpoint_path, site, queue, seen, checkpoint_config)

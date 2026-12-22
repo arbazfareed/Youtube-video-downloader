@@ -884,7 +884,7 @@ TRANSLATIONS.update({
 
 
 TRANSLATIONS.update({
-    "Use the site's public data feed when it has one (Shopify, WooCommerce, WordPress)": {'es': 'Usar el feed de datos público del sitio si lo tiene (Shopify, WooCommerce, WordPress)', 'ur': 'سائٹ کی عوامی ڈیٹا فیڈ استعمال کریں اگر ہو (Shopify, WooCommerce, WordPress)', 'ar': 'استخدم خلاصة بيانات الموقع العامة إن وُجدت (Shopify وWooCommerce وWordPress)', 'hi': 'साइट की सार्वजनिक डेटा फ़ीड इस्तेमाल करें, अगर हो (Shopify, WooCommerce, WordPress)', 'bn': 'সাইটের পাবলিক ডেটা ফিড ব্যবহার করুন, থাকলে (Shopify, WooCommerce, WordPress)'},
+    "Use public feeds (RSS/Atom, Shopify, WooCommerce, WordPress)": {'es': 'Usar feeds públicos (RSS/Atom, Shopify, WooCommerce, WordPress)', 'ur': 'عوامی فیڈز استعمال کریں (RSS/Atom, Shopify, WooCommerce, WordPress)', 'ar': 'استخدم الخلاصات العامة (RSS/Atom وShopify وWooCommerce وWordPress)', 'hi': 'सार्वजनिक फ़ीड इस्तेमाल करें (RSS/Atom, Shopify, WooCommerce, WordPress)', 'bn': 'পাবলিক ফিড ব্যবহার করুন (RSS/Atom, Shopify, WooCommerce, WordPress)'},
 })
 
 
