@@ -176,6 +176,26 @@ The license is stored locally in the app's settings database. Use **Remove
 license** to deactivate it on that computer. No sign-in, password, or network
 license call is required.
 
+## Private administrator dashboard
+
+The application administrator can run a private dashboard on their own computer
+or a private server. It keeps customer names, device IDs, signed license codes,
+expiry dates, feature entitlements, revocation state, activation counts, and
+an audit log in a separate SQLite database. It is separate from the customer's
+download history.
+
+Start by running `python tools/admin_dashboard.py setup`, choose an administrator
+password of at least 12 characters, and configure the Ed25519 private key used
+to sign licenses. Start the dashboard with
+`python tools/admin_dashboard.py run --host 127.0.0.1 --port 8091`. Use
+`http://127.0.0.1:8091/admin` only when it is running on your computer, or place
+it behind a VPN/HTTPS proxy for trusted remote access.
+
+The dashboard can add customers, issue or renew licenses for a customer's device
+ID, revoke a license, view a signed code, and inspect audit events. Do not place
+the private key or the dashboard database in the public repository or desktop
+application package. Customer license activation does not require network access.
+
 ## Where to get help
 
 For installation and troubleshooting, follow [SETUP.md](./SETUP.md). For

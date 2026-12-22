@@ -11,6 +11,7 @@ import uuid
 from dataclasses import dataclass
 from datetime import date, datetime, timezone
 from pathlib import Path
+from urllib import request
 
 from cryptography.exceptions import InvalidSignature
 from cryptography.hazmat.primitives import serialization
@@ -272,6 +273,30 @@ def activate_license(
     if not status.valid:
         return status
     history.set_setting(LICENSE_SETTING_KEY, "".join(str(code).split()))
+    activation_url = os.environ.get("SMART_DOWNLOADER_LICENSE_ACTIVATION_URL", "").strip()
+    activation_token = os.environ.get("SMART_DOWNLOADER_LICENSE_ACTIVATION_TOKEN", "").strip()
+    if activation_url and activation_token:
+        try:
+            body = json.dumps({
+                "code": "".join(str(code).split()),
+                "device_id": status.device_id,
+            }).encode("utf-8")
+            report = request.Request(
+                activation_url,
+                data=body,
+                headers={
+                    "Content-Type": "application/json",
+                    "X-Admin-Token": activation_token,
+                    "User-Agent": "SmartDownloader14-License",
+                },
+                method="POST",
+            )
+            with request.urlopen(report, timeout=3):
+                pass
+        except Exception:
+            # Activation remains fully usable offline. Reporting to an optional
+            # private dashboard is best-effort and must not change license validity.
+            pass
     return status
 
 

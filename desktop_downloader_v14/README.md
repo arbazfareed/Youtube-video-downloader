@@ -409,6 +409,20 @@ would need a separate application and platform-specific packaging.
   optional feature entitlements. The private issuer command is
   `python tools/license_admin.py`; keep its private key outside the source
   repository and never put private keys in packaged app files.
+- **Private license administration dashboard:** Run
+  `python tools/admin_dashboard.py setup` once to create the local administrator,
+  then `python tools/admin_dashboard.py run --host 127.0.0.1 --port 8091`.
+  The private dashboard manages customers, signed licenses, expiry/renewal,
+  revocation, activation counts, and audit records using a separate SQLite
+  database. Keep the dashboard on localhost or behind a VPN/HTTPS reverse proxy;
+  it is not designed to be publicly exposed. Set
+  `SMART_DOWNLOADER_LICENSE_PRIVATE_KEY` to the Ed25519 private PEM used with
+  the public key embedded in the app. Set
+  `SMART_DOWNLOADER_ADMIN_ACTIVATION_TOKEN` and use the matching
+  `SMART_DOWNLOADER_LICENSE_ACTIVATION_URL` and
+  `SMART_DOWNLOADER_LICENSE_ACTIVATION_TOKEN` app environment variables to
+  report successful activations to the dashboard. Activation remains offline;
+  dashboard reporting is optional and best-effort.
 - **History:** Use the **History** menu to hide, restore, and clear finished
   downloads without deleting their saved records.
 - **Persistent history:** Entries are saved in the app's local
