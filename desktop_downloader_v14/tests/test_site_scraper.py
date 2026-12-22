@@ -602,6 +602,10 @@ class NetworkTests(unittest.TestCase):
 
     def test_export_writes_every_format(self):
         site = site_scraper.scrape(self.base + "/shop", follow="next", max_pages=2, delay=0)
+        coverage = next(dataset for dataset in site.datasets if dataset.kind == "audit")
+        outcomes = {row[2]: row for row in coverage.rows}
+        self.assertEqual(outcomes[self.base + "/page2"][4], "Fetched")
+        self.assertEqual(outcomes[self.base + "/p/1"][4], "Not attempted")
         with tempfile.TemporaryDirectory() as tmp:
             folder, files = site_export.export_site(site, Path(tmp), ("xlsx", "csv", "json", "md", "sqlite"))
             names = {f.name for f in files}
@@ -628,6 +632,7 @@ class NetworkTests(unittest.TestCase):
             self.assertIn("Page details", workbook.sheetnames)
             self.assertIn("Headings", workbook.sheetnames)
             self.assertIn("Text blocks", workbook.sheetnames)
+            self.assertIn("Crawl coverage", workbook.sheetnames)
             sheet = workbook[[n for n in workbook.sheetnames if n.startswith("Items")][0]]
             self.assertEqual(sheet.max_row, 9)
             self.assertEqual(sheet["A2"].value, "Alpha 14")

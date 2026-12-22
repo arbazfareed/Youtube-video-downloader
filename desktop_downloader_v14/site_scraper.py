@@ -73,6 +73,7 @@ MAX_TEXT_CHARS = 200_000
 MAX_LINKS = 2000
 MAX_IMAGES = 1000
 MAX_ROWS = 50_000
+MAX_COVERAGE_LINKS = 50_000
 MAX_SITE_PAGES = 10000
 CRAWL_SECONDS_PER_PAGE = 2.5                 # time budget grows with the page limit
 MAX_CRAWL_SECONDS_LARGE = 10800.0
@@ -2769,6 +2770,71 @@ def pages_overview(pages: list[PageData]) -> Dataset:
           site_soft404.LABELS.get(p.soft_failure, ""), " ".join(p.notes)] for p in pages])
 
 
+def crawl_coverage_dataset(site: SiteData) -> Dataset | None:
+    """Summarize outcomes for discovered links without making additional requests."""
+    if not site.pages:
+        return None
+
+    def key_for(address: str) -> str:
+        try:
+            return site_discovery.site_key(address) if address else ""
+        except ValueError:
+            return ""
+
+    fetched_pages: dict[str, PageData] = {}
+    for page in site.pages:
+        for address in (page.url, page.final_url, page.meta.get("canonical", "")):
+            key = key_for(address)
+            if key:
+                fetched_pages.setdefault(key, page)
+    failures: dict[str, dict] = {
+        key: failure
+        for failure in site.failures
+        if (key := key_for(str(failure.get("url", ""))))
+    }
+
+    headers = ["Source page", "Link text", "Target URL", "Scope", "Crawl status", "HTTP status", "Details"]
+    rows = []
+    seen: set[tuple[str, str]] = set()
+    for page in site.pages:
+        source = page.final_url or page.url
+        for link in page.links:
+            target = str(link.get("url", "")).strip()
+            if not target:
+                continue
+            identity = (source, target)
+            if identity in seen:
+                continue
+            seen.add(identity)
+            is_internal = link.get("type") == "internal"
+            scope = "Internal" if is_internal else "External"
+            status, http_status, details = "Not attempted", "", "Not fetched during this crawl."
+            if not is_internal:
+                status, details = "Not checked", "External links are not probed."
+            else:
+                key = key_for(target)
+                fetched = fetched_pages.get(key)
+                failure = failures.get(key)
+                if fetched:
+                    status, http_status = "Fetched", str(fetched.status)
+                    details = site_soft404.LABELS.get(fetched.soft_failure, fetched.soft_failure)
+                elif failure:
+                    status = "Failed"
+                    details = ": ".join(filter(None, (
+                        str(failure.get("reason", "")), str(failure.get("message", "")),
+                    )))
+            rows.append([
+                source, str(link.get("text", "")), target, scope, status, http_status, details,
+            ])
+            if len(rows) >= MAX_COVERAGE_LINKS:
+                break
+        if len(rows) >= MAX_COVERAGE_LINKS:
+            break
+    if not rows:
+        return None
+    return Dataset("Crawl coverage", "audit", headers, rows, site.start_url)
+
+
 def _read_discovered_xml_feed(
     fetcher: Fetcher, address: str, delay: float, report: Callable[[str], None],
 ) -> tuple[PageData | None, str]:
@@ -3276,6 +3342,9 @@ def scrape(
         site_clean.clean_site(site)
     if len(site.pages) > 1:
         site.datasets.insert(0, pages_overview(site.pages))
+    coverage = crawl_coverage_dataset(site)
+    if coverage is not None:
+        site.datasets.append(coverage)
     for page in site.pages[:1]:
         site.notes.extend(page.notes)
     if len(site.pages) > 1:
