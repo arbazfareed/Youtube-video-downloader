@@ -379,9 +379,10 @@ would need a separate application and platform-specific packaging.
   page content and public form labels/choices into the selected formats and
   always respects the site's `robots.txt`. Form exports include field names,
   types, required flags, placeholders, and select choices; submitted/default
-  values and password forms are not collected. Site profiles are matched to a
-  host; reusable extraction templates can be applied to other sites. Both save
-  extraction rules and related page settings locally.
+  values and password forms are not collected. Word (.docx) reports organize
+  page text and extracted tables. Site profiles are matched to a host; reusable
+  extraction templates can be applied to other sites. Both save extraction
+  rules and related page settings locally.
 - **Scheduled website re-checks:** A repeated scrape normally runs only while
   the app is open. On Windows, open **Scheduled…** and enable **Run repeats
   while the app is closed** to register a per-user Task Scheduler job. The
