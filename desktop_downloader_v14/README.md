@@ -423,6 +423,18 @@ would need a separate application and platform-specific packaging.
   `SMART_DOWNLOADER_LICENSE_ACTIVATION_TOKEN` app environment variables to
   report successful activations to the dashboard. Activation remains offline;
   dashboard reporting is optional and best-effort.
+- **Convert files to Markdown:** In **Tools & utilities**, select one or more
+  PDF, DOCX, XLSX, CSV/TSV, JSON/JSONL, HTML/XML, text/Markdown, or image files,
+  or ZIP/TAR/RAR/EPUB archives. The app writes a Markdown file for each readable
+  input plus a combined report in a new `markdown` folder. Direct inputs have no
+  fixed per-file size cap and are streamed where practical. Archives are never
+  executed; extraction is limited to 2,000 entries, two nested archive levels,
+  and 1 GiB expanded data. Unsupported files and conversion failures are listed
+  in the combined report. Image OCR requires the Python `pytesseract` package
+  and the separately installed Tesseract application. RAR files also need a
+  compatible external extraction tool. For website data, select **Convert
+  linked documents and images to Markdown**; website downloads retain their
+  existing 300-file and 1-GiB total safeguards.
 - **History:** Use the **History** menu to hide, restore, and clear finished
   downloads without deleting their saved records.
 - **Persistent history:** Entries are saved in the app's local

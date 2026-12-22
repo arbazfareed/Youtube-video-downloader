@@ -103,6 +103,57 @@ class AssetTests(unittest.TestCase):
         self.assertEqual(saved, [])
         self.assertIn("Unsafe", problems[0])
 
+    def test_document_links_include_structured_text_and_archive_formats(self):
+        page = site_scraper.PageData(
+            url=self.base + "/",
+            links=[
+                {"url": self.base + "/data.json", "text": "", "type": "internal"},
+                {"url": self.base + "/details.html", "text": "", "type": "internal"},
+                {"url": self.base + "/backup.tar.gz", "text": "", "type": "internal"},
+                {"url": self.base + "/report.tsv", "text": "", "type": "internal"},
+            ],
+        )
+        site = site_scraper.SiteData(self.base + "/", pages=[page])
+
+        jobs = site_assets.collect_urls(site, images=False, documents=True)
+
+        self.assertEqual(
+            jobs,
+            [
+                ("files", self.base + "/data.json"),
+                ("files", self.base + "/details.html"),
+                ("files", self.base + "/backup.tar.gz"),
+                ("files", self.base + "/report.tsv"),
+            ],
+        )
+
+    def test_links_over_the_site_asset_limit_are_reported(self):
+        page = site_scraper.PageData(
+            url=self.base + "/",
+            links=[
+                {"url": f"{self.base}/file-{index}.json", "text": "", "type": "internal"}
+                for index in range(site_assets.MAX_FILES + 1)
+            ],
+        )
+        site = site_scraper.SiteData(self.base + "/", pages=[page])
+        executor = mock.MagicMock()
+        executor.__enter__.return_value = executor
+        executor.map.return_value = [None] * site_assets.MAX_FILES
+        proxy = mock.MagicMock()
+        proxy.__enter__.return_value = proxy
+
+        with (
+            tempfile.TemporaryDirectory() as tmp,
+            mock.patch.object(site_assets, "ThreadPoolExecutor", return_value=executor),
+            mock.patch.object(site_render_proxy, "SafeProxy", return_value=proxy),
+        ):
+            saved, problems = site_assets.save_assets(
+                site, Path(tmp), images=False, documents=True,
+            )
+
+        self.assertEqual(saved, [])
+        self.assertTrue(any("1 additional asset link(s) skipped" in item for item in problems))
+
 
 if __name__ == "__main__":
     unittest.main()

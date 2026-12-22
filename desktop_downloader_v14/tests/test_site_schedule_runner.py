@@ -180,6 +180,49 @@ class SiteScheduleRunnerTests(unittest.TestCase):
         )
         write_report.assert_called_once()
 
+    def test_execute_schedule_converts_linked_assets_when_enabled(self):
+        output = Path(self.temporary.name) / "markdown-output"
+        output.mkdir()
+        asset = output / "files" / "data.json"
+        self.schedule.markdown_assets = True
+        site = SimpleNamespace(datasets=[object()], pages=[], notes=[])
+        conversion = SimpleNamespace(
+            files=[],
+            problems=[],
+            combined_file=output / "markdown" / "combined.md",
+        )
+        with (
+            mock.patch("site_schedule_runner.site_custom.parse_rules", return_value=[]),
+            mock.patch(
+                "site_schedule_runner.site_sample.checkpoint_name",
+                return_value="checkpoint.json",
+            ),
+            mock.patch(
+                "site_schedule_runner.site_scraper.load_conditional_cache",
+                return_value=({}, {}),
+            ),
+            mock.patch("site_schedule_runner.site_scraper.scrape", return_value=site),
+            mock.patch("site_schedule_runner.site_scraper.save_conditional_cache"),
+            mock.patch(
+                "site_schedule_runner.site_export.export_site",
+                return_value=(output, []),
+            ),
+            mock.patch(
+                "site_schedule_runner.site_export.site_to_dict",
+                return_value={"tables": []},
+            ),
+            mock.patch(
+                "site_schedule_runner.site_assets.save_assets",
+                return_value=([asset], []),
+            ) as save_assets,
+            mock.patch("file_markdown.convert_files", return_value=conversion) as convert,
+        ):
+            result, _snapshot = site_schedule_runner.execute_schedule(self.schedule)
+
+        save_assets.assert_called_once_with(site, output, images=True, documents=True)
+        convert.assert_called_once_with([asset], output)
+        self.assertEqual(result, "First run (nothing to compare yet)")
+
 
 class TaskSchedulerCommandTests(unittest.TestCase):
     def test_runner_command_quotes_paths_and_uses_headless_argument(self):
