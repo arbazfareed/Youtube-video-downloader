@@ -183,6 +183,52 @@ class UiMixin:
         except tk.TclError:
             pass
 
+    def _adapt_preview_player_controls(self, event=None) -> None:
+        controls = getattr(self, "preview_player_controls", None)
+        if controls is None or (event is not None and event.widget is not controls):
+            return
+        full_width = getattr(self, "_preview_controls_full_row_width", 0)
+        if full_width <= 1:
+            full_width = controls.winfo_reqwidth()
+            if full_width <= 1:
+                return
+            self._preview_controls_full_row_width = full_width
+        compact = controls.winfo_width() < full_width
+        if compact == getattr(self, "_preview_controls_compact", False):
+            return
+        self._preview_controls_compact = compact
+
+        if compact:
+            # Keep the seek/volume controls together and move secondary actions below
+            # them instead of letting the weighted slider push buttons past the card.
+            self.preview_player_back_button.grid_configure(
+                row=1, column=0, padx=(0, 6), pady=(4, 0),
+            )
+            self.preview_player_play_button.grid_configure(row=0, column=0, padx=(0, 4), pady=0)
+            self._preview_volume_icon.grid_configure(row=0, column=1, padx=(2, 0), pady=0)
+            self.preview_player_volume_slider.grid_configure(row=0, column=2, sticky="ew", pady=0)
+            self.preview_player_volume_label.grid_configure(row=0, column=3, padx=(2, 8), pady=0)
+            self.preview_player_settings_button.grid_configure(
+                row=1, column=1, padx=(0, 2), pady=(4, 0),
+            )
+            self.preview_player_fullscreen_button.grid_configure(row=1, column=2, padx=0, pady=(4, 0))
+            controls.columnconfigure(2, weight=1)
+            controls.columnconfigure(3, weight=0)
+        else:
+            self.preview_player_back_button.grid_configure(
+                row=0, column=0, padx=(0, 6), pady=0,
+            )
+            self.preview_player_play_button.grid_configure(row=0, column=1, padx=(0, 4), pady=0)
+            self._preview_volume_icon.grid_configure(row=0, column=2, padx=(2, 0), pady=0)
+            self.preview_player_volume_slider.grid_configure(row=0, column=3, sticky="ew", pady=0)
+            self.preview_player_volume_label.grid_configure(row=0, column=4, padx=(2, 8), pady=0)
+            self.preview_player_settings_button.grid_configure(
+                row=0, column=5, padx=(0, 2), pady=0,
+            )
+            self.preview_player_fullscreen_button.grid_configure(row=0, column=6, padx=0, pady=0)
+            controls.columnconfigure(2, weight=0)
+            controls.columnconfigure(3, weight=1)
+
     def _build_ui(self) -> None:
         outer = ttk.Frame(self.root)
         outer.pack(fill="both", expand=True)
@@ -1280,6 +1326,9 @@ class UiMixin:
             background=fill, label=self._t("Fullscreen"),
         )
         self.preview_player_fullscreen_button.grid(row=0, column=6)
+        self._preview_controls_full_row_width = controls.winfo_reqwidth()
+        self._preview_controls_compact = False
+        controls.bind("<Configure>", self._adapt_preview_player_controls, add="+")
 
         # "Available videos": collapsed row; opens the video list and audio track chooser.
         self.preview_video_count = tk.StringVar(value="0 items")
