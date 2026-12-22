@@ -673,9 +673,12 @@ class NetworkTests(unittest.TestCase):
         self.assertEqual(outcomes[self.base + "/page2"][4], "Fetched")
         self.assertEqual(outcomes[self.base + "/p/1"][4], "Not attempted")
         with tempfile.TemporaryDirectory() as tmp:
-            folder, files = site_export.export_site(site, Path(tmp), ("xlsx", "csv", "json", "md", "sqlite"))
+            folder, files = site_export.export_site(
+                site, Path(tmp), ("xlsx", "csv", "json", "md", "docx", "sqlite"),
+            )
             names = {f.name for f in files}
             self.assertIn("127-0-0-1.xlsx", names)
+            self.assertIn("127-0-0-1.docx", names)
             self.assertIn("127-0-0-1.sqlite", names)
             self.assertTrue(any(n.endswith("-items-1-products.csv") or "items" in n for n in names))
             data = json.loads((folder / "127-0-0-1.json").read_text(encoding="utf-8"))
@@ -704,6 +707,14 @@ class NetworkTests(unittest.TestCase):
             self.assertEqual(sheet.max_row, 9)
             self.assertEqual(sheet["A2"].value, "Alpha 14")
             self.assertEqual(sheet.freeze_panes, "A2")
+            from docx import Document
+            word_document = Document(folder / "127-0-0-1.docx")
+            word_text = " ".join(paragraph.text for paragraph in word_document.paragraphs)
+            word_cells = " ".join(
+                cell.text for table in word_document.tables for row in table.rows for cell in row.cells
+            )
+            self.assertIn("Laptops", word_text)
+            self.assertIn("Alpha 14", word_cells)
             page_csv = next((folder / "csv").glob("*pages.csv"))
             with page_csv.open(encoding="utf-8-sig", newline="") as handle:
                 page_rows = list(csv.reader(handle))
@@ -1702,11 +1713,18 @@ class AppFlowTests(unittest.TestCase):
             for child in widget.winfo_children():
                 yield from walk(child)
 
+        format_labels = [
+            str(widget.cget("text"))
+            for widget in walk(dialog)
+            if widget.winfo_class() == "TCheckbutton"
+        ]
+        self.assertIn("Word document (.docx)", format_labels)
         go = [w for w in walk(dialog) if w.winfo_class() == "TButton" and str(w.cget("text")) == "Get data"][0]
         with mock.patch.object(self.app, "_run_site_scrape", side_effect=captured.append):
             go.invoke()
         self.assertTrue(captured[0]["clean"])
         self.assertTrue(captured[0]["use_feeds"])
+        self.assertNotIn("docx", captured[0]["formats"])
 
     def test_saved_profile_applies_selectors_and_monitored_fields_to_the_crawl(self):
         import site_profiles

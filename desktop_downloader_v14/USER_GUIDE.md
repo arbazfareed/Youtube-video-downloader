@@ -174,7 +174,7 @@ the checklist, but do not include private credentials.
 
 1. Click **Website data** in the left menu (or set *Media* to "Website data").
 2. Paste any web page link and click **Add download**.
-3. Choose how much to read (just this page, the pages after it via "Next", or other pages of the same website), and which files to save: Excel, CSV, JSON, Markdown and/or SQLite.
+3. Choose how much to read (just this page, the pages after it via "Next", or other pages of the same website), and which files to save: Excel, Word (.docx), CSV, JSON, Markdown and/or SQLite.
 4. Click **Get data**. The files are saved in a new folder inside your download folder, named after the site and the time.
 
 What is collected: tables, lists of similar items (products, articles, listings, people), readable text in both semantic elements and common generic content blocks, headings, page details and descriptive metadata, structured data the site embeds (JSON-LD and JSON blobs), links, images and public contact details. Card lists can use a full link title when its visible heading is shortened; two-column specification tables keep their field names and values together. Image discovery includes lazy-loaded attributes, the best available responsive `<picture>`/`srcset` candidate, inline CSS backgrounds, social preview metadata, captions, and JSON-LD image fields. A link that points straight at a JSON or CSV file also works.
@@ -189,7 +189,7 @@ The **Crawl diagnostics** table explains recorded fetch failures, empty pages, l
 
 Public RSS and Atom feed links are also read as structured feed items. The results include available titles, links, publication dates, authors, summaries, IDs, and categories; feed title, description, and language are kept with the page details. Feed summaries are converted to readable text, and item links are included in the links export. The normal robots.txt checks and request pacing still apply.
 
-Exports keep page-level information organized alongside extracted records. Excel and CSV include separate Pages, Page details, Headings, Text blocks, Crawl coverage, and Crawl diagnostics tables, along with links and their categories, images and their captions/discovery sources, contacts and their evidence, and people/organizations. SQLite includes the same tables. Markdown includes the readable page content and organized data tables, while JSON preserves the nested page, metadata, contact evidence, entities, structured data, and record details.
+Exports keep page-level information organized alongside extracted records. Excel and CSV include separate Pages, Page details, Headings, Text blocks, Crawl coverage, and Crawl diagnostics tables, along with links and their categories, images and their captions/discovery sources, contacts and their evidence, and people/organizations. SQLite includes the same tables. Markdown and Word reports include readable page content and organized data tables, while JSON preserves the nested page, metadata, contact evidence, entities, structured data, and record details.
 
 Extraction depends on what each public page actually exposes. Phone detection avoids common dates and prices, but a value may still need checking; addresses and entity roles are reported only when their markup or structured fields support them. The scraper does not infer a country code, defeat obfuscation that is not recognized, or bypass a site's access controls.
 
