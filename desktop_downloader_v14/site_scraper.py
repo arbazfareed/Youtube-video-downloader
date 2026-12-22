@@ -2606,6 +2606,59 @@ def _load_checkpoint(path: str, url: str, config: dict) -> tuple[SiteData, deque
         return None
 
 
+def save_conditional_cache(path: str, site: SiteData) -> None:
+    """Remember this run's ETag/Last-Modified validators and finished pages so a later,
+    separate ``scrape()`` call (a scheduled re-check, not a mid-crawl resume) can send
+    conditional requests and reuse a page's previous content instead of re-downloading
+    and re-parsing it when the server reports nothing has changed. Written atomically,
+    the same way as a crawl checkpoint; a failed write just means the next run starts
+    from scratch rather than losing any data."""
+    if not path or not site.conditional:
+        return
+    directory = os.path.dirname(os.path.abspath(path))
+    os.makedirs(directory, exist_ok=True)
+    payload = {"version": 1, "conditional": site.conditional, "pages": [asdict(page) for page in site.pages]}
+    fd, temporary = tempfile.mkstemp(prefix=".scrape-conditional-", suffix=".tmp", dir=directory)
+    try:
+        with os.fdopen(fd, "w", encoding="utf-8") as handle:
+            json.dump(payload, handle, ensure_ascii=False, separators=(",", ":"))
+            handle.flush()
+            os.fsync(handle.fileno())
+        os.replace(temporary, path)
+    finally:
+        try:
+            if os.path.exists(temporary):
+                os.unlink(temporary)
+        except OSError:
+            pass
+
+
+def load_conditional_cache(path: str) -> tuple[dict, dict[str, "PageData"]]:
+    """Read back what ``save_conditional_cache`` wrote. Returns ``(conditional, previous_pages)``,
+    the exact keyword arguments ``scrape()`` accepts to make conditional requests - both empty,
+    never raising, if the file is missing, corrupt, too large, or from an incompatible version,
+    so a scheduled run always falls back to a normal, non-conditional fetch rather than failing."""
+    try:
+        if not path or os.path.getsize(path) > MAX_CHECKPOINT_BYTES:
+            return {}, {}
+        with open(path, "r", encoding="utf-8") as handle:
+            payload = json.load(handle)
+        if payload.get("version") != 1:
+            return {}, {}
+        conditional = payload.get("conditional")
+        conditional = dict(conditional) if isinstance(conditional, dict) else {}
+        previous_pages: dict[str, PageData] = {}
+        for raw_page in payload.get("pages", []):
+            page = dict(raw_page)
+            page["headings"] = [tuple(item) for item in page.get("headings", [])]
+            page["datasets"] = [Dataset(**item) for item in page.get("datasets", [])]
+            built = PageData(**page)
+            previous_pages[built.final_url or built.url] = built
+        return conditional, previous_pages
+    except (OSError, ValueError, TypeError, KeyError, AttributeError):
+        return {}, {}
+
+
 def scrape(
     url: str,
     *,
