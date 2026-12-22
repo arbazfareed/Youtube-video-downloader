@@ -5,6 +5,7 @@ import os
 import shutil
 import sqlite3
 import threading
+from collections.abc import Callable
 from contextlib import closing
 from dataclasses import dataclass, field
 from datetime import datetime
@@ -300,16 +301,42 @@ class DownloadHistory:
         return row["value"] if row is not None else default
 
     def set_setting(self, key: str, value: str) -> None:
-        with closing(self._connect()) as connection:
-            connection.execute(
-                """
-                INSERT INTO settings (key, value)
-                VALUES (?, ?)
-                ON CONFLICT(key) DO UPDATE SET value = excluded.value
-                """,
-                (key, value),
-            )
-            connection.commit()
+        with self._write_lock:
+            with closing(self._connect()) as connection:
+                connection.execute(
+                    """
+                    INSERT INTO settings (key, value)
+                    VALUES (?, ?)
+                    ON CONFLICT(key) DO UPDATE SET value = excluded.value
+                    """,
+                    (key, value),
+                )
+                connection.commit()
+
+    def update_setting(
+        self, key: str, update: Callable[[str], str], default: str = "",
+    ) -> str:
+        """Apply a read/modify/write callback while holding a SQLite write transaction."""
+        with self._write_lock:
+            with closing(self._connect()) as connection:
+                connection.execute("BEGIN IMMEDIATE")
+                row = connection.execute(
+                    "SELECT value FROM settings WHERE key = ?",
+                    (key,),
+                ).fetchone()
+                value = update(row["value"] if row is not None else default)
+                if not isinstance(value, str):
+                    raise TypeError("A setting update must return a string.")
+                connection.execute(
+                    """
+                    INSERT INTO settings (key, value)
+                    VALUES (?, ?)
+                    ON CONFLICT(key) DO UPDATE SET value = excluded.value
+                    """,
+                    (key, value),
+                )
+                connection.commit()
+        return value
 
     def mark_unfinished_interrupted(self) -> None:
         now = datetime.now().astimezone().isoformat(timespec="seconds")

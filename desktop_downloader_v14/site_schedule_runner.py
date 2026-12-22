@@ -1,0 +1,264 @@
+"""Headless runner for unattended site schedules."""
+
+from __future__ import annotations
+
+import hashlib
+import json
+import logging
+import os
+import time
+from collections.abc import Callable, Generator
+from contextlib import contextmanager
+from logging.handlers import RotatingFileHandler
+from pathlib import Path
+
+import site_custom
+import site_export
+import site_sample
+import site_schedule
+import site_scraper
+from history_store import DownloadHistory
+from site_schedule import Schedule
+
+
+LOGGER = logging.getLogger("site_schedule_runner")
+
+
+class RunSkipped:
+    """A GUI schedule tick that found another process already running a crawl."""
+
+
+def execute_schedule(schedule: Schedule) -> tuple[str, str]:
+    """Run one schedule without requiring Tk or GUI callbacks."""
+    settings = {
+        "url": schedule.url,
+        "folder": Path(schedule.folder),
+        "formats": schedule.formats,
+        "follow": schedule.follow,
+        "max_pages": schedule.max_pages,
+        "respect_robots": schedule.respect_robots,
+        "render_js": schedule.render_js,
+        "scroll_for_more": schedule.scroll_for_more,
+        "wait_selector": schedule.wait_selector,
+        "click_selector": schedule.click_selector,
+        "click_limit": schedule.click_limit,
+        "track_fields": schedule.track_fields,
+        "rules_text": schedule.rules_text,
+        "rules_only": schedule.rules_only,
+        "clean": schedule.clean,
+        "use_feeds": schedule.use_feeds,
+    }
+    rules = site_custom.parse_rules(schedule.rules_text)
+    checkpoint_name = site_sample.checkpoint_name(
+        hashlib.sha256(schedule.url.encode("utf-8")).hexdigest()[:24],
+        settings,
+    )
+    checkpoint = (
+        Path(schedule.folder) / ".site_checkpoints" / checkpoint_name
+    )
+    conditional_cache = checkpoint.with_name(
+        checkpoint.stem + ".conditional.json",
+    )
+    conditional, previous_pages = site_scraper.load_conditional_cache(
+        str(conditional_cache),
+    )
+    site = site_scraper.scrape(
+        schedule.url,
+        follow=schedule.follow,
+        max_pages=schedule.max_pages,
+        respect_robots=schedule.respect_robots,
+        render_js=schedule.render_js,
+        scroll_for_more=schedule.scroll_for_more,
+        wait_selector=schedule.wait_selector,
+        click_selector=schedule.click_selector,
+        click_limit=schedule.click_limit,
+        checkpoint_path=str(checkpoint),
+        rules=rules or None,
+        rules_only=schedule.rules_only,
+        clean=schedule.clean,
+        use_feeds=schedule.use_feeds,
+        conditional=conditional or None,
+        previous_pages=previous_pages or None,
+    )
+    site_scraper.save_conditional_cache(str(conditional_cache), site)
+    if not (site.datasets or any(page.text for page in site.pages)):
+        from site_scraper import ScrapeError
+
+        raise ScrapeError(
+            " ".join(site.notes) or "No readable data was found on this page.",
+            "empty",
+        )
+
+    folder, _files = site_export.export_site(
+        site, Path(schedule.folder), schedule.formats,
+    )
+    snapshot = folder / "snapshot.json"
+    current = site_export.site_to_dict(site)
+    snapshot.write_text(
+        json.dumps(current, ensure_ascii=False), encoding="utf-8",
+    )
+    previous_path = Path(schedule.last_json or "")
+    if previous_path.is_file():
+        previous = json.loads(previous_path.read_text(encoding="utf-8"))
+        changes = site_schedule.diff_tables(
+            previous, current, track_fields=schedule.track_fields,
+        )
+        site_schedule.write_change_report(
+            changes, folder / "changes.md", previous_path.parent.name,
+        )
+        result = site_schedule.summarize(changes)
+    else:
+        result = "First run (nothing to compare yet)"
+    return result, str(snapshot)
+
+
+@contextmanager
+def _exclusive_run_lock(lock_path: Path) -> Generator[bool, None, None]:
+    lock_path.parent.mkdir(parents=True, exist_ok=True)
+    stream = lock_path.open("a+b")
+    acquired = False
+    try:
+        stream.seek(0, os.SEEK_END)
+        if stream.tell() == 0:
+            stream.write(b"\0")
+            stream.flush()
+        stream.seek(0)
+        if os.name == "nt":
+            import msvcrt
+
+            try:
+                msvcrt.locking(stream.fileno(), msvcrt.LK_NBLCK, 1)
+                acquired = True
+            except OSError:
+                acquired = False
+        else:
+            import fcntl
+
+            try:
+                fcntl.flock(stream.fileno(), fcntl.LOCK_EX | fcntl.LOCK_NB)
+                acquired = True
+            except BlockingIOError:
+                acquired = False
+        yield acquired
+    finally:
+        if acquired:
+            if os.name == "nt":
+                import msvcrt
+
+                stream.seek(0)
+                msvcrt.locking(stream.fileno(), msvcrt.LK_UNLCK, 1)
+            else:
+                import fcntl
+
+                fcntl.flock(stream.fileno(), fcntl.LOCK_UN)
+        stream.close()
+
+
+def exclusive_run_lock(history: DownloadHistory):
+    """Return the shared inter-process lock used by both GUI and task runs."""
+    return _exclusive_run_lock(
+        Path(history.database_path).with_name("site-schedule-runner.lock"),
+    )
+
+
+def _configure_logging(history: DownloadHistory) -> None:
+    log_path = Path(history.database_path).with_name("site-schedule-runner.log")
+    resolved_log_path = str(log_path.resolve())
+    if any(
+        getattr(handler, "baseFilename", None) == resolved_log_path
+        for handler in LOGGER.handlers
+    ):
+        return
+    for handler in list(LOGGER.handlers):
+        if isinstance(handler, RotatingFileHandler):
+            LOGGER.removeHandler(handler)
+            handler.close()
+    handler = RotatingFileHandler(
+        log_path, maxBytes=1_000_000, backupCount=3, encoding="utf-8",
+    )
+    handler.setFormatter(logging.Formatter(
+        "%(asctime)s %(levelname)s %(message)s",
+    ))
+    LOGGER.addHandler(handler)
+    LOGGER.setLevel(logging.INFO)
+
+
+def _persist_result(
+    history: DownloadHistory,
+    schedule_id: str,
+    result: str,
+    snapshot_path: str,
+    run_time: float,
+) -> None:
+    def update(raw_value: str) -> str:
+        schedules = site_schedule.load(raw_value)
+        for schedule in schedules:
+            if schedule.id == schedule_id:
+                site_schedule.mark_run(
+                    schedule, result, snapshot_path, run_time,
+                )
+                break
+        return site_schedule.dump(schedules)
+
+    history.update_setting(site_schedule.SETTING_KEY, update, default="[]")
+
+
+def run_due_schedules(
+    history: DownloadHistory | None = None,
+    now: float | None = None,
+    execute: Callable[[Schedule], tuple[str, str]] | None = None,
+) -> int:
+    """Run due schedules when enabled; return nonzero if any crawl fails."""
+    history = history or DownloadHistory()
+    _configure_logging(history)
+    if history.get_setting(site_schedule.TASK_ENABLED_KEY, "0") != "1":
+        return 0
+
+    failures = 0
+    with exclusive_run_lock(history) as acquired:
+        if not acquired:
+            LOGGER.info("Another unattended schedule run is already active.")
+            return 0
+
+        run_time = time.time() if now is None else now
+        initial_schedules = site_schedule.load(
+            history.get_setting(site_schedule.SETTING_KEY, "[]"),
+        )
+        due_schedules = site_schedule.due(initial_schedules, run_time)
+        executor = execute if execute is not None else execute_schedule
+
+        for candidate in due_schedules:
+            current_schedules = site_schedule.load(
+                history.get_setting(site_schedule.SETTING_KEY, "[]"),
+            )
+            current = next(
+                (item for item in current_schedules if item.id == candidate.id),
+                None,
+            )
+            if current is None or current not in site_schedule.due(
+                [current], run_time,
+            ):
+                continue
+            try:
+                result, snapshot_path = executor(current)
+            except Exception as error:
+                failures += 1
+                result = f"Failed: {type(error).__name__}: {error}"[:200]
+                snapshot_path = ""
+                LOGGER.error(
+                    "Unattended schedule %s failed (%s).",
+                    current.id, type(error).__name__,
+                )
+            completed_at = time.time() if now is None else now
+            _persist_result(
+                history, current.id, result, snapshot_path, completed_at,
+            )
+    return 1 if failures else 0
+
+
+def main() -> int:
+    return run_due_schedules()
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

@@ -120,6 +120,30 @@ def _attach_console() -> None:
 
 def main() -> int:
     arguments = sys.argv[1:]
+    if arguments == ["--run-due-site-schedules"]:
+        try:
+            from site_schedule_runner import main as run_schedules
+
+            return run_schedules()
+        except Exception:
+            details = traceback.format_exc()
+            data_root = Path(
+                os.environ.get("LOCALAPPDATA")
+                or (Path(sys.executable).resolve().parent if getattr(
+                    sys, "frozen", False,
+                ) else Path(__file__).resolve().parent)
+            ) / "SmartDownloader14"
+            log_path = data_root / "site-schedule-runner.log"
+            try:
+                data_root.mkdir(parents=True, exist_ok=True)
+                with log_path.open("a", encoding="utf-8") as log_file:
+                    log_file.write(details + "\n")
+            except OSError as log_error:
+                if sys.stderr is not None:
+                    sys.stderr.write(
+                        f"Could not write unattended-scheduler error log: {log_error}\n"
+                    )
+            return 1
     if arguments == ["--vlc-smoke-test"]:
         _attach_console()
         return _smoke_test_vlc_runtime()

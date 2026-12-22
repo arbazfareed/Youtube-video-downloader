@@ -64,6 +64,44 @@ class SiteProfileTests(unittest.TestCase):
         self.assertEqual(len(saved), 2)
         self.assertIs(site_profiles.for_url(saved, "https://example.test/"), replacement)
 
+    def test_extraction_template_round_trip_is_reusable_across_hosts(self):
+        template = site_profiles.template_from_settings("Catalog", {
+            "follow": "next",
+            "max_pages": 8,
+            "rules_text": "table: Products\nitems: .product\nName: h2\nPrice: .price",
+            "rules_only": True,
+            "render_js": True,
+            "wait_selector": "main .product",
+            "track_fields": "Price, Stock",
+        })
+
+        loaded = site_profiles.load_templates(site_profiles.dump_templates([template]))
+
+        self.assertEqual(loaded, [template])
+        self.assertFalse(hasattr(loaded[0], "host"))
+        self.assertEqual(loaded[0].track_fields, ["Price", "Stock"])
+
+    def test_template_upsert_replaces_case_insensitive_name(self):
+        first = site_profiles.template_from_settings(
+            "Catalog", {"rules_text": "table: Old\nName: h2"},
+        )
+        replacement = site_profiles.template_from_settings(
+            "catalog", {"rules_text": "table: New\nName: h2"},
+        )
+
+        saved = site_profiles.upsert_template([first], replacement)
+
+        self.assertEqual(len(saved), 1)
+        self.assertEqual(saved[0].rules_text, "table: New\nName: h2")
+
+    def test_invalid_template_rules_and_selectors_are_rejected(self):
+        for settings in (
+            {"rules_text": "not a valid rule"},
+            {"wait_selector": "div[", "render_js": True},
+        ):
+            with self.subTest(settings=settings), self.assertRaises(site_profiles.ProfileError):
+                site_profiles.template_from_settings("Bad", settings)
+
 
 if __name__ == "__main__":
     unittest.main()

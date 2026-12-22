@@ -1,11 +1,10 @@
 """Read a web page (or a few pages of one site) and turn it into tidy data.
 
 The user pastes a link; this module fetches the page and pulls out what is on it:
-tables, repeated "cards" (products, articles, listings, people ...), plain lists,
-the readable text, headings, page details (title, description, Open Graph), the
-structured data many sites embed (JSON-LD and JSON blobs), links, images and
-public contact details.  ``site_export`` then writes the result as Excel, CSV,
-JSON or Markdown.
+tables, form schemas, repeated "cards" (products, articles, listings, people ...),
+plain lists, readable text, headings, page details (title, description, Open Graph),
+structured data many sites embed (JSON-LD and JSON blobs), links, images and public
+contact details. ``site_export`` then writes the result as Excel, CSV, JSON or Markdown.
 
 Honest limits (also shown to the user in the app):
 * It reads the HTML the server sends.  Pages that build their content with
@@ -195,7 +194,7 @@ class RobotsDisallowed(ScrapeError):
 @dataclass
 class Dataset:
     name: str
-    kind: str                      # table | items | embedded | structured | pages
+    kind: str                      # table | items | embedded | structured | forms | pages
     headers: list[str]
     rows: list[list[str]]
     source: str = ""               # page it came from
@@ -518,6 +517,113 @@ def extract_tables(soup: BeautifulSoup) -> list[Dataset]:
         caption = table.find("caption")
         name = _clean(caption.get_text()) if caption else ""
         found.append(Dataset(name or f"Table {index}", "table", _unique_headers(headers), padded[:MAX_ROWS]))
+    return found
+
+
+_IGNORED_FORM_TYPES = {"hidden", "password", "submit", "button", "reset", "image"}
+_FORM_CONTROLS = ("input", "select", "textarea")
+
+
+def _humanize_form_name(value: str) -> str:
+    separated = re.sub(r"(?<=[a-z0-9])(?=[A-Z])", " ", value)
+    return _clean(re.sub(r"[\[\]_.-]+", " ", separated))
+
+
+def _form_field_label(soup: BeautifulSoup, control: Tag) -> str:
+    identifier = str(control.get("id") or "")
+    label = soup.find("label", attrs={"for": identifier}) if identifier else None
+    if label is None:
+        label = control.find_parent("label")
+    if label is not None:
+        text = _clean(label.get_text(" ", strip=True))
+        if text:
+            return text
+
+    labelled_by = str(control.get("aria-labelledby") or "").split()
+    labelled_text = []
+    for label_id in labelled_by:
+        label_node = soup.find(id=label_id)
+        if label_node is not None:
+            text = _clean(label_node.get_text(" ", strip=True))
+            if text:
+                labelled_text.append(text)
+    if labelled_text:
+        return " ".join(labelled_text)
+
+    accessible_label = _clean(str(control.get("aria-label") or ""))
+    if accessible_label:
+        return accessible_label
+    placeholder = _clean(str(control.get("placeholder") or ""))
+    if placeholder:
+        return placeholder
+    return _humanize_form_name(str(control.get("name") or identifier))
+
+
+def extract_forms(soup: BeautifulSoup, url: str) -> list[Dataset]:
+    """Extract public form labels and choices, never submitted or default values."""
+    found = []
+    for form_index, form in enumerate(soup.find_all("form"), start=1):
+        controls = form.find_all(_FORM_CONTROLS)
+        if (
+            form.get("role") == "search"
+            or str(form.get("aria-label") or "").strip().casefold() == "search"
+            or any(
+                control.name == "input"
+                and str(control.get("type") or "text").casefold() == "password"
+                for control in controls
+            )
+        ):
+            continue
+
+        legend = form.find("legend")
+        form_name = (
+            _clean(legend.get_text(" ", strip=True))
+            if legend is not None
+            else _clean(str(form.get("aria-label") or form.get("name") or ""))
+        ) or f"Form {form_index}"
+        rows = []
+        for control in controls:
+            input_type = str(control.get("type") or "text").casefold()
+            if control.name == "input" and input_type in _IGNORED_FORM_TYPES:
+                continue
+            if control.has_attr("disabled") or str(
+                control.get("aria-hidden") or "",
+            ).casefold() == "true":
+                continue
+
+            label = _form_field_label(soup, control)
+            if not label:
+                continue
+            options = []
+            if control.name == "select":
+                for option in control.find_all("option"):
+                    option_text = _clean(option.get_text(" ", strip=True))
+                    option_value = str(option.get("value") or "").strip()
+                    if not option_text or (option.has_attr("selected") and not option_value):
+                        continue
+                    options.append(option_text)
+            field_type = input_type if control.name == "input" else control.name
+            rows.append([
+                form_name[:200],
+                label[:200],
+                str(control.get("name") or "")[:200],
+                field_type[:40],
+                "Yes" if control.has_attr("required") or str(
+                    control.get("aria-required") or "",
+                ).casefold() == "true" else "No",
+                _clean(str(control.get("placeholder") or ""))[:300],
+                " | ".join(options)[:1000],
+            ])
+        if rows:
+            found.append(Dataset(
+                "Form fields",
+                "forms",
+                ["Form", "Field", "Name", "Type", "Required", "Placeholder", "Options"],
+                rows[:MAX_ROWS],
+                source=url,
+                confidence=0.95,
+                reason="Public form labels and choices only; submitted values are not collected.",
+            ))
     return found
 
 
@@ -1677,7 +1783,12 @@ def parse_page(html: str, url: str, status: int = 200, rules: list | None = None
         if text:
             page.headings.append((int(tag.name[1]), text[:200]))
     page.structured, embedded = extract_json_data(soup)
-    page.datasets = extract_tables(soup) + extract_item_groups(soup, url) + embedded
+    page.datasets = (
+        extract_tables(soup)
+        + extract_item_groups(soup, url)
+        + extract_forms(soup, url)
+        + embedded
+    )
     page.text = extract_text(soup)
     page.links = extract_links(soup, url)
     page.images = extract_images(soup, url, page.meta, page.structured)
