@@ -184,12 +184,11 @@ expiry dates, feature entitlements, revocation state, activation counts, and
 an audit log in a separate SQLite database. It is separate from the customer's
 download history.
 
-Start by running `python tools/admin_dashboard.py setup`, choose an administrator
-password of at least 12 characters, and configure the Ed25519 private key used
-to sign licenses. Start the dashboard with
-`python tools/admin_dashboard.py run --host 127.0.0.1 --port 8091`. Use
-`http://127.0.0.1:8091/admin` only when it is running on your computer, or place
-it behind a VPN/HTTPS proxy for trusted remote access.
+On Windows, double-click **Setup Admin Dashboard.bat** once. It asks for an
+administrator password, creates the SQLite database and matching Ed25519 signing
+keys, and stores the private configuration outside the source repository.
+After setup, double-click **Run Admin Dashboard.bat** whenever you want to open
+it at `http://127.0.0.1:8091/admin/login`.
 
 The dashboard can add customers, issue or renew licenses for a customer's device
 ID, revoke a license, view a signed code, and inspect audit events. Do not place

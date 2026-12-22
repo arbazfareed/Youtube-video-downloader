@@ -409,20 +409,18 @@ would need a separate application and platform-specific packaging.
   optional feature entitlements. The private issuer command is
   `python tools/license_admin.py`; keep its private key outside the source
   repository and never put private keys in packaged app files.
-- **Private license administration dashboard:** Run
-  `python tools/admin_dashboard.py setup` once to create the local administrator,
-  then `python tools/admin_dashboard.py run --host 127.0.0.1 --port 8091`.
+- **Private license administration dashboard:** On Windows, double-click
+  **Setup Admin Dashboard.bat** once. It creates the SQLite database, matching
+  Ed25519 signing keys, activation token, and administrator account. Use
+  **Run Admin Dashboard.bat** afterward to start it and open the browser. The
+  dashboard is available at `http://127.0.0.1:8091/admin/login`. Manual setup
+  can use `python tools/setup_admin_dashboard.py` and
+  `python tools/run_admin_dashboard.py`.
   The private dashboard manages customers, signed licenses, expiry/renewal,
   revocation, activation counts, and audit records using a separate SQLite
   database. Keep the dashboard on localhost or behind a VPN/HTTPS reverse proxy;
-  it is not designed to be publicly exposed. Set
-  `SMART_DOWNLOADER_LICENSE_PRIVATE_KEY` to the Ed25519 private PEM used with
-  the public key embedded in the app. Set
-  `SMART_DOWNLOADER_ADMIN_ACTIVATION_TOKEN` and use the matching
-  `SMART_DOWNLOADER_LICENSE_ACTIVATION_URL` and
-  `SMART_DOWNLOADER_LICENSE_ACTIVATION_TOKEN` app environment variables to
-  report successful activations to the dashboard. Activation remains offline;
-  dashboard reporting is optional and best-effort.
+  it is not designed to be publicly exposed. Activation reporting is automatic
+  for the local dashboard configuration and remains offline-safe.
 - **Convert files to Markdown:** In **Tools & utilities**, select one or more
   PDF, DOCX, XLSX, CSV/TSV, JSON/JSONL, HTML/XML, text/Markdown, or image files,
   or ZIP/TAR/RAR/EPUB archives. The app writes a Markdown file for each readable
