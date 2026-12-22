@@ -16,10 +16,13 @@ import requests
 import site_render_proxy
 from site_scraper import BROWSER_UA, SiteData, ScrapeError, iter_arrived, safe_get
 
-DOC_EXT = {".pdf", ".doc", ".docx", ".xls", ".xlsx", ".csv", ".ppt", ".pptx", ".zip", ".txt", ".epub"}
+DOC_EXT = {
+    ".pdf", ".doc", ".docx", ".xls", ".xlsx", ".csv", ".tsv", ".json", ".jsonl",
+    ".html", ".htm", ".xhtml", ".xml", ".md", ".markdown", ".log", ".ppt", ".pptx",
+    ".zip", ".tar", ".gz", ".bz2", ".xz", ".rar", ".txt", ".epub",
+}
 IMAGE_TYPES = {"image/jpeg": ".jpg", "image/png": ".png", "image/gif": ".gif", "image/webp": ".webp",
                "image/svg+xml": ".svg", "image/avif": ".avif", "image/bmp": ".bmp"}
-MAX_FILE_BYTES = 50 * 1024 * 1024
 MAX_FILE_SECONDS = 300.0
 MAX_FILES = 300
 MAX_TOTAL_BYTES = 1024 * 1024 * 1024        # whole batch of assets from one site
@@ -27,6 +30,12 @@ MAX_TOTAL_BYTES = 1024 * 1024 * 1024        # whole batch of assets from one sit
 
 def collect_urls(site: SiteData, images: bool, documents: bool) -> list[tuple[str, str]]:
     """(kind, url) pairs, de-duplicated, capped."""
+    return _collect_urls(site, images, documents)[0]
+
+
+def _collect_urls(
+    site: SiteData, images: bool, documents: bool,
+) -> tuple[list[tuple[str, str]], int]:
     seen: dict[str, str] = {}
     for page in site.pages:
         if images:
@@ -36,7 +45,8 @@ def collect_urls(site: SiteData, images: bool, documents: bool) -> list[tuple[st
             for link in page.links:
                 if Path(unquote(urlsplit(link["url"]).path)).suffix.casefold() in DOC_EXT:
                     seen.setdefault(link["url"], "files")
-    return [(kind, url) for url, kind in seen.items()][:MAX_FILES]
+    jobs = [(kind, url) for url, kind in seen.items()]
+    return jobs[:MAX_FILES], max(0, len(jobs) - MAX_FILES)
 
 
 def _filename(url: str, index: int, content_type: str) -> str:
@@ -53,9 +63,12 @@ def save_assets(
     session: requests.Session | None = None,
 ) -> tuple[list[Path], list[str]]:
     """Download into ``folder/images`` and ``folder/files``.  Returns (saved, problems)."""
-    jobs = collect_urls(site, images, documents)
+    jobs, omitted = _collect_urls(site, images, documents)
     saved: list[Path] = []
-    problems: list[str] = []
+    problems = (
+        [f"{omitted} additional asset link(s) skipped (maximum {MAX_FILES} per site)."]
+        if omitted else []
+    )
     if not jobs:
         return saved, problems
     session = session or requests.Session()
@@ -70,8 +83,9 @@ def save_assets(
         index, (kind, url) = item
         if cancelled and cancelled():
             return None
-        if budget["used"] >= MAX_TOTAL_BYTES:
-            return f"{url}: skipped, the {MAX_TOTAL_BYTES // 2**20} MB total limit was reached"
+        with lock:
+            if budget["used"] >= MAX_TOTAL_BYTES:
+                return f"{url}: skipped, the {MAX_TOTAL_BYTES // 2**20} MB total limit was reached"
         try:
             with safe_get(session, url, stream=True, timeout=25, headers={"Referer": referer},
                           proxy=proxy_ref["proxy"]) as response:
@@ -94,10 +108,15 @@ def save_assets(
                                 return f"{url}: cancelled while downloading"
                             if time.monotonic() - started > MAX_FILE_SECONDS:
                                 return f"{url}: sent too slowly (more than {int(MAX_FILE_SECONDS)} seconds), skipped"
+                            with lock:
+                                if budget["used"] + len(chunk) > MAX_TOTAL_BYTES:
+                                    return (
+                                        f"{url}: too large, skipped "
+                                        f"({MAX_TOTAL_BYTES // 2**20} MB total limit)"
+                                    )
+                                budget["used"] += len(chunk)
                             size += len(chunk)
                             digest.update(chunk)
-                            if size > MAX_FILE_BYTES or budget["used"] + size > MAX_TOTAL_BYTES:
-                                return f"{url}: too large, skipped (50 MB per file, 1 GB in total)"
                             handle.write(chunk)
                     if cancelled and cancelled():
                         return f"{url}: cancelled while downloading"
@@ -107,16 +126,11 @@ def save_assets(
                     # time limits, or size-limit rejection.
                     if not complete:
                         target.unlink(missing_ok=True)
+                        with lock:
+                            budget["used"] -= size
                 if size == 0:
                     target.unlink(missing_ok=True)
                     return f"{url}: empty"
-                with lock:                                 # parallel downloads must not overshoot together
-                    over = budget["used"] + size > MAX_TOTAL_BYTES
-                    if not over:
-                        budget["used"] += size
-                if over:
-                    target.unlink(missing_ok=True)
-                    return f"{url}: too large, skipped (50 MB per file, 1 GB in total)"
                 info[target] = (url, kind, size, digest.hexdigest())
                 return target
         except (requests.RequestException, ScrapeError) as error:

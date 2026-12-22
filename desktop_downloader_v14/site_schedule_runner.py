@@ -12,6 +12,7 @@ from contextlib import contextmanager
 from logging.handlers import RotatingFileHandler
 from pathlib import Path
 
+import site_assets
 import site_custom
 import site_export
 import site_sample
@@ -92,6 +93,24 @@ def execute_schedule(schedule: Schedule) -> tuple[str, str]:
     folder, _files = site_export.export_site(
         site, Path(schedule.folder), schedule.formats,
     )
+    markdown_note = ""
+    if schedule.markdown_assets:
+        saved_assets, asset_problems = site_assets.save_assets(
+            site, folder, images=True, documents=True,
+        )
+        if saved_assets:
+            from file_markdown import convert_files
+
+            conversion = convert_files(saved_assets, folder)
+            if conversion.problems:
+                markdown_note = (
+                    f"; {len(conversion.problems)} asset(s) could not be converted; "
+                    f"see {conversion.combined_file.name}"
+                )
+        else:
+            markdown_note = "; no linked assets were available for Markdown conversion"
+        if asset_problems:
+            markdown_note += f"; {len(asset_problems)} linked asset(s) could not be downloaded"
     snapshot = folder / "snapshot.json"
     current = site_export.site_to_dict(site)
     snapshot.write_text(
@@ -109,6 +128,7 @@ def execute_schedule(schedule: Schedule) -> tuple[str, str]:
         result = site_schedule.summarize(changes)
     else:
         result = "First run (nothing to compare yet)"
+    result += markdown_note
     return result, str(snapshot)
 
 

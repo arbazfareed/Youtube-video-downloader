@@ -353,6 +353,9 @@ class UiMixin:
             label="Convert PDF to DOCX", command=self.convert_pdf_file_to_docx,
         )
         self.tools_menu.add_command(
+            label="Convert files to Markdown", command=self.convert_local_files_to_markdown,
+        )
+        self.tools_menu.add_command(
             label="Edit video…", command=self.open_video_editor_for_selected,
         )
         self.tools_menu.add_separator()
