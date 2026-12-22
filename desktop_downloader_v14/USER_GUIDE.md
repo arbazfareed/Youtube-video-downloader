@@ -210,6 +210,34 @@ If the first page turns out to be an empty shell that only fills in after JavaSc
 
 For pages that keep loading more content as you scroll down them (common on social feeds and long product listings) rather than using a "Next" link or button, tick **Also scroll for more content** next to **Page needs JavaScript**. The app then scrolls the invisible browser to the bottom of the page itself, pausing after each scroll for anything that only loads once the page is scrolled this far, and keeps doing this until nothing new appears (or a safety limit is reached) before reading the finished page. Leave it unticked for an ordinary page - it does nothing unless the page actually loads more content on scroll - and leave it off for paginated sites that already work with "Next"/"Load more" links, where it isn't needed.
 
+## Convert files and website documents to Markdown
+
+Under **Tools & utilities**, choose **Convert files to Markdown**, select one or
+more local files, then choose a folder for the reports. The app creates a new
+`markdown` folder (or a numbered folder if that name is already in use), with
+one Markdown file per readable input and a `combined.md` report. Supported
+inputs include PDF, DOCX, XLSX, CSV/TSV, JSON/JSONL, HTML/XML, text/Markdown,
+common raster images, and ZIP, TAR, RAR, or EPUB archives. Unsupported formats
+and files that cannot be read are named in the combined report; a problem with
+one item does not prevent other selected files from being converted.
+
+Direct local inputs have no fixed per-file size cap. Large text, CSV, PDF, and
+XLSX inputs are processed in chunks or page/row streams where the format allows
+it. Website downloads are also streamed, with a limit of 300 assets and 1 GiB
+total per scrape. Archives are expanded only in a temporary folder, are never
+executed, and are limited to 2,000 entries, two nested archive levels, and
+1 GiB of expanded data.
+
+In **Website data**, tick **Convert linked documents and images to Markdown** to
+download and convert public linked documents and images alongside the regular
+website export. This choice is saved for repeating schedules too. OCR of images
+requires the `pytesseract` Python package and the Tesseract OCR application
+installed on the computer. If OCR is unavailable, the affected image is
+reported in `combined.md`; other files still convert. The application does not
+sign in to websites or bypass their robots.txt/access restrictions. RAR files
+need a compatible external extraction tool; if one is unavailable, the report
+lists the archive as a conversion problem.
+
 ### Repeating a scrape
 
 In the Website data window, set **Repeat** to every hour, day or week. After the first run the page is read again on that schedule, each time into a new dated folder, together with a `changes.md` file listing what is new, gone or changed (for example a price) since the previous run. Crawl coverage and diagnostic tables are exported for review but excluded from change comparisons because they describe the crawl run, not the site's content. **Scheduled…** shows the list, lets you run one now or stop it. Repeating only works while the app is open; if it was closed at the due time, the run happens once when you open it again.

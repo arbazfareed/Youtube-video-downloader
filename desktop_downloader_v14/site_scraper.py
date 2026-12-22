@@ -119,8 +119,9 @@ _SOCIAL_DOMAINS = {
     "mastodon.social": "Mastodon", "medium.com": "Medium",
 }
 _DOCUMENT_LINK_EXTENSIONS = {
-    ".csv", ".doc", ".docx", ".epub", ".pdf", ".ppt", ".pptx", ".rtf",
-    ".txt", ".xls", ".xlsx", ".zip",
+    ".bz2", ".csv", ".doc", ".docx", ".epub", ".gz", ".htm", ".html", ".json",
+    ".jsonl", ".log", ".markdown", ".md", ".pdf", ".ppt", ".pptx", ".rar", ".rtf",
+    ".tar", ".tsv", ".txt", ".xls", ".xlsx", ".xml", ".xhtml", ".xz", ".zip",
 }
 _MEDIA_LINK_EXTENSIONS = {
     ".aac", ".avi", ".flac", ".m4a", ".m4v", ".mkv", ".mov", ".mp3",

@@ -366,6 +366,31 @@ class MediaMixin:
 
         self.root.after(100, check_result)
 
+    def convert_local_files_to_markdown(self) -> None:
+        from file_markdown import FILE_DIALOG_TYPES, convert_files
+
+        selected = filedialog.askopenfilenames(
+            parent=self.root,
+            title="Choose files to convert to Markdown",
+            filetypes=FILE_DIALOG_TYPES,
+        )
+        if not selected:
+            return
+        source_paths = [Path(name) for name in selected]
+        initial_directory = self.destination.get().strip() or str(source_paths[0].parent)
+        output_parent = filedialog.askdirectory(
+            parent=self.root,
+            title="Choose where to save the Markdown reports",
+            initialdir=initial_directory,
+            mustexist=True,
+        )
+        if not output_parent:
+            return
+        self._process_document(
+            lambda: convert_files(source_paths, Path(output_parent)),
+            "Convert files to Markdown",
+        )
+
     def _start_gallery_scan(self, page_url: str) -> None:
         try:
             parsed = urlsplit(page_url)
