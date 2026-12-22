@@ -344,6 +344,70 @@ class ParsePageTests(unittest.TestCase):
         page = site_scraper.parse_page('<html><body><form><input type="password"></form></body></html>', "http://x.test/")
         self.assertTrue(any("sign in" in n for n in page.notes))
 
+    def test_form_only_page_exports_field_schema_without_submitted_values(self):
+        html = """
+        <html><body><form aria-label="Job application">
+          <label for="first">First name</label>
+          <input id="first" name="first_name" placeholder="Your first name"
+                 required value="private-submitted-value">
+          <label for="role">Position</label>
+          <select id="role" name="position">
+            <option value="" selected>Choose a position</option>
+            <option value="engineer">Software Engineer</option>
+          </select>
+          <button type="submit">Submit</button>
+        </form></body></html>
+        """
+
+        page = site_scraper.parse_page(html, "https://x.test/apply")
+
+        forms = [dataset for dataset in page.datasets if dataset.kind == "forms"]
+        self.assertEqual(len(forms), 1)
+        self.assertEqual(forms[0].headers, [
+            "Form", "Field", "Name", "Type", "Required", "Placeholder", "Options",
+        ])
+        self.assertEqual(forms[0].rows, [
+            ["Job application", "First name", "first_name", "text", "Yes",
+             "Your first name", ""],
+            ["Job application", "Position", "position", "select", "No", "",
+             "Software Engineer"],
+        ])
+        self.assertNotIn("private-submitted-value", str(forms[0].rows))
+        self.assertFalse(any("No readable data" in note for note in page.notes))
+
+    def test_password_form_is_not_exported_as_a_public_form_schema(self):
+        page = site_scraper.parse_page(
+            '<html><body><form><label>Email <input type="email"></label>'
+            '<input type="password"></form></body></html>',
+            "https://x.test/login",
+        )
+
+        self.assertFalse(any(dataset.kind == "forms" for dataset in page.datasets))
+        self.assertTrue(any("sign in" in note.casefold() for note in page.notes))
+
+    def test_form_schema_is_included_in_json_and_markdown_exports(self):
+        page = site_scraper.parse_page(
+            '<html><body><form aria-label="Application">'
+            '<label for="role">Position</label><select id="role" name="position">'
+            '<option value="engineer">Software Engineer</option></select></form></body></html>',
+            "https://x.test/apply",
+        )
+        forms = [dataset for dataset in page.datasets if dataset.kind == "forms"]
+        site = site_scraper.SiteData(
+            "https://x.test/apply", pages=[page], datasets=forms,
+        )
+
+        exported = site_export.site_to_dict(site)
+        form_table = next(table for table in exported["tables"] if table["kind"] == "forms")
+        self.assertEqual(form_table["rows"][0]["Field"], "Position")
+        self.assertEqual(form_table["rows"][0]["Options"], "Software Engineer")
+        with tempfile.TemporaryDirectory() as tmp:
+            markdown_path = Path(tmp) / "apply.md"
+            site_export.write_markdown(site, markdown_path)
+            markdown = markdown_path.read_text(encoding="utf-8")
+        self.assertIn("| Form | Field | Name | Type | Required | Placeholder | Options |", markdown)
+        self.assertIn("Software Engineer", markdown)
+
 
 class NetworkTests(unittest.TestCase):
     @classmethod
