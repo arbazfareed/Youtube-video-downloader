@@ -91,7 +91,8 @@ class PrivateAdminDashboardTests(unittest.TestCase):
             data={
                 "customer_id": str(customer_id),
                 "device_id": "0123456789abcdef0123456789abcdef",
-                "duration_days": "30",
+                "duration_amount": "30",
+                "duration_unit": "days",
                 "features": ["*"],
                 "csrf": csrf,
             },
@@ -119,7 +120,7 @@ class PrivateAdminDashboardTests(unittest.TestCase):
 
         renew = self.client.post(
             f"/admin/licenses/{license_id}/renew",
-            data={"duration_days": "90", "csrf": csrf},
+            data={"duration_amount": "90", "duration_unit": "days", "csrf": csrf},
             follow_redirects=False,
         )
         self.assertEqual(renew.status_code, 303)

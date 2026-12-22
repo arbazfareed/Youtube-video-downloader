@@ -88,6 +88,28 @@ def _valid_csrf(request: Request, username: str, secret: str) -> bool:
     )
 
 
+def _duration_seconds(amount: int, unit: str) -> int:
+    multipliers = {
+        "minutes": 60,
+        "hours": 3600,
+        "days": 86400,
+        "months": 30 * 86400,
+        "years": 365 * 86400,
+    }
+    if unit not in multipliers:
+        raise ValueError("Choose a valid duration unit.")
+    try:
+        value = int(amount)
+    except (TypeError, ValueError) as error:
+        raise ValueError("Enter a whole duration amount.") from error
+    if value < 1:
+        raise ValueError("Duration must be at least 1.")
+    seconds = value * multipliers[unit]
+    if seconds > 36500 * 86400:
+        raise ValueError("Duration is too large.")
+    return seconds
+
+
 def _page(title: str, body: str, status: int = 200) -> HTMLResponse:
     return HTMLResponse(
         (
@@ -375,13 +397,15 @@ def create_app(
         body += (
             '</select></label>'
             '<label>Device ID<input name="device_id" required minlength="32" maxlength="32" pattern="[0-9A-Fa-f]{32}" title="32-character device ID"></label>'
-            '<label>Subscription length<select name="duration_days" required>'
-            '<option value="7">7 days</option>'
-            '<option value="30" selected>30 days</option>'
-            '<option value="90">90 days / 3 months</option>'
-            '<option value="180">180 days / 6 months</option>'
-            '<option value="365">365 days / 1 year</option>'
-            '</select></label>'
+            '<label>Custom duration'
+            '<div class="grid"><input name="duration_amount" type="number" min="1" max="36500" value="30" required>'
+            '<select name="duration_unit" required>'
+            '<option value="minutes">Minutes</option>'
+            '<option value="hours">Hours</option>'
+            '<option value="days" selected>Days</option>'
+            '<option value="months">Months (30-day units)</option>'
+            '<option value="years">Years (365-day units)</option>'
+            '</select></div></label>'
             '</div><label style="display:block;margin-top:10px">Features</label>'
             '<select name="features" multiple size="5">'
             '<option value="*" selected>All premium features (*)</option>'
@@ -404,8 +428,9 @@ def create_app(
                 f'<a class="button" href="/admin/licenses/{item["id"]}">View</a>'
                 f'<form style="display:inline" method="post" action="/admin/licenses/{item["id"]}/renew">'
                 f'<input type="hidden" name="csrf" value="{_csrf_token(actor, secret)}">'
-                '<input type="hidden" name="duration_days" value="30">'
-                '<button type="submit" onclick="this.previousElementSibling.value=prompt(\'Renew for how many days? (30, 90, 180, 365)\', \'30\')||\'30\'">Renew</button>'
+                '<input type="hidden" name="duration_amount" value="30">'
+                '<input type="hidden" name="duration_unit" value="days">'
+                '<button type="submit" onclick="const a=prompt(\'Renew amount\', \'30\'); const u=prompt(\'Unit: minutes, hours, days, months, or years\', \'days\'); if(!a||!u)return false; this.form.elements.duration_amount.value=a; this.form.elements.duration_unit.value=u.toLowerCase()">Renew</button>'
                 '</form>'
             )
             if status_name == "active":
@@ -429,7 +454,8 @@ def create_app(
         request: Request,
         customer_id: int = Form(...),
         device_id: str = Form(...),
-        duration_days: int = Form(...),
+        duration_amount: int = Form(...),
+        duration_unit: str = Form(...),
         features: list[str] = Form(default=["*"]),
         csrf: str = Form(...),
     ):
@@ -442,10 +468,11 @@ def create_app(
         if not private_key_path.is_file():
             return _page("Issuer key missing", _nav(actor) + '<div class="wrap"><div class="card bad">Configure SMART_DOWNLOADER_LICENSE_PRIVATE_KEY to a private Ed25519 PEM file.</div></div>', status=500)
         try:
+            duration_seconds = _duration_seconds(duration_amount, duration_unit)
             code = issue_subscription(
                 private_key_path.read_bytes(),
                 target_device=device_id,
-                duration_days=duration_days,
+                duration_seconds=duration_seconds,
                 features=features or ["*"],
                 customer=str((store.customer(customer_id) or {}).get("name", "")),
             )
@@ -456,13 +483,14 @@ def create_app(
                 expires="On activation",
                 features=features or ["*"],
                 issued_by=actor,
-                duration_days=duration_days,
+                duration_seconds=duration_seconds,
+                duration_days=duration_seconds // 86400,
             )
             store.add_audit(
                 actor,
                 "license_issued",
                 str(license_id),
-                f"device={device_id}; starts_on_activation={duration_days}_days",
+                f"device={device_id}; starts_on_activation={duration_amount}_{duration_unit}",
             )
         except (OSError, ValueError) as error:
             return _page("License error", _nav(actor) + f'<div class="wrap"><div class="card bad">{_esc(error)}</div></div>', status=400)
@@ -486,7 +514,7 @@ def create_app(
             f'<h2>License {item["id"]} — {_esc(item["customer_name"])}</h2>'
             f'<p><strong>Device:</strong> <span class="code">{_esc(item["device_id"])}</span></p>'
             f'<p><strong>Expiry:</strong> {_esc(item["expires"])}</p>'
-            f'<p><strong>Duration:</strong> {_esc(item.get("duration_days") or "Fixed expiry")} days</p>'
+            f'<p><strong>Duration:</strong> {_esc(item.get("duration_seconds") or item.get("duration_days") or "Fixed expiry")}</p>'
             f'<p><strong>Status:</strong> {_esc(item["status"])}</p>'
             f'<p><strong>Features:</strong> {_esc(", ".join(feature_items) or "*")}</p>'
             f'<p><strong>Activations:</strong> {item["activation_count"]}</p>'
@@ -498,7 +526,13 @@ def create_app(
         return _page("License detail", body)
 
     @app.post("/admin/licenses/{license_id}/renew")
-    async def renew_license_route(request: Request, license_id: int, duration_days: int = Form(...), csrf: str = Form(...)):
+    async def renew_license_route(
+        request: Request,
+        license_id: int,
+        duration_amount: int = Form(...),
+        duration_unit: str = Form(...),
+        csrf: str = Form(...),
+    ):
         actor = username(request)
         if actor is None:
             return RedirectResponse("/admin/login", status_code=303)
@@ -508,11 +542,12 @@ def create_app(
         if item is None:
             return _page("License not found", _nav(actor) + '<div class="wrap"><div class="card bad">License not found.</div></div>', status=404)
         try:
+            duration_seconds = _duration_seconds(duration_amount, duration_unit)
             features = __import__("json").loads(str(item["features"]))
             code = issue_subscription(
                 private_key_path.read_bytes(),
                 target_device=str(item["device_id"]),
-                duration_days=duration_days,
+                duration_seconds=duration_seconds,
                 features=features,
                 customer=str(item["customer_name"]),
             )
@@ -522,13 +557,14 @@ def create_app(
                 expires="On activation",
                 features=features,
                 issued_by=actor,
-                duration_days=duration_days,
+                duration_seconds=duration_seconds,
+                duration_days=duration_seconds // 86400,
             )
             store.add_audit(
                 actor,
                 "license_renewed",
                 str(new_id),
-                f"supersedes={license_id}; starts_on_activation={duration_days}_days",
+                f"supersedes={license_id}; starts_on_activation={duration_amount}_{duration_unit}",
             )
         except (OSError, ValueError) as error:
             return _page("Renewal error", _nav(actor) + f'<div class="wrap"><div class="card bad">{_esc(error)}</div></div>', status=400)

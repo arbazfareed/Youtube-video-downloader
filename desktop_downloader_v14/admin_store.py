@@ -94,6 +94,7 @@ class AdminStore:
                     expires TEXT NOT NULL,
                     features TEXT NOT NULL,
                     duration_days INTEGER NOT NULL DEFAULT 0,
+                    duration_seconds INTEGER NOT NULL DEFAULT 0,
                     status TEXT NOT NULL DEFAULT 'active',
                     issued_at TEXT NOT NULL,
                     revoked_at TEXT,
@@ -124,6 +125,15 @@ class AdminStore:
             if "duration_days" not in columns:
                 connection.execute(
                     "ALTER TABLE licenses ADD COLUMN duration_days INTEGER NOT NULL DEFAULT 0"
+                )
+                connection.commit()
+            columns = {
+                str(row["name"])
+                for row in connection.execute("PRAGMA table_info(licenses)").fetchall()
+            }
+            if "duration_seconds" not in columns:
+                connection.execute(
+                    "ALTER TABLE licenses ADD COLUMN duration_seconds INTEGER NOT NULL DEFAULT 0"
                 )
                 connection.commit()
 
@@ -249,6 +259,7 @@ class AdminStore:
         features: Iterable[str],
         issued_by: str,
         duration_days: int = 0,
+        duration_seconds: int = 0,
     ) -> int:
         if not self.customer(customer_id):
             raise ValueError("Customer was not found.")
@@ -258,9 +269,9 @@ class AdminStore:
             cursor = connection.execute(
                 """
                 INSERT INTO licenses(
-                    customer_id, device_id, code, expires, features, duration_days,
+                    customer_id, device_id, code, expires, features, duration_days, duration_seconds,
                     status, issued_at, issued_by
-                ) VALUES(?, ?, ?, ?, ?, ?, 'active', ?, ?)
+                ) VALUES(?, ?, ?, ?, ?, ?, ?, 'active', ?, ?)
                 """,
                 (
                     customer_id,
@@ -269,6 +280,7 @@ class AdminStore:
                     expires,
                     feature_json,
                     max(0, int(duration_days)),
+                    max(0, int(duration_seconds)),
                     now,
                     issued_by,
                 ),
@@ -324,6 +336,7 @@ class AdminStore:
         features: Iterable[str],
         issued_by: str,
         duration_days: int = 0,
+        duration_seconds: int = 0,
     ) -> int:
         old = self.license(old_license_id)
         if old is None:
@@ -336,6 +349,7 @@ class AdminStore:
             features=features,
             issued_by=issued_by,
             duration_days=duration_days,
+            duration_seconds=duration_seconds,
         )
         now = _utc_now()
         with self._lock, closing(self._connect()) as connection:
@@ -350,7 +364,7 @@ class AdminStore:
         now = _utc_now()
         with self._lock, closing(self._connect()) as connection:
             row = connection.execute(
-                "SELECT id, status, duration_days, expires FROM licenses WHERE code = ?",
+                "SELECT id, status, duration_days, duration_seconds, expires FROM licenses WHERE code = ?",
                 (code,),
             ).fetchone()
             if row is None:
@@ -375,7 +389,8 @@ class AdminStore:
                     last_activated_at = ?,
                     activation_count = activation_count + 1,
                     expires = CASE
-                        WHEN duration_days > 0 AND first_activated_at IS NULL
+                        WHEN (duration_seconds > 0 OR duration_days > 0)
+                             AND first_activated_at IS NULL
                             THEN ?
                         ELSE expires
                     END
@@ -385,11 +400,18 @@ class AdminStore:
                     now,
                     now,
                     (
-                        date.fromisoformat(now[:10]) + timedelta(
-                            days=int(row["duration_days"] or 0)
+                        datetime.fromisoformat(now)
+                        + timedelta(
+                            seconds=(
+                                int(row["duration_seconds"] or 0)
+                                or int(row["duration_days"] or 0) * 86400
+                            )
                         )
-                    ).isoformat()
-                    if int(row["duration_days"] or 0) > 0
+                    ).isoformat(timespec="seconds")
+                    if (
+                        int(row["duration_seconds"] or 0) > 0
+                        or int(row["duration_days"] or 0) > 0
+                    )
                     else str(row["expires"] or "On activation"),
                     license_id,
                 ),

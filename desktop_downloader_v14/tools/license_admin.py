@@ -50,6 +50,11 @@ def main() -> int:
         type=int,
         help="Subscription starts on customer activation",
     )
+    expiry_group.add_argument(
+        "--duration-seconds",
+        type=int,
+        help="Exact short subscription duration in seconds",
+    )
     issue.add_argument("--customer", default="")
     issue.add_argument("--features", default="*", help="Comma-separated features or *")
     issue.add_argument(
@@ -71,7 +76,15 @@ def main() -> int:
         if args.features.strip() == "*"
         else [value.strip() for value in args.features.split(",") if value.strip()]
     )
-    if args.duration_days:
+    if args.duration_seconds:
+        code = issue_subscription(
+            key_data,
+            target_device=args.device,
+            duration_seconds=args.duration_seconds,
+            features=features,
+            customer=args.customer,
+        )
+    elif args.duration_days:
         code = issue_subscription(
             key_data,
             target_device=args.device,

@@ -1,7 +1,7 @@
 import sys
 import tempfile
 import unittest
-from datetime import date, timedelta
+from datetime import date, datetime, timedelta
 from pathlib import Path
 
 BASE_DIR = Path(__file__).resolve().parent.parent
@@ -162,11 +162,48 @@ class LicenseManagerTests(unittest.TestCase):
                 target_device=self.device,
             )
             self.assertTrue(persisted.valid)
-            activation_date = date.fromisoformat(activation_key)
-            self.assertEqual(
-                persisted.expires,
-                (activation_date + timedelta(days=30)).isoformat(),
+            activation_datetime = datetime.fromisoformat(activation_key)
+            expected = activation_datetime + timedelta(days=30)
+            self.assertEqual(datetime.fromisoformat(persisted.expires), expected)
+
+    def test_one_minute_subscription_starts_and_expires_by_exact_timestamp(self):
+        code = issue_subscription(
+            self.private_pem,
+            target_device=self.device,
+            duration_seconds=60,
+            features=("*",),
+        )
+        with tempfile.TemporaryDirectory() as temporary:
+            history = DownloadHistory(Path(temporary) / "history.sqlite3")
+            activated = activate_license(
+                history,
+                code,
+                public_key_pem=self.public_pem,
+                target_device=self.device,
             )
+            self.assertTrue(activated.valid)
+            activation_text = history.get_setting(
+                "premium_license_activated_at",
+                "",
+            )
+            activation_time = datetime.fromisoformat(activation_text)
+            before_expiry = verify_license(
+                code,
+                target_device=self.device,
+                public_key_pem=self.public_pem,
+                activated_at=activation_text,
+                now=activation_time + timedelta(seconds=59),
+            )
+            after_expiry = verify_license(
+                code,
+                target_device=self.device,
+                public_key_pem=self.public_pem,
+                activated_at=activation_text,
+                now=activation_time + timedelta(seconds=60),
+            )
+            self.assertTrue(before_expiry.valid)
+            self.assertFalse(after_expiry.valid)
+            self.assertIn("expired", after_expiry.message)
 
     def test_subscription_expiry_is_relative_to_saved_activation_date(self):
         code = issue_subscription(

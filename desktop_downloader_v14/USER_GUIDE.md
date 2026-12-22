@@ -180,6 +180,8 @@ When the administrator issues a duration-based license, the timer starts on the
 customer's first activation. For example, a 30-day code issued today may start
 next month if it is activated then. The app saves the activation date locally,
 so the same subscription continues without repeated network checks.
+The administrator can also enter a custom amount in minutes, hours, days,
+months, or years. This supports exact short tests such as 1 minute or 10 minutes.
 
 ## Private administrator dashboard
 
