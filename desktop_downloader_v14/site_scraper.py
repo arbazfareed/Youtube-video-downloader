@@ -284,26 +284,103 @@ def _in_chrome(element: Tag) -> bool:
     return False
 
 
-def _first_src(tag: Tag, base: str) -> str:
-    for attr in ("data-lazy-src", "data-original-src", "data-original", "data-src", "data-url"):
-        value = _absolute(base, tag.get(attr))
-        if value:
-            return value
-    srcset = next((tag.get(attr) for attr in (
-        "data-lazy-srcset", "data-original-srcset", "data-srcset", "srcset"
-    ) if tag.get(attr)), "")
-    best, best_width = "", -1.0
-    for candidate in srcset.split(","):
-        pieces = candidate.strip().split()
-        if not pieces:
+_IMAGE_SRCSET_ATTRS = (
+    "data-lazy-srcset", "data-original-srcset", "data-srcset", "data-image-srcset",
+    "data-bgset", "data-background-srcset", "srcset",
+)
+_IMAGE_SRC_ATTRS = (
+    "data-zoom-image", "data-hi-res-src", "data-lazy-src", "data-original-src",
+    "data-original", "data-src", "data-url", "data-image", "data-fallback-src",
+    "data-lazy", "data-background-image", "data-background", "data-bg-src", "data-bg",
+)
+_BACKGROUND_SRC_ATTRS = (
+    "data-background-image", "data-background", "data-bg-src", "data-bg",
+)
+_BACKGROUND_SRCSET_ATTRS = ("data-bgset", "data-background-srcset")
+
+
+def _srcset_candidates(value: str) -> list[tuple[str, float]]:
+    candidates = []
+    position = 0
+    while position < len(value):
+        while position < len(value) and (value[position].isspace() or value[position] == ","):
+            position += 1
+        if position >= len(value):
+            break
+        data_url = value[position:position + 5].casefold() == "data:"
+        start = position
+        while position < len(value) and not value[position].isspace() \
+                and (data_url or value[position] != ","):
+            position += 1
+        url = value[start:position].rstrip(",")
+        if not url:
             continue
-        descriptor = re.fullmatch(r"(\d+(?:\.\d+)?)(w|x)", pieces[1]) if len(pieces) > 1 else None
-        width = float(descriptor.group(1)) if descriptor else 0.0
+        if position < len(value) and value[position] == ",":
+            candidates.append((url, 0.0))
+            position += 1
+            continue
+        while position < len(value) and value[position].isspace():
+            position += 1
+        descriptor_start = position
+        while position < len(value) and value[position] != ",":
+            position += 1
+        descriptor_text = value[descriptor_start:position].strip().split()
+        descriptor = re.fullmatch(r"(\d+(?:\.\d+)?)(w|x)", descriptor_text[0]) if descriptor_text else None
+        quality = float(descriptor.group(1)) if descriptor else 0.0
         if descriptor and descriptor.group(2) == "x":
-            width *= 1000
-        if width >= best_width:
-            best, best_width = pieces[0], width
-    return _absolute(base, best) or _absolute(base, tag.get("src"))
+            quality *= 1000
+        candidates.append((url, quality))
+        if position < len(value):
+            position += 1
+    return candidates
+
+
+def _tag_image_candidates(tag: Tag, base: str) -> list[tuple[str, float]]:
+    candidates = []
+    source_bonus = 50 if tag.name == "source" else 0
+    for attr in _IMAGE_SRCSET_ATTRS:
+        for url, quality in _srcset_candidates(str(tag.get(attr) or "")):
+            absolute = _absolute(base, url)
+            if absolute.startswith(("http://", "https://")):
+                candidates.append((absolute, 10_000 + quality + source_bonus))
+    for index, attr in enumerate(_IMAGE_SRC_ATTRS):
+        absolute = _absolute(base, str(tag.get(attr) or ""))
+        if absolute.startswith(("http://", "https://")):
+            candidates.append((absolute, 100 + len(_IMAGE_SRC_ATTRS) - index + source_bonus))
+    absolute = _absolute(base, str(tag.get("src") or ""))
+    if absolute.startswith(("http://", "https://")):
+        candidates.append((absolute, source_bonus))
+    return candidates
+
+
+def _best_image_src(tags: Iterable[Tag], base: str) -> str:
+    candidates = [
+        (url, score, order)
+        for order, tag in enumerate(tags)
+        for url, score in _tag_image_candidates(tag, base)
+    ]
+    return max(candidates, key=lambda item: (item[1], item[2]))[0] if candidates else ""
+
+
+def _first_src(tag: Tag, base: str) -> str:
+    return _best_image_src((tag,), base)
+
+
+def _picture_image_src(picture: Tag, image: Tag | None, base: str) -> str:
+    sources = [
+        source for source in picture.find_all("source")
+        if not source.get("type") or (source.get("type") or "").casefold().startswith("image/")
+    ]
+    return _best_image_src([*sources, *([image] if image else [])], base)
+
+
+def _css_image_urls(value: str) -> list[str]:
+    urls = []
+    for match in re.finditer(r"""url\(\s*(['"]?)(.*?)\1\s*\)""", value, re.I):
+        url = match.group(2).strip()
+        if url:
+            urls.append(url)
+    return urls
 
 
 def _strip_noise(root: Tag) -> None:
@@ -456,12 +533,7 @@ def _item_record(element: Tag, base: str) -> dict[str, str]:
     image = element.find("img")
     if image is not None:
         picture = image.find_parent("picture")
-        source = next(
-            (candidate for candidate in picture.find_all("source")
-             if not candidate.get("type") or (candidate.get("type") or "").casefold().startswith("image/")),
-            None,
-        ) if picture else None
-        record["image"] = _first_src(source, base) if source else _first_src(image, base)
+        record["image"] = _picture_image_src(picture, image, base) if picture else _first_src(image, base)
     price_tag = element.find(attrs={"class": re.compile(r"price", re.I)})
     price = _PRICE.search(_clean(price_tag.get_text(" ", strip=True))) if price_tag is not None else None
     price = price or _PRICE.search(text)
@@ -871,11 +943,7 @@ def extract_images(
     picture_images: set[int] = set()
     for picture in soup.find_all("picture"):
         image = picture.find("img")
-        source = next((candidate for candidate in picture.find_all("source")
-                       if not candidate.get("type") or (candidate.get("type") or "").casefold().startswith("image/")), None)
-        chosen = _first_src(source, base) if source else ""
-        if not chosen and image:
-            chosen = _first_src(image, base)
+        chosen = _picture_image_src(picture, image, base)
         if chosen:
             figure = picture.find_parent("figure")
             figcaption = figure.find("figcaption") if figure else None
@@ -901,6 +969,29 @@ def extract_images(
             str(image.get("height") or ""), caption or _clean(image.get("title") or ""), "img element")
         if len(seen) >= MAX_IMAGES:
             break
+    for element in soup.find_all(True):
+        if len(seen) >= MAX_IMAGES:
+            break
+        label = _clean(element.get("aria-label") or element.get("title") or "")
+        responsive_backgrounds = []
+        for attr in _BACKGROUND_SRCSET_ATTRS:
+            for order, (url, quality) in enumerate(_srcset_candidates(str(element.get(attr) or ""))):
+                absolute = _absolute(base, url)
+                if absolute.startswith(("http://", "https://")):
+                    responsive_backgrounds.append((absolute, quality, order))
+        if responsive_backgrounds:
+            add(max(responsive_backgrounds, key=lambda item: (item[1], item[2]))[0],
+                label, source="background image")
+        for attr in _BACKGROUND_SRC_ATTRS:
+            value = str(element.get(attr) or "").strip()
+            if value:
+                values = _css_image_urls(value) or [value]
+                for candidate in values:
+                    add(candidate, label, source="background image")
+        style = str(element.get("style") or "")
+        if re.search(r"(?:^|;)\s*background(?:-image)?\s*:", style, re.I):
+            for candidate in _css_image_urls(style):
+                add(candidate, label, source="inline CSS background")
     return list(seen.values())
 
 

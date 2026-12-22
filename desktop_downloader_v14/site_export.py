@@ -83,23 +83,20 @@ def _all_tables(site: SiteData) -> list[Dataset]:
             for p in site.pages
             for key, value in p.meta.items()
         ]
-        if details:
-            tables.append(Dataset("Page details", "details", ["Page", "Field", "Value"], details))
+        tables.append(Dataset("Page details", "details", ["Page", "Field", "Value"], details))
         headings = [
             [p.final_url or p.url, str(index), str(level), text]
             for p in site.pages
             for index, (level, text) in enumerate(p.headings, start=1)
         ]
-        if headings:
-            tables.append(Dataset("Headings", "headings", ["Page", "Position", "Level", "Heading"], headings))
+        tables.append(Dataset("Headings", "headings", ["Page", "Position", "Level", "Heading"], headings))
         text_blocks = [
             [p.final_url or p.url, str(index), block]
             for p in site.pages
             for index, block in enumerate(p.text.split("\n\n"), start=1)
             if block.strip()
         ]
-        if text_blocks:
-            tables.append(Dataset("Text", "text", ["Page", "Block", "Text"], text_blocks))
+        tables.append(Dataset("Text blocks", "text", ["Page", "Block", "Text"], text_blocks))
 
     links = [(p.final_url or p.url, link) for p in site.pages for link in p.links]
     if links:
