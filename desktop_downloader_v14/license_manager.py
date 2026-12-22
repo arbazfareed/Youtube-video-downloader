@@ -11,6 +11,7 @@ import uuid
 from dataclasses import dataclass
 from datetime import date, datetime, timezone
 from pathlib import Path
+from urllib import request
 
 from cryptography.exceptions import InvalidSignature
 from cryptography.hazmat.primitives import serialization
@@ -30,7 +31,7 @@ KNOWN_FEATURES = (
 )
 
 APP_PUBLIC_KEY_PEM = b"""-----BEGIN PUBLIC KEY-----
-MCowBQYDK2VwAyEAIEfG+Jq3dRq52GmkscAVTVSXn2tT8TVpTbVLI/+KmGg=
+MCowBQYDK2VwAyEAa+tnMkX2jtAYK1A1fkJ1MI8pMPGCXstNeDaHRJ1hD0U=
 -----END PUBLIC KEY-----
 """
 
@@ -272,6 +273,45 @@ def activate_license(
     if not status.valid:
         return status
     history.set_setting(LICENSE_SETTING_KEY, "".join(str(code).split()))
+    activation_url = os.environ.get("SMART_DOWNLOADER_LICENSE_ACTIVATION_URL", "").strip()
+    activation_token = os.environ.get("SMART_DOWNLOADER_LICENSE_ACTIVATION_TOKEN", "").strip()
+    if not activation_url or not activation_token:
+        try:
+            admin_dir = (
+                Path(os.environ.get("LOCALAPPDATA") or Path.home())
+                / "SmartDownloader14"
+                / "Admin"
+            )
+            config = json.loads(
+                (admin_dir / "admin-dashboard.json").read_text(encoding="utf-8")
+            )
+            activation_url = activation_url or str(config.get("activation_url", "")).strip()
+            activation_token = activation_token or str(config.get("activation_token", "")).strip()
+        except (OSError, json.JSONDecodeError, TypeError, ValueError):
+            activation_url = activation_url or ""
+            activation_token = activation_token or ""
+    if activation_url and activation_token:
+        try:
+            body = json.dumps({
+                "code": "".join(str(code).split()),
+                "device_id": status.device_id,
+            }).encode("utf-8")
+            report = request.Request(
+                activation_url,
+                data=body,
+                headers={
+                    "Content-Type": "application/json",
+                    "X-Admin-Token": activation_token,
+                    "User-Agent": "SmartDownloader14-License",
+                },
+                method="POST",
+            )
+            with request.urlopen(report, timeout=3):
+                pass
+        except Exception:
+            # Activation remains fully usable offline. Reporting to an optional
+            # private dashboard is best-effort and must not change license validity.
+            pass
     return status
 
 

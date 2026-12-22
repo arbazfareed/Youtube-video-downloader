@@ -409,6 +409,18 @@ would need a separate application and platform-specific packaging.
   optional feature entitlements. The private issuer command is
   `python tools/license_admin.py`; keep its private key outside the source
   repository and never put private keys in packaged app files.
+- **Private license administration dashboard:** On Windows, double-click
+  **Setup Admin Dashboard.bat** once. It creates the SQLite database, matching
+  Ed25519 signing keys, activation token, and administrator account. Use
+  **Run Admin Dashboard.bat** afterward to start it and open the browser. The
+  dashboard is available at `http://127.0.0.1:8091/admin/login`. Manual setup
+  can use `python tools/setup_admin_dashboard.py` and
+  `python tools/run_admin_dashboard.py`.
+  The private dashboard manages customers, signed licenses, expiry/renewal,
+  revocation, activation counts, and audit records using a separate SQLite
+  database. Keep the dashboard on localhost or behind a VPN/HTTPS reverse proxy;
+  it is not designed to be publicly exposed. Activation reporting is automatic
+  for the local dashboard configuration and remains offline-safe.
 - **Convert files to Markdown:** In **Tools & utilities**, select one or more
   PDF, DOCX, XLSX, CSV/TSV, JSON/JSONL, HTML/XML, text/Markdown, or image files,
   or ZIP/TAR/RAR/EPUB archives. The app writes a Markdown file for each readable

@@ -176,6 +176,25 @@ The license is stored locally in the app's settings database. Use **Remove
 license** to deactivate it on that computer. No sign-in, password, or network
 license call is required.
 
+## Private administrator dashboard
+
+The application administrator can run a private dashboard on their own computer
+or a private server. It keeps customer names, device IDs, signed license codes,
+expiry dates, feature entitlements, revocation state, activation counts, and
+an audit log in a separate SQLite database. It is separate from the customer's
+download history.
+
+On Windows, double-click **Setup Admin Dashboard.bat** once. It asks for an
+administrator password, creates the SQLite database and matching Ed25519 signing
+keys, and stores the private configuration outside the source repository.
+After setup, double-click **Run Admin Dashboard.bat** whenever you want to open
+it at `http://127.0.0.1:8091/admin/login`.
+
+The dashboard can add customers, issue or renew licenses for a customer's device
+ID, revoke a license, view a signed code, and inspect audit events. Do not place
+the private key or the dashboard database in the public repository or desktop
+application package. Customer license activation does not require network access.
+
 ## Where to get help
 
 For installation and troubleshooting, follow [SETUP.md](./SETUP.md). For
