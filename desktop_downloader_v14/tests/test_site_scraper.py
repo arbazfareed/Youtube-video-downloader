@@ -1031,7 +1031,19 @@ class AppFlowTests(unittest.TestCase):
             probe.destroy()
         except tk.TclError:
             self.skipTest("no display")
-        os.environ["XDG_DATA_HOME"] = tempfile.mkdtemp()
+        from unittest import mock
+        app_data = tempfile.TemporaryDirectory()
+        self.addCleanup(app_data.cleanup)
+        app_data_patch = mock.patch.dict(
+            os.environ,
+            {
+                "APPDATA": app_data.name,
+                "LOCALAPPDATA": app_data.name,
+                "XDG_DATA_HOME": app_data.name,
+            },
+        )
+        app_data_patch.start()
+        self.addCleanup(app_data_patch.stop)
         import app as appmod
         self.tk = tk
         self.root = tk.Tk()
