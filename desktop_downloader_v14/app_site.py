@@ -5,10 +5,11 @@ import hashlib
 import threading
 import tkinter as tk
 from pathlib import Path
-from tkinter import messagebox, ttk
+from tkinter import messagebox, simpledialog, ttk
 from urllib.parse import urlsplit
 
 import json
+import sqlite3
 import time
 
 import site_assets
@@ -16,6 +17,7 @@ import site_batch
 import site_custom
 import site_export
 import site_sample
+import site_profiles
 import site_schedule
 import site_scraper
 from site_scraper import RobotsDisallowed, ScrapeError
@@ -96,16 +98,16 @@ class SiteDataMixin:
             ttk.Checkbutton(format_grid, text=self._t(site_export.FORMAT_LABELS[fmt]), variable=chosen[fmt]).grid(
                 row=number // 2, column=number % 2, sticky="w", padx=(0, 18))
         ttk.Label(body, text=self._t("The site's robots.txt is always respected."), style="Hint.TLabel").grid(
-            row=12, column=0, sticky="w", pady=(10, 0))
+            row=13, column=0, sticky="w", pady=(10, 0))
         extras = ttk.Frame(body)
-        extras.grid(row=17, column=0, sticky="w", pady=(6, 0))
+        extras.grid(row=18, column=0, sticky="w", pady=(6, 0))
         get_images = tk.BooleanVar(value=False)
         get_files = tk.BooleanVar(value=False)
         ttk.Checkbutton(extras, text=self._t("Also save the images"), variable=get_images).pack(side="left")
         ttk.Checkbutton(extras, text=self._t("Also save linked documents (PDF, Word, Excel, ZIP…)"), variable=get_files).pack(side="left", padx=12)
         repeat = tk.StringVar(value="Don't repeat")
         repeat_row = ttk.Frame(body)
-        repeat_row.grid(row=13, column=0, sticky="w", pady=(6, 0))
+        repeat_row.grid(row=14, column=0, sticky="w", pady=(6, 0))
         ttk.Label(repeat_row, text=self._t("Repeat")).pack(side="left")
         ttk.Combobox(repeat_row, textvariable=repeat, state="readonly", width=16,
                      values=["Don't repeat", *site_schedule.EVERY]).pack(side="left", padx=6)
@@ -113,11 +115,15 @@ class SiteDataMixin:
         sample = tk.BooleanVar(value=False)
         ttk.Checkbutton(
             body, text=self._t("Try a small sample first (only the first 10 pages, nothing is repeated or compared)"),
-            variable=sample).grid(row=21, column=0, sticky="w", pady=(2, 0))
+            variable=sample).grid(row=22, column=0, sticky="w", pady=(2, 0))
         render = tk.BooleanVar(value=False)
         scroll_for_more = tk.BooleanVar(value=False)
+        wait_selector = tk.StringVar(value="")
+        click_selector = tk.StringVar(value="")
+        click_limit = tk.IntVar(value=1)
+        track_fields = tk.StringVar(value="")
         render_row = ttk.Frame(body)
-        render_row.grid(row=14, column=0, sticky="w")
+        render_row.grid(row=15, column=0, sticky="w")
         render_checkbox = ttk.Checkbutton(
             render_row, text=self._t("Page needs JavaScript (opens it in your Edge/Chrome, slower)"), variable=render)
         render_checkbox.pack(side="left")
@@ -135,28 +141,137 @@ class SiteDataMixin:
 
         render.trace_add("write", update_scroll_checkbox)
         ttk.Label(body, text=self._t(LIMITS_TEXT), wraplength=520, style="Hint.TLabel").grid(
-            row=15, column=0, sticky="w", pady=(10, 0))
+            row=16, column=0, sticky="w", pady=(10, 0))
         ttk.Label(body, text=f"{self._t('Files go to')}: {folder}", wraplength=520).grid(
-            row=16, column=0, sticky="w", pady=(6, 0))
+            row=17, column=0, sticky="w", pady=(6, 0))
 
         clean = tk.BooleanVar(value=True)
         ttk.Checkbutton(
             body, text=self._t("Clean the data (tidy spaces, real numbers and dates, merge repeated rows)"),
-            variable=clean).grid(row=18, column=0, sticky="w", pady=(6, 0))
+            variable=clean).grid(row=19, column=0, sticky="w", pady=(6, 0))
         feeds = tk.BooleanVar(value=True)
         ttk.Checkbutton(
             body, text=self._t("Use public feeds (RSS/Atom, Shopify, WooCommerce, WordPress)"),
-            variable=feeds).grid(row=19, column=0, sticky="w", pady=(2, 0))
+            variable=feeds).grid(row=20, column=0, sticky="w", pady=(2, 0))
         rules_state = {"text": "", "only": False}
         rules_label = tk.StringVar(value="")
-        ttk.Label(body, textvariable=rules_label, style="Hint.TLabel").grid(row=20, column=0, sticky="w")
+        ttk.Label(body, textvariable=rules_label, style="Hint.TLabel").grid(row=21, column=0, sticky="w")
 
         def set_rules(text: str, only: bool) -> None:
             rules_state.update(text=text, only=only)
             rules_label.set(self._t("Custom rules are on") if text else "")
 
+        try:
+            profiles = site_profiles.load(self.history.get_setting(site_profiles.SETTING_KEY, "[]"))
+        except (site_profiles.ProfileError, sqlite3.Error) as error:
+            messagebox.showerror(self._t("Website profiles"), str(error), parent=dialog)
+            profiles = []
+        profile_by_label = {}
+        profile_name = tk.StringVar(value="")
+        profiles_row = ttk.Frame(body)
+        profiles_row.grid(row=9, column=0, sticky="w", pady=(6, 0))
+        ttk.Label(profiles_row, text=self._t("Site profile")).pack(side="left")
+        profile_box = ttk.Combobox(profiles_row, textvariable=profile_name, state="readonly", width=34)
+        profile_box.pack(side="left", padx=6)
+
+        def refresh_profiles(selected=None) -> None:
+            profile_by_label.clear()
+            for profile in profiles:
+                label = f"{profile.name} — {profile.host}"
+                profile_by_label[label] = profile
+            profile_box.configure(values=list(profile_by_label))
+            profile_name.set(next(
+                (label for label, profile in profile_by_label.items() if profile is selected),
+                next(iter(profile_by_label), "")))
+
+        matching_profile = site_profiles.for_url(profiles, url) if profiles else None
+        refresh_profiles(matching_profile)
+
+        def apply_profile() -> None:
+            profile = profile_by_label.get(profile_name.get())
+            if profile is None:
+                messagebox.showinfo(self._t("Website profiles"), self._t("Choose a saved profile first."), parent=dialog)
+                return
+            scope.set(profile.follow)
+            pages.set(profile.max_pages)
+            set_rules(profile.rules_text, profile.rules_only)
+            render.set(profile.render_js)
+            scroll_for_more.set(profile.scroll_for_more)
+            wait_selector.set(profile.wait_selector)
+            click_selector.set(profile.click_selector)
+            click_limit.set(profile.click_limit)
+            track_fields.set(", ".join(profile.track_fields))
+            clean.set(profile.clean)
+            feeds.set(profile.use_feeds)
+
+        def save_profile() -> None:
+            name = simpledialog.askstring(
+                self._t("Save website profile"), self._t("Profile name"), parent=dialog)
+            if name is None:
+                return
+            try:
+                profile = site_profiles.from_settings(name, url, {
+                    "follow": scope.get(), "max_pages": int(pages.get()),
+                    "rules_text": rules_state["text"], "rules_only": rules_state["only"],
+                    "render_js": render.get(), "scroll_for_more": scroll_for_more.get(),
+                    "wait_selector": wait_selector.get(), "click_selector": click_selector.get(),
+                    "click_limit": int(click_limit.get()), "track_fields": track_fields.get(),
+                    "clean": clean.get(), "use_feeds": feeds.get(),
+                })
+                replacing = next((item for item in profiles if item.host == profile.host
+                                  and item.name.casefold() == profile.name.casefold()), None)
+                if replacing and not messagebox.askyesno(
+                        self._t("Replace profile?"), self._t("Replace the saved profile with this name?"),
+                        parent=dialog):
+                    return
+                updated = site_profiles.upsert(profiles, profile)
+                self.history.set_setting(site_profiles.SETTING_KEY, site_profiles.dump(updated))
+            except (site_profiles.ProfileError, ValueError, tk.TclError, sqlite3.Error) as error:
+                messagebox.showerror(self._t("Website profiles"), str(error), parent=dialog)
+                return
+            profiles[:] = updated
+            refresh_profiles(profile)
+
+        def delete_profile() -> None:
+            profile = profile_by_label.get(profile_name.get())
+            if profile is None:
+                return
+            if not messagebox.askyesno(
+                    self._t("Delete profile?"), self._t(f"Delete the profile '{profile.name}'?"), parent=dialog):
+                return
+            updated = [item for item in profiles if item is not profile]
+            try:
+                self.history.set_setting(site_profiles.SETTING_KEY, site_profiles.dump(updated))
+            except sqlite3.Error as error:
+                messagebox.showerror(self._t("Website profiles"), str(error), parent=dialog)
+                return
+            profiles[:] = updated
+            refresh_profiles()
+
+        ttk.Button(profiles_row, text=self._t("Apply"), command=apply_profile).pack(side="left", padx=(0, 4))
+        ttk.Button(profiles_row, text=self._t("Save current"), command=save_profile).pack(side="left", padx=4)
+        ttk.Button(profiles_row, text=self._t("Delete"), command=delete_profile).pack(side="left", padx=4)
+
+        wait_row = ttk.Frame(body)
+        wait_row.grid(row=10, column=0, sticky="w", pady=(4, 0))
+        ttk.Label(wait_row, text=self._t("Wait for CSS selector")).pack(side="left")
+        ttk.Entry(wait_row, textvariable=wait_selector, width=44).pack(side="left", padx=5)
+        click_row = ttk.Frame(body)
+        click_row.grid(row=11, column=0, sticky="w")
+        ttk.Label(click_row, text=self._t("Load-more button selector")).pack(side="left")
+        ttk.Entry(click_row, textvariable=click_selector, width=27).pack(side="left", padx=5)
+        ttk.Label(click_row, text=self._t("Clicks")).pack(side="left")
+        ttk.Spinbox(click_row, from_=1, to=site_profiles.MAX_CLICK_ACTIONS,
+                    textvariable=click_limit, width=3).pack(side="left", padx=4)
+        ttk.Label(click_row, text=self._t("native buttons outside forms only"),
+                  style="Hint.TLabel").pack(side="left", padx=4)
+        monitor_row = ttk.Frame(body)
+        monitor_row.grid(row=12, column=0, sticky="w")
+        ttk.Label(monitor_row, text=self._t("Monitor fields (blank = all)")).pack(side="left")
+        ttk.Entry(monitor_row, textvariable=track_fields, width=48).pack(side="left", padx=6)
+
         buttons = ttk.Frame(body)
-        buttons.grid(row=22, column=0, sticky="e", pady=(14, 0))
+        buttons.grid(row=23, column=0, sticky="e", pady=(14, 0))
         ttk.Button(buttons, text=self._t("Custom rules…"), command=lambda: self._site_rules_dialog(
             dialog, rules_state["text"], rules_state["only"], url, set_rules)).pack(side="left", padx=(0, 8))
         ttk.Button(buttons, text=self._t("History…"), command=lambda: self._site_history_window(folder)).pack(side="left", padx=(0, 8))
@@ -177,11 +292,28 @@ class SiteDataMixin:
                 count = max(1, int(pages.get()))
             except (tk.TclError, ValueError):
                 count = 1
+            try:
+                profile = site_profiles.from_settings("Current settings", url, {
+                    "follow": scope.get(), "max_pages": count,
+                    "rules_text": rules_state["text"], "rules_only": rules_state["only"],
+                    "render_js": render.get(), "scroll_for_more": scroll_for_more.get(),
+                    "wait_selector": wait_selector.get(), "click_selector": click_selector.get(),
+                    "click_limit": int(click_limit.get()), "track_fields": track_fields.get(),
+                    "clean": clean.get(), "use_feeds": feeds.get(),
+                })
+            except (site_profiles.ProfileError, ValueError, tk.TclError) as error:
+                messagebox.showerror(self._t("Invalid website profile settings"), str(error), parent=dialog)
+                return
             settings = {
                 "url": url, "folder": folder, "formats": formats,
-                "follow": scope.get(), "max_pages": count if scope.get() != "none" else 1,
-                "respect_robots": True, "render_js": render.get(), "scroll_for_more": scroll_for_more.get(), "repeat": repeat.get(), "images": get_images.get(), "documents": get_files.get(), "preview": True,
-                "rules_text": rules_state["text"], "rules_only": rules_state["only"], "clean": clean.get(), "use_feeds": feeds.get(),
+                "follow": profile.follow, "max_pages": profile.max_pages if profile.follow != "none" else 1,
+                "respect_robots": True, "render_js": profile.render_js,
+                "scroll_for_more": profile.scroll_for_more, "wait_selector": profile.wait_selector,
+                "click_selector": profile.click_selector, "click_limit": profile.click_limit,
+                "track_fields": profile.track_fields, "repeat": repeat.get(),
+                "images": get_images.get(), "documents": get_files.get(), "preview": True,
+                "rules_text": profile.rules_text, "rules_only": profile.rules_only,
+                "clean": profile.clean, "use_feeds": profile.use_feeds,
             }
             if sample.get():
                 settings = site_sample.apply_sample_mode(settings)
@@ -247,6 +379,9 @@ class SiteDataMixin:
                         settings["url"], follow=settings["follow"], max_pages=settings["max_pages"],
                         headers=headers, respect_robots=settings["respect_robots"], render_js=settings.get("render_js", False),
                         scroll_for_more=settings.get("scroll_for_more", False),
+                        wait_selector=settings.get("wait_selector", ""),
+                        click_selector=settings.get("click_selector", ""),
+                        click_limit=settings.get("click_limit", 1),
                         checkpoint_path=str(checkpoint), rules=rules or None, rules_only=bool(settings.get("rules_only")),
                         clean=bool(settings.get("clean")), use_feeds=bool(settings.get("use_feeds")),
                         progress=lambda msg: state.__setitem__("message", msg), cancelled=cancel.is_set,
@@ -276,10 +411,13 @@ class SiteDataMixin:
                         settings["url"], settings["follow"], settings["max_pages"],
                         site_custom.signature(rules), bool(settings.get("rules_only")), bool(settings.get("clean")),
                         bool(settings.get("render_js")), bool(settings.get("use_feeds")),
-                        bool(settings.get("scroll_for_more")))
+                        bool(settings.get("scroll_for_more")), settings.get("track_fields", []),
+                        settings.get("wait_selector", ""), settings.get("click_selector", ""),
+                        settings.get("click_limit", 1))
                     change_text = site_history.compare_and_record(
                         Path(settings["folder"]) / site_history.DB_NAME, key, settings["url"],
-                        site_export.site_to_dict(site), folder / "changes.md")
+                        site_export.site_to_dict(site), folder / "changes.md",
+                        track_fields=settings.get("track_fields", []))
                     if (folder / "changes.md").is_file():
                         files.append(folder / "changes.md")
                     settings["_history_text"] = change_text
@@ -290,7 +428,8 @@ class SiteDataMixin:
                     previous_path = Path(settings.get("last_json") or "")
                     if previous_path.is_file():
                         previous = json.loads(previous_path.read_text(encoding="utf-8"))
-                        changes = site_schedule.diff_tables(previous, current)
+                        changes = site_schedule.diff_tables(
+                            previous, current, track_fields=settings.get("track_fields", []))
                         files.append(site_schedule.write_change_report(
                             changes, folder / "changes.md", previous_path.parent.name))
                         change_text = site_schedule.summarize(changes)
@@ -508,6 +647,8 @@ class SiteDataMixin:
             every_minutes=site_schedule.EVERY[settings["repeat"]], follow=settings["follow"],
             max_pages=settings["max_pages"], respect_robots=settings["respect_robots"],
             render_js=settings.get("render_js", False), scroll_for_more=settings.get("scroll_for_more", False),
+            wait_selector=settings.get("wait_selector", ""), click_selector=settings.get("click_selector", ""),
+            click_limit=settings.get("click_limit", 1), track_fields=list(settings.get("track_fields", [])),
             rules_text=settings.get("rules_text", ""), rules_only=bool(settings.get("rules_only")),
             clean=bool(settings.get("clean")), use_feeds=bool(settings.get("use_feeds")))
         snapshot = first_folder / "snapshot.json"
@@ -539,6 +680,8 @@ class SiteDataMixin:
             "follow": schedule.follow, "max_pages": schedule.max_pages,
             "respect_robots": schedule.respect_robots, "render_js": schedule.render_js,
             "scroll_for_more": schedule.scroll_for_more,
+            "wait_selector": schedule.wait_selector, "click_selector": schedule.click_selector,
+            "click_limit": schedule.click_limit, "track_fields": schedule.track_fields,
             "rules_text": schedule.rules_text, "rules_only": schedule.rules_only, "clean": schedule.clean, "use_feeds": schedule.use_feeds,
             "schedule_id": schedule.id, "last_json": schedule.last_json})
 

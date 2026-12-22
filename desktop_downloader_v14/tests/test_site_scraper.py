@@ -602,6 +602,12 @@ class NetworkTests(unittest.TestCase):
 
     def test_export_writes_every_format(self):
         site = site_scraper.scrape(self.base + "/shop", follow="next", max_pages=2, delay=0)
+        coverage = next(dataset for dataset in site.datasets if dataset.kind == "audit")
+        diagnostics = next(dataset for dataset in site.datasets if dataset.kind == "diagnostics")
+        self.assertEqual(diagnostics.name, "Crawl diagnostics")
+        outcomes = {row[2]: row for row in coverage.rows}
+        self.assertEqual(outcomes[self.base + "/page2"][4], "Fetched")
+        self.assertEqual(outcomes[self.base + "/p/1"][4], "Not attempted")
         with tempfile.TemporaryDirectory() as tmp:
             folder, files = site_export.export_site(site, Path(tmp), ("xlsx", "csv", "json", "md", "sqlite"))
             names = {f.name for f in files}
@@ -628,6 +634,8 @@ class NetworkTests(unittest.TestCase):
             self.assertIn("Page details", workbook.sheetnames)
             self.assertIn("Headings", workbook.sheetnames)
             self.assertIn("Text blocks", workbook.sheetnames)
+            self.assertIn("Crawl coverage", workbook.sheetnames)
+            self.assertIn("Crawl diagnostics", workbook.sheetnames)
             sheet = workbook[[n for n in workbook.sheetnames if n.startswith("Items")][0]]
             self.assertEqual(sheet.max_row, 9)
             self.assertEqual(sheet["A2"].value, "Alpha 14")
@@ -1566,7 +1574,12 @@ class AppFlowTests(unittest.TestCase):
             self.app._run_site_scrape(settings)
             self._pump(4)
         data = json.loads(next(self.out.rglob("*.json")).read_text(encoding="utf-8"))
-        self.assertEqual([t["name"] for t in data["tables"]], ["Laptops"])
+        tables = data["tables"]
+        self.assertEqual(
+            [table["name"] for table in tables if table.get("kind") not in {"audit", "diagnostics"}],
+            ["Laptops"],
+        )
+        self.assertIn("Crawl coverage", [table["name"] for table in tables])
         self.assertEqual(data["tables"][0]["rows"][1], {"Model": "Beta 15", "Brand": "Bolt", "Page": self.base + "/p/2"})
         self.assertGreater(data["tables"][0]["confidence"], 0.8)
 
@@ -1630,6 +1643,63 @@ class AppFlowTests(unittest.TestCase):
             go.invoke()
         self.assertTrue(captured[0]["clean"])
         self.assertTrue(captured[0]["use_feeds"])
+
+    def test_saved_profile_applies_selectors_and_monitored_fields_to_the_crawl(self):
+        import site_profiles
+        from unittest import mock
+        profile = site_profiles.from_settings("Demo profile", self.base + "/shop", {
+            "follow": "next", "max_pages": 2, "render_js": True,
+            "wait_selector": "main", "click_selector": "button.load-more",
+            "click_limit": 2, "track_fields": "Price, Stock",
+        })
+        self.app.history.set_setting(site_profiles.SETTING_KEY, site_profiles.dump([profile]))
+        self.app._site_options_dialog(self.base + "/shop", self.out)
+        dialog = [widget for widget in self.root.winfo_children() if widget.winfo_class() == "Toplevel"][-1]
+        self._pump(0.2)
+
+        def walk(widget):
+            yield widget
+            for child in widget.winfo_children():
+                yield from walk(child)
+
+        buttons = {
+            str(widget.cget("text")): widget for widget in walk(dialog)
+            if widget.winfo_class() == "TButton"
+        }
+        buttons["Apply"].invoke()
+        captured = []
+        with mock.patch.object(self.app, "_run_site_scrape", side_effect=captured.append):
+            buttons["Get data"].invoke()
+
+        self.assertEqual(captured[0]["wait_selector"], "main")
+        self.assertEqual(captured[0]["click_selector"], "button.load-more")
+        self.assertEqual(captured[0]["click_limit"], 2)
+        self.assertEqual(captured[0]["track_fields"], ["Price", "Stock"])
+        self.assertEqual((captured[0]["follow"], captured[0]["max_pages"]), ("next", 2))
+
+    def test_save_current_profile_persists_for_the_site_host(self):
+        import site_profiles
+        from unittest import mock
+        self.app.history.set_setting(site_profiles.SETTING_KEY, "[]")
+        self.app._site_options_dialog(self.base + "/shop", self.out)
+        dialog = [widget for widget in self.root.winfo_children() if widget.winfo_class() == "Toplevel"][-1]
+        self._pump(0.2)
+
+        def walk(widget):
+            yield widget
+            for child in widget.winfo_children():
+                yield from walk(child)
+
+        button = next(widget for widget in walk(dialog)
+                      if widget.winfo_class() == "TButton" and str(widget.cget("text")) == "Save current")
+        with mock.patch("app_site.simpledialog.askstring", return_value="Store profile"):
+            button.invoke()
+
+        saved = site_profiles.load(self.app.history.get_setting(site_profiles.SETTING_KEY))
+        self.assertEqual(len(saved), 1)
+        self.assertEqual(saved[0].name, "Store profile")
+        self.assertEqual(saved[0].host, "127.0.0.1")
+        dialog.destroy()
 
     def test_there_is_no_way_to_switch_robots_txt_off(self):
         from unittest import mock
@@ -1768,7 +1838,11 @@ class AppFlowTests(unittest.TestCase):
 class ScheduleTests(unittest.TestCase):
     def test_due_and_missed_runs_happen_once(self):
         import site_schedule as sc
-        item = sc.Schedule("http://x.test/", "/tmp", ["json"], 60, next_run=1000)
+        item = sc.Schedule(
+            "http://x.test/", "/tmp", ["json"], 60, next_run=1000,
+            wait_selector="main", click_selector="button.more", click_limit=2,
+            track_fields=["Price"],
+        )
         self.assertEqual(sc.due([item], now=999), [])
         self.assertEqual(sc.due([item], now=10_000_000), [item])
         sc.mark_run(item, "ok", "a.json", now=10_000_000)
@@ -1776,6 +1850,10 @@ class ScheduleTests(unittest.TestCase):
         self.assertEqual(sc.due([item], now=10_000_001), [])
         again = sc.load(sc.dump([item]))
         self.assertEqual(again[0].url, "http://x.test/")
+        self.assertEqual((again[0].wait_selector, again[0].click_selector, again[0].click_limit), (
+            "main", "button.more", 2))
+        self.assertEqual(again[0].track_fields, ["Price"])
+        self.assertEqual(sc.load('[{"url":"https://old.test/","folder":"/tmp","formats":["json"],"every_minutes":60}]')[0].track_fields, [])
         self.assertEqual(sc.load("not json"), [])
 
     def test_diff_finds_new_gone_and_changed_rows(self):
@@ -1876,6 +1954,49 @@ class ChangeDetectionTests(unittest.TestCase):
             text = sc.write_change_report(changes, Path(tmp) / "c.md", "old").read_text(encoding="utf-8")
         self.assertIn("$1 → $5", text)
         self.assertIn("rows matched by link", text)
+
+    def test_monitoring_filter_reports_only_selected_fields_and_related_tables(self):
+        import site_schedule as sc
+        old_item = self.table(
+            [{"title": "Pen", "link": "/pen", "price": "$1", "stock": "8"},
+             {"title": "Ink", "link": "/ink", "price": "$2", "stock": "4"}],
+            columns=("title", "link", "price", "stock"))
+        new_item = self.table(
+            [{"title": "Pen", "link": "/pen", "price": "$3", "stock": "0"},
+             {"title": "Cap", "link": "/cap", "price": "$4", "stock": "2"}],
+            columns=("title", "link", "price", "stock"))
+        old_diagnostics = self.table([{"Finding": "OK"}], columns=("Finding",), name="Crawl diagnostics")
+        new_diagnostics = self.table([{"Finding": "Warning"}], columns=("Finding",), name="Crawl diagnostics")
+
+        changes = sc.diff_tables(
+            {"tables": [old_item, old_diagnostics]},
+            {"tables": [new_item, new_diagnostics]},
+            track_fields=["PRICE"],
+        )
+
+        self.assertEqual([change["table"] for change in changes], ["Items 1"])
+        self.assertEqual(changes[0]["changed"][0]["fields"], {"price": ("$1", "$3")})
+        self.assertNotIn("stock", changes[0]["changed"][0]["fields"])
+        self.assertTrue(all("stock" not in row for row in changes[0]["added"] + changes[0]["removed"]))
+        self.assertEqual(len(changes[0]["added"]), 1)
+        self.assertEqual(len(changes[0]["removed"]), 1)
+
+    def test_crawl_audit_tables_do_not_appear_as_site_content_changes(self):
+        import site_schedule as sc
+        old_tables = [
+            self.table([{"target": "/old"}], columns=("target",), name="Crawl coverage", kind="audit"),
+            self.table([{"Finding": "No issues"}], columns=("Finding",), name="Crawl diagnostics",
+                       kind="diagnostics"),
+        ]
+        new_tables = [
+            self.table([{"target": "/new"}], columns=("target",), name="Crawl coverage", kind="audit"),
+            self.table([{"Finding": "One warning"}], columns=("Finding",), name="Crawl diagnostics",
+                       kind="diagnostics"),
+        ]
+        self.assertEqual(
+            sc.diff_tables({"tables": old_tables}, {"tables": new_tables}),
+            [],
+        )
 
 
 class ScheduledRunFlowTests(AppFlowTests):

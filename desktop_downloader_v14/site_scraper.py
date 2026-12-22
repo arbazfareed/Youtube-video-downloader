@@ -9,12 +9,12 @@ JSON or Markdown.
 
 Honest limits (also shown to the user in the app):
 * It reads the HTML the server sends.  Pages that build their content with
-  JavaScript after loading show only what is embedded in that HTML.
+  JavaScript after loading need browser mode; selector actions are explicit and bounded.
 * It does not sign in, solve CAPTCHAs or get around blocks.
-* It follows robots.txt unless the user explicitly chooses otherwise.
+* It respects robots.txt in the crawler's page requests.
 
-Everything except ``fetch`` / ``scrape`` is a pure function, so it is easy to test
-offline.
+Page parsing, profile validation, diagnostics, and change comparison are testable
+without live websites; network and browser operations are kept behind explicit calls.
 """
 from __future__ import annotations
 
@@ -73,6 +73,9 @@ MAX_TEXT_CHARS = 200_000
 MAX_LINKS = 2000
 MAX_IMAGES = 1000
 MAX_ROWS = 50_000
+MAX_COVERAGE_LINKS = 50_000
+MAX_BROWSER_ACTION_CLICKS = 5
+MAX_SELECTOR_WAIT_SECONDS = 8.0
 MAX_SITE_PAGES = 10000
 CRAWL_SECONDS_PER_PAGE = 2.5                 # time budget grows with the page limit
 MAX_CRAWL_SECONDS_LARGE = 10800.0
@@ -2117,7 +2120,9 @@ def _render_once(base_flags: list[str], url: str, timeout: float, wait_ms: int,
 
 
 def _render_with_scrolling(base_flags: list[str], profile: str, url: str, timeout: float, wait_ms: int,
-                           scroll_rounds: int, cancelled: Callable[[], bool] | None) -> str:
+                           scroll_rounds: int, cancelled: Callable[[], bool] | None,
+                           wait_selector: str = "", click_selector: str = "", click_limit: int = 1,
+                           action_notes: list[str] | None = None) -> str:
     """Load the page under real control (DevTools Protocol, over the browser's local debugging
     port) instead of the one-shot ``--dump-dom`` path, so it can be scrolled to the bottom
     repeatedly - picking up "infinite scroll" content that only loads once a page is scrolled
@@ -2153,9 +2158,59 @@ def _render_with_scrolling(base_flags: list[str], profile: str, url: str, timeou
             except site_render_cdp.CDPError:
                 pass            # the new document is still being set up right after navigation; try again
             time.sleep(0.1)
+        if wait_selector:
+            selector_json = json.dumps(wait_selector)
+            selector_deadline = time.monotonic() + min(timeout, MAX_SELECTOR_WAIT_SECONDS)
+            found = False
+            while time.monotonic() < selector_deadline:
+                check_alive()
+                try:
+                    found = bool(session.evaluate(
+                        f"Boolean(document.querySelector({selector_json}))"))
+                except site_render_cdp.CDPError as error:
+                    raise ScrapeError(f"The wait selector could not be used: {error}", "invalid") from error
+                if found:
+                    break
+                time.sleep(0.2)
+            if not found and action_notes is not None:
+                action_notes.append(
+                    f"Wait selector '{wait_selector}' was not found on {url}; available page content was still read.")
+        if click_selector:
+            selector_json = json.dumps(click_selector)
+            expression = (
+                "(() => { const matches = Array.from(document.querySelectorAll(" + selector_json + ")); "
+                "const button = matches.find(element => { "
+                "if (!(element instanceof HTMLButtonElement) || element.type !== 'button' "
+                "|| element.disabled || element.form) return false; "
+                "const style = window.getComputedStyle(element); "
+                "const label = [element.getAttribute('aria-label') || '', element.innerText || ''].join('\\n'); "
+                "return element.getClientRects().length > 0 && style.visibility !== 'hidden' "
+                "&& style.display !== 'none' && style.opacity !== '0' "
+                "&& /^(load|show|view|see)\\s+more\\b|^more\\s+(results|items|posts|products)\\b|^load\\s+(older|next)\\b/mi.test(label); "
+                "}); "
+                "if (!button) return 'unavailable'; button.click(); return 'clicked'; })()")
+            clicked = 0
+            for _ in range(min(max(1, click_limit), MAX_BROWSER_ACTION_CLICKS)):
+                check_alive()
+                try:
+                    result = session.evaluate(expression)
+                except site_render_cdp.CDPError as error:
+                    raise ScrapeError(f"The load-more selector could not be used: {error}", "invalid") from error
+                if result != "clicked":
+                    if action_notes is not None:
+                        action_notes.append(
+                            f"No enabled, non-form button matched '{click_selector}' on {url}; remaining clicks were skipped.")
+                    break
+                clicked += 1
+                settle_deadline = time.monotonic() + 0.5
+                while time.monotonic() < settle_deadline:
+                    check_alive()
+                    time.sleep(min(0.1, settle_deadline - time.monotonic()))
+            if clicked and action_notes is not None:
+                action_notes.append(f"Clicked the selected load-more button {clicked} time(s) on {url}.")
         previous_height = -1
         settled = 0
-        for _ in range(min(max(1, scroll_rounds), MAX_SCROLL_ROUNDS)):
+        for _ in range(min(max(0, scroll_rounds), MAX_SCROLL_ROUNDS)):
             check_alive()
             try:
                 session.evaluate("window.scrollTo(0, document.body.scrollHeight)")
@@ -2190,7 +2245,8 @@ def _render_with_scrolling(base_flags: list[str], profile: str, url: str, timeou
 
 def render_with_browser(url: str, timeout: float = 45.0, wait_ms: int = 8000, browser: str | None = None,
                         cancelled: Callable[[], bool] | None = None, blocked: list[str] | None = None,
-                        scroll_rounds: int = 0) -> str:
+                        scroll_rounds: int = 0, wait_selector: str = "", click_selector: str = "",
+                        click_limit: int = 1, action_notes: list[str] | None = None) -> str:
     """The page's HTML after its JavaScript has run, using the installed browser headlessly.
 
     Safe-network mode: the browser can only reach the internet through :mod:`site_render_proxy`, which
@@ -2200,8 +2256,18 @@ def render_with_browser(url: str, timeout: float = 45.0, wait_ms: int = 8000, br
     ``scroll_rounds`` (0 by default) asks the page to be scrolled to the bottom up to that many times,
     pausing after each scroll for content that only loads once the page is scrolled this far - the
     common "infinite scroll" pattern. 0 keeps the previous one-shot behaviour (load, wait, read) exactly
-    as it was.
+    as it was. ``wait_selector`` can wait for a CSS element; ``click_selector`` only clicks visible,
+    enabled native "load more" buttons outside forms, up to ``click_limit`` times.
     """
+    import site_profiles
+    try:
+        wait_selector = site_profiles.validate_selector(wait_selector, "wait-for")
+        click_selector = site_profiles.validate_selector(click_selector, "load-more button")
+    except site_profiles.ProfileError as error:
+        raise ScrapeError(str(error), "invalid") from error
+    if (not isinstance(click_limit, int) or isinstance(click_limit, bool)
+            or not 1 <= click_limit <= MAX_BROWSER_ACTION_CLICKS):
+        raise ScrapeError(f"Load-more clicks must be between 1 and {MAX_BROWSER_ACTION_CLICKS}.", "invalid")
     # Cancellation may already have been requested before a browser process exists.
     # Check before browser discovery/startup as well as while waiting for the process;
     # otherwise a fast browser exit can race past the polling-loop cancellation check.
@@ -2217,8 +2283,10 @@ def render_with_browser(url: str, timeout: float = 45.0, wait_ms: int = 8000, br
     with site_render_proxy.SafeProxy(deadline_seconds=timeout + 15) as proxy, \
             tempfile.TemporaryDirectory(prefix="sd-render-", ignore_cleanup_errors=True) as profile:
         base_flags = _browser_base_flags(browser, proxy.port, profile)
-        if scroll_rounds > 0:
-            html = _render_with_scrolling(base_flags, profile, url, timeout, wait_ms, scroll_rounds, cancelled)
+        if scroll_rounds > 0 or wait_selector or click_selector:
+            html = _render_with_scrolling(
+                base_flags, profile, url, timeout, wait_ms, scroll_rounds, cancelled,
+                wait_selector, click_selector, click_limit, action_notes)
         else:
             html = _render_once(base_flags, url, timeout, wait_ms, cancelled)
         if blocked is not None:
@@ -2240,6 +2308,9 @@ class Fetcher:
                  conditional: dict[str, dict[str, str]] | None = None) -> None:
         self.render = render
         self.scroll = scroll           # only meaningful together with render=True
+        self.wait_selector = ""
+        self.click_selector = ""
+        self.click_limit = 1
         self.session = session or requests.Session()
         self.session.headers.update({
             "User-Agent": BROWSER_UA, "Accept": "text/html,application/xhtml+xml,application/json;q=0.9,*/*;q=0.8",
@@ -2254,6 +2325,7 @@ class Fetcher:
         self.byte_limit = MAX_CRAWL_BYTES
         self._proxy = None                         # the checking proxy for this crawl, started on first use
         self.blocked_requests: list[str] = []      # destinations the browser tried to reach that safe-network mode refused
+        self.browser_action_notes: list[str] = []
         self.throttled = 0              # times the site asked us to slow down (429 / 503)
         self.last_seconds = 0.0         # how long the last page took to arrive
         # ETag/Last-Modified validators known from a previous run (url -> {"etag":.., "last_modified":..}),
@@ -2431,9 +2503,13 @@ class Fetcher:
         # JavaScript mode: the plain request above already answered the questions a browser cannot - the real
         # status (a 404, a block or a login page raises exactly as in normal mode) and the address after redirects.
         # Only a page that is really there is then opened in the browser to let its scripts build the content.
+        action_notes: list[str] = []
         html = render_with_browser(
             final_url, cancelled=self.cancelled, blocked=self.blocked_requests,
-            scroll_rounds=DEFAULT_SCROLL_ROUNDS if self.scroll else 0)
+            scroll_rounds=DEFAULT_SCROLL_ROUNDS if self.scroll else 0,
+            wait_selector=self.wait_selector, click_selector=self.click_selector,
+            click_limit=self.click_limit, action_notes=action_notes)
+        self.browser_action_notes.extend(action_notes)
         if len(html.encode("utf-8", errors="ignore")) > MAX_PAGE_BYTES:
             raise ScrapeError(f"This page is larger than the {MAX_PAGE_BYTES // (1024 * 1024)} MB per-page limit.", "size_limit")
         return final_url, status, "text/html", html
@@ -2769,6 +2845,71 @@ def pages_overview(pages: list[PageData]) -> Dataset:
           site_soft404.LABELS.get(p.soft_failure, ""), " ".join(p.notes)] for p in pages])
 
 
+def crawl_coverage_dataset(site: SiteData) -> Dataset | None:
+    """Summarize outcomes for discovered links without making additional requests."""
+    if not site.pages:
+        return None
+
+    def key_for(address: str) -> str:
+        try:
+            return site_discovery.site_key(address) if address else ""
+        except ValueError:
+            return ""
+
+    fetched_pages: dict[str, PageData] = {}
+    for page in site.pages:
+        for address in (page.url, page.final_url, page.meta.get("canonical", "")):
+            key = key_for(address)
+            if key:
+                fetched_pages.setdefault(key, page)
+    failures: dict[str, dict] = {
+        key: failure
+        for failure in site.failures
+        if (key := key_for(str(failure.get("url", ""))))
+    }
+
+    headers = ["Source page", "Link text", "Target URL", "Scope", "Crawl status", "HTTP status", "Details"]
+    rows = []
+    seen: set[tuple[str, str]] = set()
+    for page in site.pages:
+        source = page.final_url or page.url
+        for link in page.links:
+            target = str(link.get("url", "")).strip()
+            if not target:
+                continue
+            identity = (source, target)
+            if identity in seen:
+                continue
+            seen.add(identity)
+            is_internal = link.get("type") == "internal"
+            scope = "Internal" if is_internal else "External"
+            status, http_status, details = "Not attempted", "", "Not fetched during this crawl."
+            if not is_internal:
+                status, details = "Not checked", "External links are not probed."
+            else:
+                key = key_for(target)
+                fetched = fetched_pages.get(key)
+                failure = failures.get(key)
+                if fetched:
+                    status, http_status = "Fetched", str(fetched.status)
+                    details = site_soft404.LABELS.get(fetched.soft_failure, fetched.soft_failure)
+                elif failure:
+                    status = "Failed"
+                    details = ": ".join(filter(None, (
+                        str(failure.get("reason", "")), str(failure.get("message", "")),
+                    )))
+            rows.append([
+                source, str(link.get("text", "")), target, scope, status, http_status, details,
+            ])
+            if len(rows) >= MAX_COVERAGE_LINKS:
+                break
+        if len(rows) >= MAX_COVERAGE_LINKS:
+            break
+    if not rows:
+        return None
+    return Dataset("Crawl coverage", "audit", headers, rows, site.start_url)
+
+
 def _read_discovered_xml_feed(
     fetcher: Fetcher, address: str, delay: float, report: Callable[[str], None],
 ) -> tuple[PageData | None, str]:
@@ -2798,7 +2939,8 @@ def _checkpoint_headers_fingerprint(headers) -> str:
 
 def _checkpoint_config(*, follow: str, max_pages: int, render_js: bool, fetcher: Fetcher,
                        use_sitemap: bool, use_feeds: bool, rules: list | None,
-                       rules_only: bool, scroll_for_more: bool = False) -> dict:
+                       rules_only: bool, scroll_for_more: bool = False,
+                       wait_selector: str = "", click_selector: str = "", click_limit: int = 1) -> dict:
     """Return every setting that can change crawl access or collected results."""
     import site_custom
 
@@ -2809,6 +2951,9 @@ def _checkpoint_config(*, follow: str, max_pages: int, render_js: bool, fetcher:
         "max_pages": max_pages,
         "render_js": bool(render_js),
         "scroll_for_more": bool(scroll_for_more),
+        "wait_selector": wait_selector,
+        "click_selector": click_selector,
+        "click_limit": click_limit,
         "respect_robots": bool(getattr(fetcher, "respect_robots", True)),
         "use_sitemap": bool(use_sitemap),
         "use_feeds": bool(use_feeds),
@@ -2984,6 +3129,9 @@ def scrape(
     fetcher: Fetcher | None = None,
     render_js: bool = False,
     scroll_for_more: bool = False,
+    wait_selector: str = "",
+    click_selector: str = "",
+    click_limit: int = 1,
     checkpoint_path: str | None = None,
     use_sitemap: bool = True,
     rules: list | None = None,
@@ -3008,20 +3156,39 @@ def scrape(
     if parts.scheme not in {"http", "https"} or not parts.hostname:
         raise ScrapeError("Enter a full web address that starts with http:// or https://", "invalid")
     _validate_public_url(url.strip())
+    import site_profiles
+    try:
+        wait_selector = site_profiles.validate_selector(wait_selector, "wait-for")
+        click_selector = site_profiles.validate_selector(click_selector, "load-more button")
+    except site_profiles.ProfileError as error:
+        raise ScrapeError(str(error), "invalid") from error
+    if (not isinstance(click_limit, int) or isinstance(click_limit, bool)
+            or not 1 <= click_limit <= MAX_BROWSER_ACTION_CLICKS):
+        raise ScrapeError(f"Load-more clicks must be between 1 and {MAX_BROWSER_ACTION_CLICKS}.", "invalid")
+    effective_render_js = bool(render_js or getattr(fetcher, "render", False))
+    effective_scroll = bool(scroll_for_more or getattr(fetcher, "scroll", False))
+    if (wait_selector or click_selector) and not effective_render_js:
+        raise ScrapeError("Enable JavaScript mode to use page selectors.", "invalid")
     max_pages = max(1, min(int(max_pages), MAX_SITE_PAGES))
     owns_fetcher = fetcher is None
     auto_render_tried = False
-    fetcher = fetcher or Fetcher(headers, respect_robots, render=render_js, cancelled=cancelled,
-                                 scroll=scroll_for_more, conditional=conditional)
+    fetcher = fetcher or Fetcher(headers, respect_robots, render=effective_render_js, cancelled=cancelled,
+                                 scroll=effective_scroll, conditional=conditional)
+    fetcher.render = effective_render_js
+    fetcher.scroll = effective_scroll
+    fetcher.wait_selector = wait_selector
+    fetcher.click_selector = click_selector
+    fetcher.click_limit = click_limit
     previous_pages = previous_pages or {}
     if hasattr(fetcher, "byte_limit"):
         fetcher.byte_limit = max(fetcher.byte_limit, crawl_byte_limit(max_pages))
     if cancelled is not None:
         fetcher.cancelled = cancelled
     checkpoint_config = _checkpoint_config(
-        follow=follow, max_pages=max_pages, render_js=render_js, fetcher=fetcher,
+        follow=follow, max_pages=max_pages, render_js=effective_render_js, fetcher=fetcher,
         use_sitemap=use_sitemap, use_feeds=use_feeds, rules=rules, rules_only=rules_only,
-        scroll_for_more=scroll_for_more,
+        scroll_for_more=effective_scroll, wait_selector=wait_selector,
+        click_selector=click_selector, click_limit=click_limit,
     )
     restored = _load_checkpoint(checkpoint_path, url, checkpoint_config) if checkpoint_path else None
     if restored is None:
@@ -3231,6 +3398,8 @@ def scrape(
         site.notes.append(
             f"JavaScript mode refused {len(fetcher.blocked_requests)} request(s) from the page(s) to private, local or "
             f"reserved addresses (for example {fetcher.blocked_requests[0]}).")
+    for note in dict.fromkeys(getattr(fetcher, "browser_action_notes", [])):
+        site.notes.append(note)
     if follow == "next" and queue and len(site.pages) >= max_pages:
         site.notes.append(f"Stopped after {max_pages} pages; there are more.")
     if follow == "site" and len(site.pages) >= max_pages and queue:
@@ -3276,11 +3445,16 @@ def scrape(
         site_clean.clean_site(site)
     if len(site.pages) > 1:
         site.datasets.insert(0, pages_overview(site.pages))
+    coverage = crawl_coverage_dataset(site)
+    if coverage is not None:
+        site.datasets.append(coverage)
     for page in site.pages[:1]:
         site.notes.extend(page.notes)
     if len(site.pages) > 1:
         for page in site.pages[1:]:
             site.notes.extend(f"{page.final_url}: {n}" for n in page.notes)
+    import site_diagnostics
+    site.datasets.append(site_diagnostics.dataset(site))
     site.conditional = dict(getattr(fetcher, "new_conditional", {}))
     if owns_fetcher:
         fetcher.close()

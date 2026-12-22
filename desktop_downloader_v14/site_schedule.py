@@ -22,6 +22,10 @@ class Schedule:
     respect_robots: bool = True
     render_js: bool = False
     scroll_for_more: bool = False
+    wait_selector: str = ""
+    click_selector: str = ""
+    click_limit: int = 1
+    track_fields: list[str] = field(default_factory=list)
     rules_text: str = ""
     rules_only: bool = False
     use_feeds: bool = False         # old schedules keep page reading so their snapshots stay comparable
@@ -115,39 +119,67 @@ def _match_old_table(table: dict, old_tables: list[dict], used: set[int]) -> dic
     return None
 
 
-def diff_tables(previous: dict, current: dict) -> list[dict]:
+def diff_tables(
+    previous: dict, current: dict, track_fields: list[str] | tuple[str, ...] | None = None,
+) -> list[dict]:
     """Compare two ``site_export.site_to_dict`` results table by table.
 
     Also reports tables that appeared or disappeared and tables whose columns changed.
+    Crawl coverage and diagnostic tables describe the run, not changes to site content,
+    so they are excluded alongside the Pages overview.
+    When ``track_fields`` is non-empty, cell changes and schema differences are limited
+    to those field names; row additions and removals remain visible.
     """
-    old_tables = [t for t in previous.get("tables", []) if t.get("kind") != "pages"]
+    tracked = {str(name).strip().casefold() for name in (track_fields or []) if str(name).strip()}
+    non_content_kinds = {"pages", "audit", "diagnostics"}
+
+    def fields_only(row: dict, columns: list[str], key: str = "") -> dict:
+        if not tracked:
+            return row
+        allowed = {column for column in columns if column.casefold() in tracked}
+        if key:
+            allowed.add(key)
+        return {column: value for column, value in row.items() if column in allowed}
+
+    old_tables = [t for t in previous.get("tables", []) if t.get("kind") not in non_content_kinds]
     used: set[int] = set()
     changes: list[dict] = []
     for table in current.get("tables", []):
-        if table.get("kind") == "pages":
+        if table.get("kind") in non_content_kinds:
             continue
         before = _match_old_table(table, old_tables, used)
         if before is None:
+            if tracked and not any(column.casefold() in tracked for column in table["columns"]):
+                continue
             changes.append({"table": table["name"], "status": "table_added", "key": "", "added": [],
                             "removed": [], "changed": [], "rows": len(table["rows"])})
             continue
         old_columns, new_columns = list(before["columns"]), list(table["columns"])
+        if tracked and not any(column.casefold() in tracked for column in old_columns + new_columns):
+            continue
         new_only = [c for c in new_columns if c not in old_columns and c not in _IGNORED_COLUMNS]
         old_only = [c for c in old_columns if c not in new_columns and c not in _IGNORED_COLUMNS]
+        if tracked:
+            new_only = [column for column in new_only if column.casefold() in tracked]
+            old_only = [column for column in old_only if column.casefold() in tracked]
         common = [c for c in new_columns if c in old_columns]
         key = _pick_key(common, table["rows"]) if common else None
         if key is not None and _pick_key(common, before["rows"]) != key:
             key = None                                   # the old data cannot be matched by this column
         old_rows = _identities(before["rows"], common, key)
         new_rows = _identities(table["rows"], common, key)
-        added = [r for k, r in new_rows.items() if k not in old_rows]
-        removed = [r for k, r in old_rows.items() if k not in new_rows]
+        added = [fields_only(r, common, key or "") for k, r in new_rows.items() if k not in old_rows]
+        removed = [fields_only(r, common, key or "") for k, r in old_rows.items() if k not in new_rows]
         changed = []
         for k, row in new_rows.items():
             old = old_rows.get(k)
             if old is None:
                 continue
-            fields = [c for c in common if c not in _IGNORED_COLUMNS and _clean(old.get(c)) != _clean(row.get(c))]
+            fields = [
+                c for c in common
+                if c not in _IGNORED_COLUMNS and (not tracked or c.casefold() in tracked)
+                and _clean(old.get(c)) != _clean(row.get(c))
+            ]
             if fields:
                 changed.append({"key": k, "fields": {c: (old.get(c, ""), row.get(c, "")) for c in fields}})
         schema = {"added_columns": new_only, "removed_columns": old_only}
@@ -156,7 +188,8 @@ def diff_tables(previous: dict, current: dict) -> list[dict]:
                             "key": key or "(whole row)", "added": added, "removed": removed, "changed": changed,
                             "schema": schema})
     for index, old in enumerate(old_tables):
-        if index not in used:
+        if index not in used and (
+                not tracked or any(column.casefold() in tracked for column in old.get("columns", []))):
             changes.append({"table": old["name"], "status": "table_removed", "key": "", "added": [],
                             "removed": [], "changed": [], "rows": len(old["rows"])})
     return changes

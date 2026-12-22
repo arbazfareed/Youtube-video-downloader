@@ -244,6 +244,40 @@ class ExtractionQualityTests(unittest.TestCase):
             for name in ("pages", "page-details", "headings", "text-blocks"):
                 self.assertTrue(any(filename.endswith(f"-{name}.csv") for filename in csv_names), name)
 
+    def test_crawl_coverage_distinguishes_known_and_unchecked_link_outcomes(self):
+        source = site_scraper.PageData("https://example.test/")
+        source.links = [
+            {"url": "https://www.example.test/fetched/?utm_source=nav", "text": "Fetched", "type": "internal"},
+            {"url": "https://example.test/broken", "text": "Broken", "type": "internal"},
+            {"url": "https://example.test/later", "text": "Later", "type": "internal"},
+            {"url": "https://outside.test/page", "text": "External", "type": "external"},
+            {"url": "https://example.test/later", "text": "Later", "type": "internal"},
+        ]
+        fetched = site_scraper.PageData("http://www.example.test/fetched/", status=200)
+        site = site_scraper.SiteData(
+            source.url,
+            pages=[source, fetched],
+            failures=[{"url": "http://example.test/broken", "reason": "http", "message": "HTTP 404"}],
+        )
+
+        coverage = site_scraper.crawl_coverage_dataset(site)
+
+        if coverage is None:
+            self.fail("Expected coverage for pages with discovered links")
+        self.assertEqual(coverage.name, "Crawl coverage")
+        outcomes = {row[1]: row for row in coverage.rows}
+        self.assertEqual(outcomes["Fetched"][4:6], ["Fetched", "200"])
+        self.assertEqual(outcomes["Broken"][4], "Failed")
+        self.assertIn("HTTP 404", outcomes["Broken"][6])
+        self.assertEqual(outcomes["Later"][4], "Not attempted")
+        self.assertEqual(outcomes["External"][4], "Not checked")
+        self.assertEqual(len(coverage.rows), 4)
+
+        site.datasets.append(coverage)
+        exported = {table.name: table for table in site_export._all_tables(site)}
+        self.assertIn("Crawl coverage", exported)
+        self.assertEqual(exported["Crawl coverage"].rows, coverage.rows)
+
 
 if __name__ == "__main__":
     unittest.main()

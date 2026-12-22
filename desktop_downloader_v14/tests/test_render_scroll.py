@@ -52,6 +52,24 @@ setInterval(checkScroll, 50);
 </script>
 </body></html>"""
 
+BUTTON_PAGE = """<!doctype html><html><body>
+<main id="items"><p class="item">Item 1</p></main>
+<button id="load" type="button" aria-label="Load more">Load more</button>
+<script>
+let itemCount = 1;
+document.querySelector("#load").addEventListener("click", () => {
+  document.querySelector("#items").insertAdjacentHTML("beforeend", `<p class="item">Item ${++itemCount}</p>`);
+  if (itemCount === 3) document.querySelector("#load").disabled = true;
+});
+</script></body></html>"""
+
+FORM_BUTTON_PAGE = BUTTON_PAGE.replace(
+    '<button id="load" type="button" aria-label="Load more">Load more</button>',
+    '<form><button id="load" type="button" aria-label="Load more">Load more</button></form>')
+HIDDEN_BUTTON_PAGE = BUTTON_PAGE.replace(
+    '<button id="load" type="button" aria-label="Load more">',
+    '<button id="load" type="button" aria-label="Load more" style="display:none">')
+
 
 class InfiniteScrollSite(http.server.BaseHTTPRequestHandler):
     def log_message(self, *a):
@@ -64,7 +82,9 @@ class InfiniteScrollSite(http.server.BaseHTTPRequestHandler):
             self.send_header("Content-Length", "0")
             self.end_headers()
             return
-        data = INFINITE_SCROLL_PAGE.encode()
+        data = (FORM_BUTTON_PAGE if path == "/form" else
+                HIDDEN_BUTTON_PAGE if path == "/hidden" else
+                BUTTON_PAGE if path == "/button" else INFINITE_SCROLL_PAGE).encode()
         self.send_response(200)
         self.send_header("Content-Type", "text/html")
         self.send_header("Content-Length", str(len(data)))
@@ -119,6 +139,32 @@ class ScrollRenderingTests(unittest.TestCase):
         rows = next(d for d in site.datasets if d.kind == "items").rows
         self.assertEqual(len(rows), ITEMS_PER_SCROLL)
         self.assertNotIn([f"Item {TOTAL_ITEMS}"], rows)
+
+    def test_wait_selector_and_bounded_load_more_clicks_reveal_more_content(self):
+        from bs4 import BeautifulSoup
+        html = site_scraper.render_with_browser(
+            self.url + "button", wait_ms=1000, wait_selector="#items .item",
+            click_selector="#load", click_limit=2)
+
+        self.assertEqual(len(BeautifulSoup(html, "html.parser").select("#items .item")), 3)
+        self.assertIn("Item 3", html)
+
+    def test_scrape_passes_profile_actions_into_javascript_rendering(self):
+        site = site_scraper.scrape(
+            self.url + "button", delay=0, use_sitemap=False, render_js=True,
+            wait_selector="#items .item", click_selector="#load", click_limit=2)
+
+        self.assertIn("Item 3", site.pages[0].text)
+
+    def test_load_more_action_skips_buttons_inside_forms_or_hidden_from_view(self):
+        from bs4 import BeautifulSoup
+        for path in ("form", "hidden"):
+            with self.subTest(path=path):
+                notes = []
+                html = site_scraper.render_with_browser(
+                    self.url + path, wait_ms=1000, click_selector="#load", click_limit=1, action_notes=notes)
+                self.assertEqual(len(BeautifulSoup(html, "html.parser").select("#items .item")), 1)
+                self.assertTrue(any("No enabled, non-form button" in note for note in notes))
 
     def test_cancelling_during_a_scroll_stops_the_browser_quickly(self):
         import time

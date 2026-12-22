@@ -1,18 +1,17 @@
-"""A minimal Chrome DevTools Protocol client, used only to drive scrolling in the website
-scraper's JavaScript-rendering mode.
+"""A minimal Chrome DevTools Protocol client for website JavaScript-rendering mode.
 
 Until now, JavaScript mode loaded a page exactly once (Chrome's own ``--dump-dom`` headless
 flag: load, wait a fixed budget, dump the DOM, exit) and could never see content that only
 appears after the page itself scrolls further down - the common "infinite scroll" pattern used
 by social feeds, product listings and the like. Reading that content back out needs an actual
-back-and-forth with the running browser: scroll, wait, check whether anything new arrived, and
-repeat - which the one-shot ``--dump-dom`` flag cannot do.
+back-and-forth with the running browser: wait for a selected element, optionally click a bounded
+"load more" control, scroll, and read the final DOM - which the one-shot ``--dump-dom`` flag cannot do.
 
 This module is deliberately small. It is not a general browser-automation library (that job
 belongs to something like Selenium or Playwright, which this project does not depend on): it
-implements only the handful of DevTools Protocol commands the scroll loop in
-:func:`site_scraper.render_with_browser` needs - navigate, evaluate a JavaScript expression, and
-nothing else. Everything still goes through the same :mod:`site_render_proxy` safe-network proxy
+implements only the handful of DevTools Protocol commands :func:`site_scraper.render_with_browser`
+needs - navigate and evaluate fixed, escaped expressions, and nothing else. Everything still goes
+through the same :mod:`site_render_proxy` safe-network proxy
 as the one-shot path; this module only talks to Chrome's own local debugging port on
 ``127.0.0.1``, never to the page's own network traffic.
 """
