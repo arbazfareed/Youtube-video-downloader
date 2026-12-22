@@ -1,4 +1,4 @@
-"""Write scraped website data as Excel, CSV, JSON and Markdown files."""
+"""Write scraped website data as Excel, CSV, JSON, Word and Markdown files."""
 from __future__ import annotations
 
 import csv
@@ -11,16 +11,18 @@ from urllib.parse import urlsplit
 
 from site_scraper import Dataset, SiteData, field_quality
 
-FORMATS = ("xlsx", "csv", "json", "md", "sqlite")
+FORMATS = ("xlsx", "csv", "json", "md", "docx", "sqlite")
 FORMAT_LABELS = {
     "xlsx": "Excel workbook (.xlsx)",
     "csv": "CSV files (one per table)",
     "json": "JSON (everything, structured)",
     "md": "Markdown report (.md)",
+    "docx": "Word document (.docx)",
     "sqlite": "SQLite database (.sqlite)",
 }
 _ILLEGAL_XLSX = re.compile(r"[\x00-\x08\x0b\x0c\x0e-\x1f]")
 _MD_ROW_LIMIT = 200
+_DOCX_ROW_LIMIT = 200
 
 
 _PLAIN_NUMBER = re.compile(r"[+-]?\s?\d[\d,]*(?:\.\d+)?(?:[eE][+-]?\d+)?\s?%?"
@@ -371,6 +373,73 @@ def write_markdown(site: SiteData, path: Path) -> Path:
     return path
 
 
+def write_docx(site: SiteData, path: Path) -> Path:
+    from docx import Document
+
+    document = Document()
+    first = site.pages[0] if site.pages else None
+    title = first.title if first and first.title else site.start_url
+    document.add_heading(title, level=0)
+    document.add_paragraph(f"Address: {site.start_url}")
+    document.add_paragraph(f"Read on: {site.fetched_at}")
+    document.add_paragraph(f"Contents: {site.summary()}")
+    if first and first.description:
+        document.add_paragraph(f"Description: {first.description}")
+    for note in site.notes:
+        document.add_paragraph(f"Note: {note}")
+
+    if site.failures:
+        document.add_heading("Pages that could not be read", level=1)
+        for failure in site.failures:
+            document.add_paragraph(
+                f"{failure.get('url', '')} - {failure.get('message', '')}",
+                style="List Bullet",
+            )
+
+    for page in site.pages:
+        if len(site.pages) > 1:
+            document.add_heading(page.title or page.final_url or page.url, level=1)
+            document.add_paragraph(page.final_url or page.url)
+        if page.headings:
+            document.add_heading("Outline", level=2)
+            for level, text in page.headings[:60]:
+                style_level = min(max(level + 1, 2), 4)
+                document.add_paragraph(text, style=f"Heading {style_level}")
+        if page.text:
+            document.add_heading("Text", level=2)
+            document.add_paragraph(page.text)
+
+    for table in _all_tables(site):
+        if table.kind in {"text", "headings"}:
+            continue
+        document.add_heading(table.name, level=1)
+        if table.confidence >= 0:
+            document.add_paragraph(
+                f"Confidence {round(table.confidence * 100)}%: {table.reason}",
+            )
+        if not table.headers:
+            continue
+        word_table = document.add_table(rows=1, cols=len(table.headers))
+        word_table.style = "Table Grid"
+        for index, header in enumerate(table.headers):
+            word_table.rows[0].cells[index].text = str(header)
+        for row in table.rows[:_DOCX_ROW_LIMIT]:
+            cells = word_table.add_row().cells
+            for index in range(len(table.headers)):
+                cells[index].text = (
+                    str(row[index]) if index < len(row) and row[index] is not None else ""
+                )
+        if len(table.rows) > _DOCX_ROW_LIMIT:
+            document.add_paragraph(
+                f"{len(table.rows) - _DOCX_ROW_LIMIT} more rows were omitted. "
+                "Choose Excel, CSV, JSON, or SQLite to export all rows.",
+            )
+
+    document.core_properties.title = title
+    document.save(path)
+    return path
+
+
 def export_site(site: SiteData, base_folder: Path, formats: tuple[str, ...] | list[str] = ("xlsx", "json", "md")) -> tuple[Path, list[Path]]:
     """Write the chosen formats into a new folder; returns (folder, files written)."""
     chosen = [f for f in FORMATS if f in set(formats)]
@@ -397,6 +466,8 @@ def export_site(site: SiteData, base_folder: Path, formats: tuple[str, ...] | li
         files.append(write_json(site, folder / f"{stem}.json"))
     if "md" in chosen:
         files.append(write_markdown(site, folder / f"{stem}.md"))
+    if "docx" in chosen:
+        files.append(write_docx(site, folder / f"{stem}.docx"))
     if "sqlite" in chosen:
         import site_sqlite
         files.append(site_sqlite.write_sqlite(site, folder / f"{stem}.sqlite", _all_tables(site)))
