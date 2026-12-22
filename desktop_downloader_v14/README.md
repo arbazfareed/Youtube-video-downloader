@@ -375,6 +375,19 @@ would need a separate application and platform-specific packaging.
   **Completed**, or **Media library**. The main screen keeps the link, save
   folder, common media choices, progress, and queue visible; less common
   controls remain under **Settings** and **More settings**.
+- **Website data and reusable templates:** Website data mode extracts readable
+  page content into the selected formats and always respects the site's
+  `robots.txt`. Site profiles are matched to a host; reusable extraction
+  templates can be applied to other sites. Both save extraction rules and
+  related page settings locally.
+- **Scheduled website re-checks:** A repeated scrape normally runs only while
+  the app is open. On Windows, open **Scheduled…** and enable **Run repeats
+  while the app is closed** to register a per-user Task Scheduler job. The
+  Windows user must remain signed in; the task checks for due runs every
+  minute, saves a new snapshot and change report, and records failures in the
+  schedule list and local `site-schedule-runner.log`. No administrator access
+  or account password is required. Turn the option off to remove the task;
+  app-open scheduling continues to work.
 - **Convert local media to MP3:** Choose **Convert to MP3** in the sidebar,
   select an audio or video file, and choose an `.mp3` destination. The source
   file is preserved. FFmpeg must be installed; conversion runs in the

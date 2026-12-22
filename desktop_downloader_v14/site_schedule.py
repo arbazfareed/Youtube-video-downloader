@@ -9,6 +9,7 @@ from pathlib import Path
 
 EVERY = {"Every hour": 60, "Every day": 24 * 60, "Every week": 7 * 24 * 60}
 SETTING_KEY = "site_schedules"
+TASK_ENABLED_KEY = "site_schedule_task_enabled"
 
 
 @dataclass

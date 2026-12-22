@@ -248,6 +248,7 @@ class DisplayScaleTests(unittest.TestCase):
         for scale in (1.0, 1.25, 1.5):
             for geometry in ("1326x688", "1366x768"):
                 root = tk.Tk()
+                original_scaling = root.tk.call("tk", "scaling")
                 try:
                     root.tk.call("tk", "scaling", scale * 96 / 72)
                     window = appmod.DownloaderApp(root)
@@ -265,6 +266,7 @@ class DisplayScaleTests(unittest.TestCase):
                         self.assertLessEqual(bottom, limit, f"scale {scale}, window {geometry}: controls {bottom - limit}px outside the card")
                 finally:
                     try:
+                        root.tk.call("tk", "scaling", original_scaling)
                         for after_id in root.tk.call("after", "info"):
                             root.tk.call("after", "cancel", after_id)
                         root.destroy()
@@ -281,6 +283,7 @@ class DisplayScaleTests(unittest.TestCase):
         os.environ["XDG_DATA_HOME"] = tempfile.mkdtemp()
         import app as appmod
         root = tk.Tk()
+        original_scaling = root.tk.call("tk", "scaling")
         try:
             root.tk.call("tk", "scaling", 1.5 * 96 / 72)
             window = appmod.DownloaderApp(root)
@@ -309,6 +312,7 @@ class DisplayScaleTests(unittest.TestCase):
             self.assertLessEqual(content_bottom, card_bottom, "a preview control extends below its card")
         finally:
             try:
+                root.tk.call("tk", "scaling", original_scaling)
                 for after_id in root.tk.call("after", "info"):
                     root.tk.call("after", "cancel", after_id)
                 root.destroy()

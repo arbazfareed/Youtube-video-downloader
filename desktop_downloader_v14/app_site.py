@@ -2,8 +2,10 @@
 from __future__ import annotations
 
 import hashlib
+import os
 import threading
 import tkinter as tk
+from collections.abc import Callable
 from pathlib import Path
 from tkinter import messagebox, simpledialog, ttk
 from urllib.parse import urlsplit
@@ -19,7 +21,9 @@ import site_export
 import site_sample
 import site_profiles
 import site_schedule
+import site_schedule_runner
 import site_scraper
+import site_task_scheduler
 from site_scraper import RobotsDisallowed, ScrapeError
 
 LIMITS_TEXT = (
@@ -252,6 +256,140 @@ class SiteDataMixin:
         ttk.Button(profiles_row, text=self._t("Save current"), command=save_profile).pack(side="left", padx=4)
         ttk.Button(profiles_row, text=self._t("Delete"), command=delete_profile).pack(side="left", padx=4)
 
+        try:
+            templates = site_profiles.load_templates(
+                self.history.get_setting(site_profiles.TEMPLATE_SETTING_KEY, "[]"),
+            )
+        except (site_profiles.ProfileError, sqlite3.Error) as error:
+            messagebox.showerror(self._t("Extraction templates"), str(error), parent=dialog)
+            templates = []
+        template_by_label = {}
+        template_name = tk.StringVar(value="")
+        templates_row = ttk.Frame(body)
+        templates_row.grid(row=13, column=0, sticky="w", pady=(4, 0))
+        ttk.Label(templates_row, text=self._t("Reusable extraction template")).pack(side="left")
+        template_box = ttk.Combobox(
+            templates_row, textvariable=template_name, state="readonly", width=28,
+        )
+        template_box.pack(side="left", padx=6)
+
+        def refresh_templates(selected=None) -> None:
+            template_by_label.clear()
+            for template in templates:
+                template_by_label[template.name] = template
+            template_box.configure(values=list(template_by_label))
+            template_name.set(next(
+                (label for label, template in template_by_label.items() if template is selected),
+                next(iter(template_by_label), ""),
+            ))
+
+        refresh_templates()
+
+        def apply_template() -> None:
+            template = template_by_label.get(template_name.get())
+            if template is None:
+                messagebox.showinfo(
+                    self._t("Extraction templates"),
+                    self._t("Choose a saved extraction template first."),
+                    parent=dialog,
+                )
+                return
+            scope.set(template.follow)
+            pages.set(template.max_pages)
+            set_rules(template.rules_text, template.rules_only)
+            render.set(template.render_js)
+            scroll_for_more.set(template.scroll_for_more)
+            wait_selector.set(template.wait_selector)
+            click_selector.set(template.click_selector)
+            click_limit.set(template.click_limit)
+            track_fields.set(", ".join(template.track_fields))
+            clean.set(template.clean)
+            feeds.set(template.use_feeds)
+
+        def save_template() -> None:
+            name = simpledialog.askstring(
+                self._t("Save extraction template"),
+                self._t("Template name"),
+                parent=dialog,
+            )
+            if name is None:
+                return
+            try:
+                template = site_profiles.template_from_settings(name, {
+                    "follow": scope.get(), "max_pages": int(pages.get()),
+                    "rules_text": rules_state["text"], "rules_only": rules_state["only"],
+                    "render_js": render.get(), "scroll_for_more": scroll_for_more.get(),
+                    "wait_selector": wait_selector.get(), "click_selector": click_selector.get(),
+                    "click_limit": int(click_limit.get()), "track_fields": track_fields.get(),
+                    "clean": clean.get(), "use_feeds": feeds.get(),
+                })
+                existing = next(
+                    (item for item in templates if item.name.casefold() == template.name.casefold()),
+                    None,
+                )
+                if existing and not messagebox.askyesno(
+                    self._t("Replace template?"),
+                    self._t("Replace the saved template with this name?"),
+                    parent=dialog,
+                ):
+                    return
+
+                def update(raw: str) -> str:
+                    current = site_profiles.load_templates(raw)
+                    return site_profiles.dump_templates(
+                        site_profiles.upsert_template(current, template),
+                    )
+
+                saved = self.history.update_setting(
+                    site_profiles.TEMPLATE_SETTING_KEY, update, default="[]",
+                )
+                templates[:] = site_profiles.load_templates(saved)
+            except (site_profiles.ProfileError, ValueError, tk.TclError, sqlite3.Error) as error:
+                messagebox.showerror(self._t("Extraction templates"), str(error), parent=dialog)
+                return
+            refresh_templates(next(
+                (item for item in templates if item.name.casefold() == template.name.casefold()),
+                None,
+            ))
+
+        def delete_template() -> None:
+            template = template_by_label.get(template_name.get())
+            if template is None:
+                return
+            if not messagebox.askyesno(
+                self._t("Delete template?"),
+                self._t(f"Delete the template '{template.name}'?"),
+                parent=dialog,
+            ):
+                return
+            try:
+                def update(raw: str) -> str:
+                    current = site_profiles.load_templates(raw)
+                    remaining = [
+                        item for item in current
+                        if item.name.casefold() != template.name.casefold()
+                    ]
+                    return site_profiles.dump_templates(remaining)
+
+                saved = self.history.update_setting(
+                    site_profiles.TEMPLATE_SETTING_KEY, update, default="[]",
+                )
+                templates[:] = site_profiles.load_templates(saved)
+            except (site_profiles.ProfileError, sqlite3.Error) as error:
+                messagebox.showerror(self._t("Extraction templates"), str(error), parent=dialog)
+                return
+            refresh_templates()
+
+        ttk.Button(
+            templates_row, text=self._t("Apply template"), command=apply_template,
+        ).pack(side="left", padx=(0, 4))
+        ttk.Button(
+            templates_row, text=self._t("Save template"), command=save_template,
+        ).pack(side="left", padx=4)
+        ttk.Button(
+            templates_row, text=self._t("Delete template"), command=delete_template,
+        ).pack(side="left", padx=4)
+
         wait_row = ttk.Frame(body)
         wait_row.grid(row=10, column=0, sticky="w", pady=(4, 0))
         ttk.Label(wait_row, text=self._t("Wait for CSS selector")).pack(side="left")
@@ -354,6 +492,16 @@ class SiteDataMixin:
             watcher = self._site_progress_window(cancel, pause_flag, stats, state)
 
         def work():
+            lock_context = None
+            if settings.get("schedule_id"):
+                lock_context = site_schedule_runner.exclusive_run_lock(self.history)
+                try:
+                    acquired = lock_context.__enter__()
+                except Exception as error:
+                    return error
+                if not acquired:
+                    lock_context.__exit__(None, None, None)
+                    return site_schedule_runner.RunSkipped()
             try:
                 site = settings.get("_site")
                 if site is None:
@@ -440,6 +588,9 @@ class SiteDataMixin:
                 return site, folder, files
             except Exception as error:      # reported on the Tk thread below
                 return error
+            finally:
+                if lock_context is not None:
+                    lock_context.__exit__(None, None, None)
 
         future = self.executor.submit(work)
 
@@ -641,6 +792,15 @@ class SiteDataMixin:
     def _site_schedules_save(self, schedules: list) -> None:
         self.history.set_setting(site_schedule.SETTING_KEY, site_schedule.dump(schedules))
 
+    def _site_schedules_update(self, update: Callable[[list], list]) -> list:
+        def mutate(raw: str) -> str:
+            return site_schedule.dump(update(site_schedule.load(raw)))
+
+        raw = self.history.update_setting(
+            site_schedule.SETTING_KEY, mutate, default="[]",
+        )
+        return site_schedule.load(raw)
+
     def _site_schedule_add(self, settings: dict, first_folder: Path, site) -> None:
         schedule = site_schedule.Schedule(
             url=settings["url"], folder=str(settings["folder"]), formats=list(settings["formats"]),
@@ -654,7 +814,7 @@ class SiteDataMixin:
         snapshot = first_folder / "snapshot.json"
         snapshot.write_text(json.dumps(site_export.site_to_dict(site), ensure_ascii=False), encoding="utf-8")
         site_schedule.mark_run(schedule, "First run saved", str(snapshot))
-        self._site_schedules_save(self._site_schedules() + [schedule])
+        self._site_schedules_update(lambda schedules: schedules + [schedule])
 
     def _site_schedule_start(self) -> None:
         """Called once at start-up; checks every minute for runs that are due."""
@@ -687,18 +847,29 @@ class SiteDataMixin:
 
     def _site_scheduled_run_finished(self, settings: dict, outcome) -> None:
         self._site_running_ids.discard(settings["schedule_id"])
-        schedules = self._site_schedules()
-        schedule = next((s for s in schedules if s.id == settings["schedule_id"]), None)
-        if schedule is None:
+        if isinstance(outcome, site_schedule_runner.RunSkipped):
             return
         if isinstance(outcome, Exception):
-            site_schedule.mark_run(schedule, f"Failed: {outcome}"[:200])
+            result = f"Failed: {outcome}"[:200]
+            snapshot = ""
         else:
             _site, folder, _files = outcome
-            site_schedule.mark_run(
-                schedule, settings.get("_change_text") or "Saved", settings.get("_snapshot", ""))
-            self.progress_summary.set(f"{self._t('Website data saved')} ({schedule.last_result}): {folder}")
-        self._site_schedules_save(schedules)
+            result = settings.get("_change_text") or "Saved"
+            snapshot = settings.get("_snapshot", "")
+            self.progress_summary.set(
+                f"{self._t('Website data saved')} ({result}): {folder}",
+            )
+
+        def record_result(schedules: list) -> list:
+            schedule = next(
+                (item for item in schedules if item.id == settings["schedule_id"]),
+                None,
+            )
+            if schedule is not None:
+                site_schedule.mark_run(schedule, result, snapshot)
+            return schedules
+
+        self._site_schedules_update(record_result)
         window = getattr(self, "_site_schedule_win", None)
         if window is not None and window.winfo_exists():
             self._site_schedule_fill()
@@ -710,11 +881,64 @@ class SiteDataMixin:
             return
         window = self._site_schedule_win = tk.Toplevel(self.root)
         window.title(self._t("Scheduled website data"))
-        window.geometry("760x320")
+        window.geometry("800x360")
         window.columnconfigure(0, weight=1)
         window.rowconfigure(1, weight=1)
-        ttk.Label(window, text=self._t("These run only while the app is open. A run that was missed happens once when you open the app."),
-                  wraplength=720).grid(row=0, column=0, sticky="w", padx=12, pady=(10, 4))
+        if os.name == "nt":
+            registered = None
+            try:
+                registered = site_task_scheduler.is_task_registered()
+            except site_task_scheduler.TaskSchedulerError as error:
+                messagebox.showerror(
+                    self._t("Unattended website schedules"),
+                    str(error),
+                    parent=window,
+                )
+            enabled = (
+                self.history.get_setting(site_schedule.TASK_ENABLED_KEY, "0") == "1"
+                and registered is True
+            )
+            if registered is False and self.history.get_setting(
+                site_schedule.TASK_ENABLED_KEY, "0",
+            ) == "1":
+                try:
+                    self.history.set_setting(site_schedule.TASK_ENABLED_KEY, "0")
+                except sqlite3.Error as error:
+                    messagebox.showerror(
+                        self._t("Unattended website schedules"), str(error), parent=window,
+                    )
+                messagebox.showwarning(
+                    self._t("Unattended website schedules"),
+                    self._t("The Windows scheduled task is missing. Re-enable it to register the task again."),
+                    parent=window,
+                )
+            self._site_task_var = tk.BooleanVar(value=enabled)
+            task_row = ttk.Frame(window)
+            task_row.grid(row=0, column=0, sticky="ew", padx=12, pady=(8, 4))
+            task_checkbox = ttk.Checkbutton(
+                task_row,
+                text=self._t(
+                    "Run repeats while the app is closed (Windows; requires this user to be signed in)",
+                ),
+                variable=self._site_task_var,
+                command=self._site_schedule_task_changed,
+            )
+            task_checkbox.pack(side="left")
+            if registered is None:
+                task_checkbox.configure(state="disabled")
+            ttk.Label(
+                window,
+                text=self._t("App-open schedules also run once if a run was missed while the app was closed."),
+                wraplength=760,
+            ).grid(row=3, column=0, sticky="w", padx=12, pady=(2, 4))
+        else:
+            ttk.Label(
+                window,
+                text=self._t(
+                    "These run only while the app is open. A run that was missed happens once when you open the app.",
+                ),
+                wraplength=760,
+            ).grid(row=0, column=0, sticky="w", padx=12, pady=(10, 4))
         columns = ("url", "every", "next", "last")
         tree = self._site_schedule_tree = ttk.Treeview(window, columns=columns, show="headings", selectmode="browse")
         for name, label, width in (("url", "Address", 300), ("every", "Repeats", 90), ("next", "Next run", 130), ("last", "Last result", 190)):
@@ -727,6 +951,21 @@ class SiteDataMixin:
         ttk.Button(bar, text=self._t("Stop repeating"), command=self._site_schedule_remove_selected).pack(side="left", padx=4)
         ttk.Button(bar, text=self._t("Close"), command=window.destroy).pack(side="left", padx=4)
         self._site_schedule_fill()
+
+    def _site_schedule_task_changed(self) -> None:
+        enabled = bool(self._site_task_var.get())
+        try:
+            if enabled:
+                site_task_scheduler.enable(self.history)
+            else:
+                site_task_scheduler.disable(self.history)
+        except (site_task_scheduler.TaskSchedulerError, OSError, sqlite3.Error) as error:
+            self._site_task_var.set(
+                self.history.get_setting(site_schedule.TASK_ENABLED_KEY, "0") == "1",
+            )
+            messagebox.showerror(
+                self._t("Unattended website schedules"), str(error), parent=self._site_schedule_win,
+            )
 
     def _site_schedule_fill(self) -> None:
         tree = self._site_schedule_tree
@@ -745,5 +984,9 @@ class SiteDataMixin:
     def _site_schedule_remove_selected(self) -> None:
         selected = self._site_schedule_tree.selection()
         if selected:
-            self._site_schedules_save([s for s in self._site_schedules() if s.id != selected[0]])
+            self._site_schedules_update(
+                lambda schedules: [
+                    schedule for schedule in schedules if schedule.id != selected[0]
+                ],
+            )
             self._site_schedule_fill()

@@ -6,12 +6,14 @@ from dataclasses import asdict, dataclass, field
 from urllib.parse import urlsplit
 
 MAX_PROFILES = 100
+MAX_TEMPLATES = 100
 MAX_PROFILE_NAME = 60
 MAX_PROFILE_PAGES = 10_000
 MAX_TRACK_FIELDS = 30
 MAX_SELECTOR_LENGTH = 300
 MAX_CLICK_ACTIONS = 5
 SETTING_KEY = "site_profiles"
+TEMPLATE_SETTING_KEY = "site_extraction_templates"
 
 
 class ProfileError(ValueError):
@@ -22,6 +24,23 @@ class ProfileError(ValueError):
 class SiteProfile:
     name: str
     host: str
+    follow: str = "none"
+    max_pages: int = 5
+    rules_text: str = ""
+    rules_only: bool = False
+    render_js: bool = False
+    scroll_for_more: bool = False
+    wait_selector: str = ""
+    click_selector: str = ""
+    click_limit: int = 1
+    track_fields: list[str] = field(default_factory=list)
+    clean: bool = True
+    use_feeds: bool = True
+
+
+@dataclass
+class ExtractionTemplate:
+    name: str
     follow: str = "none"
     max_pages: int = 5
     rules_text: str = ""
@@ -102,7 +121,10 @@ def validate(profile: SiteProfile) -> SiteProfile:
         raise ProfileError("Custom extraction rules are too long.")
     if profile.rules_text.strip():
         import site_custom
-        site_custom.parse_rules(profile.rules_text)
+        try:
+            site_custom.parse_rules(profile.rules_text)
+        except site_custom.RuleError as error:
+            raise ProfileError(str(error)) from error
     for name in ("rules_only", "render_js", "scroll_for_more", "clean", "use_feeds"):
         if not isinstance(getattr(profile, name), bool):
             raise ProfileError(f"The saved profile setting '{name}' must be true or false.")
@@ -171,3 +193,60 @@ def upsert(profiles: list[SiteProfile], profile: SiteProfile) -> list[SiteProfil
 def for_url(profiles: list[SiteProfile], url: str) -> SiteProfile | None:
     host = host_for_url(url)
     return next((profile for profile in profiles if profile.host == host), None)
+
+
+def template_from_settings(name: str, settings: dict) -> ExtractionTemplate:
+    profile = from_settings(name, "https://template.invalid/", settings)
+    values = asdict(profile)
+    values.pop("host")
+    return ExtractionTemplate(**values)
+
+
+def validate_template(template: ExtractionTemplate) -> ExtractionTemplate:
+    values = asdict(template)
+    values["host"] = "template.invalid"
+    profile = validate(SiteProfile(**values))
+    for name in asdict(template):
+        setattr(template, name, getattr(profile, name))
+    return template
+
+
+def dump_templates(templates: list[ExtractionTemplate]) -> str:
+    if len(templates) > MAX_TEMPLATES:
+        raise ProfileError(f"You can save at most {MAX_TEMPLATES} extraction templates.")
+    return json.dumps(
+        [asdict(validate_template(template)) for template in templates],
+        ensure_ascii=False,
+    )
+
+
+def load_templates(raw: str) -> list[ExtractionTemplate]:
+    try:
+        items = json.loads(raw or "[]")
+    except (TypeError, ValueError) as error:
+        raise ProfileError("Saved extraction templates could not be read. Remove or repair them first.") from error
+    if not isinstance(items, list) or len(items) > MAX_TEMPLATES:
+        raise ProfileError(f"Saved templates must be a list of no more than {MAX_TEMPLATES} items.")
+    templates = []
+    for item in items:
+        if not isinstance(item, dict):
+            raise ProfileError("A saved extraction template has an invalid format.")
+        try:
+            templates.append(validate_template(ExtractionTemplate(**item)))
+        except (TypeError, ValueError) as error:
+            raise ProfileError(f"A saved extraction template is invalid: {error}") from error
+    return templates
+
+
+def upsert_template(
+    templates: list[ExtractionTemplate], template: ExtractionTemplate,
+) -> list[ExtractionTemplate]:
+    template = validate_template(template)
+    result = [
+        existing for existing in templates
+        if existing.name.casefold() != template.name.casefold()
+    ]
+    result.append(template)
+    if len(result) > MAX_TEMPLATES:
+        raise ProfileError(f"You can save at most {MAX_TEMPLATES} extraction templates.")
+    return result
