@@ -324,12 +324,20 @@ def create_app(
             if _license_status(item) in {"active", "starts on activation"}
         )
         revoked = sum(1 for item in license_rows if item["status"] == "revoked")
+        analytics = store.analytics(expiring_days=30)
+        revenue_cards = "".join(
+            f'<div class="card"><div class="muted">{_esc(tier)} revenue</div>'
+            f'<h2>${amount:.2f}</h2></div>'
+            for tier, amount in analytics["revenue_by_tier"].items()
+        )
         body = _nav(actor) + (
             '<div class="wrap">'
             '<div class="grid">'
             f'<div class="card"><div class="muted">Customers</div><h2>{len(customer_rows)}</h2></div>'
             f'<div class="card"><div class="muted">Active licenses</div><h2>{active}</h2></div>'
+            f'<div class="card"><div class="muted">Expiring in 30 days</div><h2>{analytics["expiring"]}</h2></div>'
             f'<div class="card"><div class="muted">Revoked</div><h2>{revoked}</h2></div>'
+            f'{revenue_cards}'
             '</div>'
             '<div class="card"><h2>Add customer</h2>'
             '<form method="post" action="/admin/customers">'
@@ -406,6 +414,14 @@ def create_app(
             '<option value="months">Months (30-day units)</option>'
             '<option value="years">Years (365-day units)</option>'
             '</select></div></label>'
+            '<label>Tier<select name="tier">'
+            '<option value="monthly">Monthly</option>'
+            '<option value="3-month">3-month</option>'
+            '<option value="6-month">6-month</option>'
+            '<option value="yearly">Yearly</option>'
+            '<option value="custom" selected>Custom</option>'
+            '</select></label>'
+            '<label>Revenue amount<input name="price" type="number" min="0" step="0.01" value="0"></label>'
             '</div><label style="display:block;margin-top:10px">Features</label>'
             '<select name="features" multiple size="5">'
             '<option value="*" selected>All premium features (*)</option>'
@@ -457,6 +473,8 @@ def create_app(
         duration_amount: int = Form(...),
         duration_unit: str = Form(...),
         features: list[str] = Form(default=["*"]),
+        tier: str = Form(default="custom"),
+        price: float = Form(default=0),
         csrf: str = Form(...),
     ):
         actor = username(request)
@@ -485,6 +503,8 @@ def create_app(
                 issued_by=actor,
                 duration_seconds=duration_seconds,
                 duration_days=duration_seconds // 86400,
+                tier=tier,
+                price=price,
             )
             store.add_audit(
                 actor,
@@ -521,6 +541,15 @@ def create_app(
             f'<p><strong>First activation:</strong> {_esc(item["first_activated_at"] or "Never")}</p>'
             f'<p><strong>Last activation:</strong> {_esc(item["last_activated_at"] or "Never")}</p>'
             f'<p><strong>Signed code:</strong></p><textarea readonly class="code" rows="8">{_esc(item["code"])}</textarea>'
+            '<h3>Transfer / recovery</h3>'
+            '<form method="post" action="/admin/licenses/' + str(item["id"]) + '/transfer">'
+            f'<input type="hidden" name="csrf" value="{_csrf_token(actor, secret)}">'
+            '<label>New device ID</label><input name="new_device_id" pattern="[0-9A-Fa-f]{32}" maxlength="32" required>'
+            '<label style="display:block;margin-top:8px">Existing duration unit</label>'
+            '<input name="duration_amount" type="number" min="1" value="30">'
+            '<select name="duration_unit"><option value="days">Days</option><option value="months">Months</option><option value="years">Years</option></select>'
+            '<div style="margin-top:12px"><button type="submit">Issue replacement and revoke old device</button></div>'
+            '</form>'
             '</div></div>'
         )
         return _page("License detail", body)
@@ -568,6 +597,48 @@ def create_app(
             )
         except (OSError, ValueError) as error:
             return _page("Renewal error", _nav(actor) + f'<div class="wrap"><div class="card bad">{_esc(error)}</div></div>', status=400)
+        return RedirectResponse(f"/admin/licenses/{new_id}", status_code=303)
+
+    @app.post("/admin/licenses/{license_id}/transfer")
+    async def transfer_license_route(
+        request: Request,
+        license_id: int,
+        new_device_id: str = Form(...),
+        duration_amount: int = Form(...),
+        duration_unit: str = Form(...),
+        csrf: str = Form(...),
+    ):
+        actor = username(request)
+        if actor is None:
+            return RedirectResponse("/admin/login", status_code=303)
+        if not hmac.compare_digest(csrf, _csrf_token(actor, secret)):
+            return _page("CSRF rejected", _nav(actor) + '<div class="wrap"><div class="card bad">The form session expired.</div></div>', status=400)
+        item = store.license(license_id)
+        if item is None:
+            return _page("License not found", _nav(actor) + '<div class="wrap"><div class="card bad">License not found.</div></div>', status=404)
+        try:
+            duration_seconds = _duration_seconds(duration_amount, duration_unit)
+            features = __import__("json").loads(str(item["features"]))
+            code = issue_subscription(
+                private_key_path.read_bytes(),
+                target_device=new_device_id,
+                duration_seconds=duration_seconds,
+                features=features,
+                customer=str(item["customer_name"]),
+            )
+            new_id = store.transfer_license(
+                license_id,
+                new_device_id=new_device_id,
+                code=code,
+                expires="On activation",
+                features=features,
+                issued_by=actor,
+                duration_seconds=duration_seconds,
+                tier=str(item.get("tier") or "standard"),
+                price=float(item.get("price") or 0),
+            )
+        except (OSError, ValueError, __import__("json").JSONDecodeError) as error:
+            return _page("Transfer error", _nav(actor) + f'<div class="wrap"><div class="card bad">{_esc(error)}</div></div>', status=400)
         return RedirectResponse(f"/admin/licenses/{new_id}", status_code=303)
 
     @app.post("/admin/licenses/{license_id}/revoke")

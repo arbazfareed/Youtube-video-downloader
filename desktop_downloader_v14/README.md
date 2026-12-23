@@ -447,6 +447,11 @@ would need a separate application and platform-specific packaging.
   `1-year`. The private issuer command is
   `python tools/license_admin.py`; keep its private key outside the source
   repository and never put private keys in packaged app files.
+- **License lifecycle:** New installations receive a 14-day free trial. The
+  Premium status view shows expiry warnings and offline grace-period status.
+  Administrators can transfer or replace a device-bound license for a new
+  computer, and the private dashboard shows active licenses, licenses expiring
+  within 30 days, and revenue totals by pricing tier.
 - **Private license administration dashboard:** On Windows, double-click
   **Setup Admin Dashboard.bat** once. It creates the SQLite database, matching
   Ed25519 signing keys, activation token, and administrator account. Use

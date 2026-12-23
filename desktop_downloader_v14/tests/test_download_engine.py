@@ -949,7 +949,10 @@ class DownloadEngineTests(unittest.TestCase):
         app.history.find_by_url.return_value = object()
         app._has_pending_duplicate = Mock(return_value=False)
 
-        with patch("app.messagebox.askyesno", return_value=False) as confirm:
+        with patch("app.messagebox.askyesno", return_value=False) as confirm, patch(
+            "license_manager.has_premium_feature",
+            return_value=False,
+        ):
             app.add_download()
 
         app.history.find_by_url.assert_called_once_with("https://example.org/video")
