@@ -389,8 +389,15 @@ would need a separate application and platform-specific packaging.
   Windows user must remain signed in; the task checks for due runs every
   minute, saves a new snapshot and change report, and records failures in the
   schedule list and local `site-schedule-runner.log`. No administrator access
-  or account password is required. Turn the option off to remove the task;
-  app-open scheduling continues to work.
+  or account password is required. Unattended automation requires the
+  `unattended_scheduler` premium feature. Turn the option off to remove the
+  task; app-open scheduling continues to work.
+- **Paid automation alerts and retries:** Open **Scheduled website data** >
+  **Alert settings** to configure email/SMTP, Telegram, and WhatsApp (Twilio)
+  notifications. The runner retries temporary crawl failures with exponential
+  backoff, sends failure alerts after final failure, and sends change alerts
+  when a later snapshot differs. Browser rendering and Tesseract OCR remain
+  available for pages and linked assets that require them.
 - **Convert local media to MP3:** Choose **Convert to MP3** in the sidebar,
   select an audio or video file, and choose an `.mp3` destination. The source
   file is preserved. FFmpeg must be installed; conversion runs in the
@@ -408,8 +415,9 @@ would need a separate application and platform-specific packaging.
   signature and are bound to one computer; they can use a fixed expiry date or
   a duration that starts on the customer's first activation. They include
   custom minute, hour, day, month, or year durations; 1 minute is supported
-  for short testing subscriptions.
-  optional feature entitlements. The private issuer command is
+  for short testing subscriptions and optional feature entitlements. The named
+  license command durations are `--duration 1-month`, `3-month`, `6-month`, or
+  `1-year`. The private issuer command is
   `python tools/license_admin.py`; keep its private key outside the source
   repository and never put private keys in packaged app files.
 - **Private license administration dashboard:** On Windows, double-click

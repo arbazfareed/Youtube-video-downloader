@@ -900,6 +900,122 @@ class SiteDataMixin:
         if window is not None and window.winfo_exists():
             self._site_schedule_fill()
 
+    def _automation_alert_window(self) -> None:
+        import automation_alerts
+
+        existing = automation_alerts.load_config(self.history)
+        window = tk.Toplevel(self.root)
+        window.title(self._t("Automation alert settings"))
+        window.geometry("700x620")
+        window.transient(self.root)
+
+        email_enabled = tk.BooleanVar(value=existing.email_enabled)
+        email_host = tk.StringVar(value=existing.email_host)
+        email_port = tk.StringVar(value=str(existing.email_port))
+        email_username = tk.StringVar(value=existing.email_username)
+        email_password = tk.StringVar(value=existing.email_password)
+        email_from = tk.StringVar(value=existing.email_from)
+        email_to = tk.StringVar(value=", ".join(existing.email_to))
+        email_tls = tk.BooleanVar(value=existing.email_use_tls)
+        telegram_enabled = tk.BooleanVar(value=existing.telegram_enabled)
+        telegram_token = tk.StringVar(value=existing.telegram_bot_token)
+        telegram_chat = tk.StringVar(value=existing.telegram_chat_id)
+        whatsapp_enabled = tk.BooleanVar(value=existing.whatsapp_enabled)
+        whatsapp_sid = tk.StringVar(value=existing.whatsapp_account_sid)
+        whatsapp_token = tk.StringVar(value=existing.whatsapp_auth_token)
+        whatsapp_from = tk.StringVar(value=existing.whatsapp_from)
+        whatsapp_to = tk.StringVar(value=existing.whatsapp_to)
+        retries = tk.StringVar(value="2")
+
+        body = ttk.Frame(window, padding=12)
+        body.pack(fill="both", expand=True)
+
+        ttk.Checkbutton(body, text=self._t("Email alerts"), variable=email_enabled).grid(row=0, column=0, columnspan=2, sticky="w", pady=(0, 6))
+        email_fields = (
+            ("SMTP host", email_host),
+            ("SMTP port", email_port),
+            ("Username", email_username),
+            ("Password", email_password),
+            ("From address", email_from),
+            ("Recipients (comma separated)", email_to),
+        )
+        for row, (label, variable) in enumerate(email_fields, start=1):
+            ttk.Label(body, text=self._t(label)).grid(row=row, column=0, sticky="w", pady=3)
+            entry = ttk.Entry(body, textvariable=variable)
+            if "Password" in label or "Auth" in label:
+                entry.configure(show="*")
+            entry.grid(row=row, column=1, sticky="ew", padx=(8, 0), pady=3)
+        ttk.Checkbutton(body, text=self._t("Use STARTTLS"), variable=email_tls).grid(row=7, column=1, sticky="w")
+
+        start = 8
+        ttk.Checkbutton(body, text=self._t("Telegram alerts"), variable=telegram_enabled).grid(row=start, column=0, columnspan=2, sticky="w", pady=(12, 6))
+        ttk.Label(body, text=self._t("Bot token")).grid(row=start + 1, column=0, sticky="w", pady=3)
+        ttk.Entry(body, textvariable=telegram_token, show="*").grid(row=start + 1, column=1, sticky="ew", padx=(8, 0), pady=3)
+        ttk.Label(body, text=self._t("Chat ID")).grid(row=start + 2, column=0, sticky="w", pady=3)
+        ttk.Entry(body, textvariable=telegram_chat).grid(row=start + 2, column=1, sticky="ew", padx=(8, 0), pady=3)
+
+        start = 12
+        ttk.Checkbutton(body, text=self._t("WhatsApp alerts (Twilio)"), variable=whatsapp_enabled).grid(row=start, column=0, columnspan=2, sticky="w", pady=(12, 6))
+        whatsapp_fields = (
+            ("Twilio account SID", whatsapp_sid),
+            ("Twilio auth token", whatsapp_token),
+            ("WhatsApp from (whatsapp:+...)", whatsapp_from),
+            ("WhatsApp to (whatsapp:+...)", whatsapp_to),
+        )
+        for offset, (label, variable) in enumerate(whatsapp_fields, start=1):
+            ttk.Label(body, text=self._t(label)).grid(row=start + offset, column=0, sticky="w", pady=3)
+            entry = ttk.Entry(body, textvariable=variable)
+            if "auth token" in label:
+                entry.configure(show="*")
+            entry.grid(row=start + offset, column=1, sticky="ew", padx=(8, 0), pady=3)
+
+        row = 18
+        ttk.Label(body, text=self._t("Retries after failure")).grid(row=row, column=0, sticky="w", pady=(12, 3))
+        ttk.Entry(body, textvariable=retries, width=8).grid(row=row, column=1, sticky="w", padx=(8, 0), pady=(12, 3))
+        body.columnconfigure(1, weight=1)
+
+        def save() -> None:
+            try:
+                port = int(email_port.get())
+                retry_count = max(0, min(10, int(retries.get())))
+            except ValueError:
+                messagebox.showerror("Automation alert settings", "SMTP port and retry count must be whole numbers.", parent=window)
+                return
+            config = automation_alerts.AlertConfig(
+                email_enabled=email_enabled.get(),
+                email_host=email_host.get().strip(),
+                email_port=port,
+                email_username=email_username.get().strip(),
+                email_password=email_password.get(),
+                email_from=email_from.get().strip(),
+                email_to=[value.strip() for value in email_to.get().split(",") if value.strip()],
+                email_use_tls=email_tls.get(),
+                telegram_enabled=telegram_enabled.get(),
+                telegram_bot_token=telegram_token.get().strip(),
+                telegram_chat_id=telegram_chat.get().strip(),
+                whatsapp_enabled=whatsapp_enabled.get(),
+                whatsapp_account_sid=whatsapp_sid.get().strip(),
+                whatsapp_auth_token=whatsapp_token.get(),
+                whatsapp_from=whatsapp_from.get().strip(),
+                whatsapp_to=whatsapp_to.get().strip(),
+            )
+            try:
+                automation_alerts.save_config(self.history, config)
+                schedules = self._site_schedules()
+                for schedule in schedules:
+                    schedule.retry_count = retry_count
+                self._site_schedules_save(schedules)
+            except Exception as error:
+                messagebox.showerror("Automation alert settings", str(error), parent=window)
+                return
+            messagebox.showinfo("Automation alert settings", "Settings saved.", parent=window)
+            window.destroy()
+
+        buttons = ttk.Frame(body)
+        buttons.grid(row=19, column=0, columnspan=2, sticky="e", pady=(12, 0))
+        ttk.Button(buttons, text=self._t("Save"), command=save, style="Accent.TButton").pack(side="left", padx=4)
+        ttk.Button(buttons, text=self._t("Close"), command=window.destroy).pack(side="left")
+
     def _site_schedule_window(self) -> None:
         window = getattr(self, "_site_schedule_win", None)
         if window is not None and window.winfo_exists():
@@ -973,6 +1089,12 @@ class SiteDataMixin:
         tree.grid(row=1, column=0, sticky="nsew", padx=12, pady=4)
         bar = ttk.Frame(window)
         bar.grid(row=2, column=0, sticky="e", padx=12, pady=(4, 10))
+        if hasattr(self, "_automation_alert_window"):
+            ttk.Button(
+                bar,
+                text=self._t("Alert settings"),
+                command=self._automation_alert_window,
+            ).pack(side="left", padx=4)
         ttk.Button(bar, text=self._t("Run now"), command=self._site_schedule_run_selected).pack(side="left", padx=4)
         ttk.Button(bar, text=self._t("Stop repeating"), command=self._site_schedule_remove_selected).pack(side="left", padx=4)
         ttk.Button(bar, text=self._t("Close"), command=window.destroy).pack(side="left", padx=4)
@@ -980,6 +1102,16 @@ class SiteDataMixin:
 
     def _site_schedule_task_changed(self) -> None:
         enabled = bool(self._site_task_var.get())
+        if enabled:
+            from license_manager import has_premium_feature
+            if not has_premium_feature(self.history, "unattended_scheduler"):
+                self._site_task_var.set(False)
+                messagebox.showerror(
+                    "Premium license required",
+                    "Unattended website automation requires a valid paid license.",
+                    parent=getattr(self, "_site_schedule_win", self.root),
+                )
+                return
         try:
             if enabled:
                 site_task_scheduler.enable(self.history)

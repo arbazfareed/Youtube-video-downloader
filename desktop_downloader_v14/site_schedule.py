@@ -32,6 +32,9 @@ class Schedule:
     use_feeds: bool = False         # old schedules keep page reading so their snapshots stay comparable
     clean: bool = False             # old schedules keep raw values so their snapshots stay comparable
     markdown_assets: bool = False
+    retry_count: int = 2
+    alert_changes: bool = True
+    alert_failures: bool = True
     id: str = field(default_factory=lambda: uuid.uuid4().hex[:8])
     next_run: float = 0.0
     last_run: float = 0.0
