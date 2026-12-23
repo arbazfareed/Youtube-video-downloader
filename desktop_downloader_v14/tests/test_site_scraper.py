@@ -707,6 +707,19 @@ class NetworkTests(unittest.TestCase):
         with mock.patch.object(site_scraper.random, "uniform", return_value=0.2):
             self.assertEqual(fetcher.pause_for("https://example.test/", 1.0), 1.2)
 
+    def test_low_payload_throughput_adds_a_bounded_adaptive_pause(self):
+        from unittest import mock
+
+        fetcher = site_scraper.Fetcher(respect_robots=False)
+        origin = "https://example.test"
+        fetcher._domain_last_transfer_rates[origin] = site_scraper.ADAPTIVE_BANDWIDTH_FLOOR / 2
+        with mock.patch.object(site_scraper.random, "uniform", return_value=0.0):
+            self.assertEqual(fetcher.pause_for(origin + "/", 0), 1.0)
+            fetcher._domain_last_transfer_rates[origin] = 1
+            self.assertEqual(fetcher.pause_for(origin + "/", 0), site_scraper.MAX_ADAPTIVE_BANDWIDTH_PAUSE)
+            fetcher._domain_last_transfer_rates[origin] = site_scraper.ADAPTIVE_BANDWIDTH_FLOOR
+            self.assertEqual(fetcher.pause_for(origin + "/", 0), 0)
+
     def test_json_and_csv_links_become_tables(self):
         site = site_scraper.scrape(self.base + "/api/items")
         table = site.datasets[0]
@@ -1378,6 +1391,8 @@ class TranslationTests(unittest.TestCase):
     def test_website_data_screens_are_translated_in_every_language(self):
         from localization import LANGUAGES, translate
         for text in ("Website data", "Get data", "How much to read", "Repeat", "Run now", "Scheduled…",
+                     "Try a small sample first (no repeats or history comparisons)",
+                     "Maximum sample pages (10-25):",
                      "Stop repeating", "Website data saved", "Open the folder now?", "Also save the images",
                      "Many websites…", "History…", "Website history", "Open overview page", "Forget this website", "Use public feeds (RSS/Atom, Shopify, WooCommerce, WordPress)", "SQLite database (.sqlite)", "Clean the data (tidy spaces, real numbers and dates, merge repeated rows)", "Custom rules…", "Test on this page", "Use these rules", "Confidence", "Insert example", "Load from a file…", "Getting website data", "Open folder", "Saved", "Failed"):
             for language in LANGUAGES:
@@ -1885,7 +1900,7 @@ class AppFlowTests(unittest.TestCase):
             self.app._run_site_scrape(settings)
         self.assertTrue(settings["respect_robots"])
 
-    def test_sample_box_limits_the_run_to_ten_pages_and_does_not_repeat(self):
+    def test_sample_box_uses_selected_page_limit_and_does_not_repeat(self):
         from unittest import mock
         captured = []
         self.app._site_options_dialog(self.base + "/shop", self.out)
@@ -1897,14 +1912,40 @@ class AppFlowTests(unittest.TestCase):
             for child in widget.winfo_children():
                 yield from walk(child)
 
+        site_scope = [
+            w for w in walk(dialog)
+            if w.winfo_class() == "TRadiobutton"
+            and "This page and other pages of the same website" in str(w.cget("text"))
+        ]
+        self.assertEqual(len(site_scope), 1)
+        site_scope[0].invoke()
+        page_limits = [
+            w for w in walk(dialog)
+            if w.winfo_class() == "TSpinbox" and any(
+                child.winfo_class() == "TLabel" and str(child.cget("text")) == "Up to"
+                for child in w.master.winfo_children()
+            )
+        ]
+        self.assertEqual(len(page_limits), 1)
+        page_limits[0].set(25)
         boxes = [w for w in walk(dialog) if w.winfo_class() == "TCheckbutton" and "small sample" in str(w.cget("text"))]
         self.assertEqual(len(boxes), 1)
         boxes[0].invoke()
+        sample_counts = [
+            w for w in walk(dialog)
+            if w.winfo_class() == "TSpinbox" and any(
+                child.winfo_class() == "TLabel"
+                and "Maximum sample pages" in str(child.cget("text"))
+                for child in w.master.winfo_children()
+            )
+        ]
+        self.assertEqual(len(sample_counts), 1)
+        sample_counts[0].set(20)
         go = [w for w in walk(dialog) if w.winfo_class() == "TButton" and str(w.cget("text")) == "Get data"][0]
         with mock.patch.object(self.app, "_run_site_scrape", side_effect=captured.append):
             go.invoke()
         self.assertTrue(captured[0]["sample"])
-        self.assertLessEqual(captured[0]["max_pages"], 10)
+        self.assertEqual(captured[0]["max_pages"], 20)
         self.assertEqual(captured[0]["repeat"], "Don't repeat")
 
     def test_second_run_says_what_changed_and_writes_changes_md(self):

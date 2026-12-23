@@ -20,6 +20,12 @@ class SampleModeTests(unittest.TestCase):
         self.assertEqual(sample["repeat"], "Don't repeat")
         self.assertTrue(sample["sample"])
 
+    def test_sample_limit_can_be_selected_from_ten_to_twenty_five(self):
+        self.assertEqual(site_sample.apply_sample_mode(self.base, 17)["max_pages"], 17)
+        self.assertEqual(site_sample.apply_sample_mode(self.base, 25)["max_pages"], 25)
+        self.assertEqual(site_sample.apply_sample_mode(self.base, 3)["max_pages"], site_sample.MIN_SAMPLE_PAGES)
+        self.assertEqual(site_sample.apply_sample_mode({**self.base, "max_pages": 8}, 20)["max_pages"], 8)
+
     def test_does_not_change_the_original_settings(self):
         site_sample.apply_sample_mode(self.base)
         self.assertEqual(self.base["max_pages"], 5000)

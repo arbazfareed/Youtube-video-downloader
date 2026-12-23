@@ -84,6 +84,8 @@ CHECKPOINT_EVERY_SECONDS = 15.0
 MAX_ROBOTS_CRAWL_DELAY = 30.0
 MAX_FETCH_ATTEMPTS = 3
 RETRYABLE_HTTP_STATUSES = {408, 425, 429, 500, 502, 503, 504}
+ADAPTIVE_BANDWIDTH_FLOOR = 128 * 1024   # effective payload throughput below 1 Mbps
+MAX_ADAPTIVE_BANDWIDTH_PAUSE = 5.0
 
 _NOISE_TAGS = ("script", "style", "noscript", "template", "svg", "iframe", "form", "button", "select")
 _CHROME_TAGS = {"nav", "header", "footer", "aside"}
@@ -2451,6 +2453,7 @@ class Fetcher:
         self._domain_cooldowns: dict[str, float] = {}
         self._domain_metrics: dict[str, dict[str, int | float]] = {}
         self._domain_last_seconds: dict[str, float] = {}
+        self._domain_last_transfer_rates: dict[str, float] = {}
         # ETag/Last-Modified validators known from a previous run (url -> {"etag":.., "last_modified":..}),
         # sent back as If-None-Match / If-Modified-Since so an unchanged page costs a 304, not a full read.
         self.conditional = dict(conditional) if conditional else {}
@@ -2673,9 +2676,18 @@ class Fetcher:
         throttles = self._domain_throttles.get(origin, 0)
         if throttles:
             pause += min(10.0, 1.0 * throttles)
+        adaptive_pause = 0.0
         last_seconds = self._domain_last_seconds.get(origin, 0.0)
         if last_seconds > 3.0:
-            pause += min(5.0, last_seconds / 2)
+            adaptive_pause = min(MAX_ADAPTIVE_BANDWIDTH_PAUSE, last_seconds / 2)
+        transfer_rate = self._domain_last_transfer_rates.get(origin, 0.0)
+        if 0 < transfer_rate < ADAPTIVE_BANDWIDTH_FLOOR:
+            rate_pause = min(
+                MAX_ADAPTIVE_BANDWIDTH_PAUSE,
+                ADAPTIVE_BANDWIDTH_FLOOR / transfer_rate - 1.0,
+            )
+            adaptive_pause = max(adaptive_pause, rate_pause)
+        pause += adaptive_pause
         cooldown = max(0.0, self._domain_cooldowns.get(origin, 0.0) - time.monotonic())
         pause = max(pause, cooldown)
         if pause:
@@ -2769,6 +2781,9 @@ class Fetcher:
             raise ScrapeError(f"The response was interrupted while downloading: {error}", "network") from error
         finally:
             response.close()
+        elapsed = max(0.001, time.monotonic() - download_started)
+        if body:
+            self._domain_last_transfer_rates[self._origin(url).casefold()] = len(body) / elapsed
         content_type = response.headers.get("Content-Type", "").split(";")[0].strip().casefold()
         encoding = response.encoding
         if not encoding or (encoding.casefold() == "iso-8859-1" and "charset" not in response.headers.get("Content-Type", "").casefold()):

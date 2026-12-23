@@ -6,13 +6,16 @@ because the page limit differs it is never compared with full runs in the histor
 """
 from __future__ import annotations
 
-SAMPLE_PAGES = 10
+MIN_SAMPLE_PAGES = 10
+MAX_SAMPLE_PAGES = 25
+SAMPLE_PAGES = MIN_SAMPLE_PAGES
 
 
-def apply_sample_mode(settings: dict) -> dict:
+def apply_sample_mode(settings: dict, pages: int = SAMPLE_PAGES) -> dict:
     """Return a copy of ``settings`` limited to a sample of pages."""
     sample = dict(settings)
-    sample["max_pages"] = max(1, min(int(settings.get("max_pages", 1)), SAMPLE_PAGES))
+    sample_pages = max(MIN_SAMPLE_PAGES, min(int(pages), MAX_SAMPLE_PAGES))
+    sample["max_pages"] = max(1, min(int(settings.get("max_pages", 1)), sample_pages))
     sample["repeat"] = "Don't repeat"
     sample["sample"] = True
     return sample

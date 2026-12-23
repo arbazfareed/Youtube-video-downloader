@@ -392,7 +392,9 @@ would need a separate application and platform-specific packaging.
   fallback CSS selectors separated by `||`; selector drift and fallback use are
   called out in crawl diagnostics. Public Shopify, WooCommerce, WordPress,
   Drupal JSON:API, and anonymously accessible Magento REST feeds are used when
-  available, with normal page scraping as the fallback.
+  available, with normal page scraping as the fallback. Sample mode lets you
+  choose a 10-25 page limit before a full crawl; samples are not repeated or
+  compared with full-run history.
 - **Advanced data extraction:** Open **Custom rules…** > **Advanced tools** for
   premium reusable selectors and a local rule marketplace. It can discover
   public form fields and likely script/API endpoints without submitting forms
@@ -481,8 +483,9 @@ would need a separate application and platform-specific packaging.
   linked documents and images to Markdown**; website downloads retain their
   existing 300-file and 1-GiB total safeguards and preserve 256 MiB of free
   disk space. Crawl diagnostics include per-run domain latency, success,
-  retry, and block-rate metrics; throttling triggers origin-specific cooldowns
-  and bounded request jitter.
+  retry, and block-rate metrics, retained in the history overview for recent
+  runs. Slow payload throughput and responses trigger adaptive pauses;
+  throttling triggers origin-specific cooldowns and bounded request jitter.
 - **History:** Use the **History** menu to hide, restore, and clear finished
   downloads without deleting their saved records.
 - **Persistent history:** Entries are saved in the app's local

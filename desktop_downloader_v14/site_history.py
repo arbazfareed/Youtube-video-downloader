@@ -13,6 +13,7 @@ import site_schedule
 
 DB_NAME = ".website-history.sqlite"
 KEEP_RUNS = 30                      # per website and settings
+MAX_HEALTH_HISTORY_ROWS = 1_000
 
 
 def config_key(url: str, follow: str, max_pages: int, rules_signature: str = "", rules_only: bool = False,
@@ -33,10 +34,13 @@ def _connect(path: Path) -> sqlite3.Connection:
     try:
         conn.execute(
             "CREATE TABLE IF NOT EXISTS runs (id INTEGER PRIMARY KEY AUTOINCREMENT, key TEXT NOT NULL, url TEXT NOT NULL,"
-            " taken_at TEXT NOT NULL, summary TEXT, snapshot BLOB NOT NULL)")
+            " taken_at TEXT NOT NULL, summary TEXT, snapshot BLOB NOT NULL, domain_health TEXT)")
         conn.execute("CREATE INDEX IF NOT EXISTS runs_key ON runs(key, id)")
         have = {row[1] for row in conn.execute("PRAGMA table_info(runs)")}
-        for column, kind in (("rows", "INTEGER"), ("tables", "INTEGER"), ("folder", "TEXT"), ("changes", "TEXT")):
+        for column, kind in (
+            ("rows", "INTEGER"), ("tables", "INTEGER"), ("folder", "TEXT"),
+            ("changes", "TEXT"), ("domain_health", "TEXT"),
+        ):
             if column not in have:                       # databases made by the first version
                 conn.execute(f"ALTER TABLE runs ADD COLUMN {column} {kind}")
         conn.commit()
@@ -70,19 +74,43 @@ def _count_rows(current: dict) -> tuple[int, int]:
     return sum(len(t.get("rows", [])) for t in tables), len(tables)
 
 
+def _domain_health_records(current: dict) -> list[dict[str, str]]:
+    records = []
+    for table in current.get("tables", []):
+        if table.get("name") != "Crawl diagnostics":
+            continue
+        columns = table.get("columns", [])
+        for row in table.get("rows", []):
+            if isinstance(row, dict):
+                values = row
+            elif isinstance(row, (list, tuple)):
+                values = dict(zip(columns, row))
+            else:
+                continue
+            if values.get("Check") == "Domain health":
+                records.append({
+                    "domain": str(values.get("Page", "")),
+                    "severity": str(values.get("Severity", "")),
+                    "finding": str(values.get("Finding", "")),
+                })
+    return records
+
+
 def record_run(db_path: Path, key: str, url: str, current: dict, folder: str = "", changes: str = "",
                track_fields: list[str] | tuple[str, ...] | None = None) -> bool:
     """Save this run (keeping the newest ``KEEP_RUNS``).  False if the database could not be written."""
     blob = gzip.compress(json.dumps(_slim(current, track_fields), ensure_ascii=False).encode("utf-8"))
+    domain_health = json.dumps(_domain_health_records(current), ensure_ascii=False)
     try:
         conn = _connect(Path(db_path))
         try:
             with conn:
                 rows, tables = _count_rows(current)
-                conn.execute("INSERT INTO runs(key, url, taken_at, summary, snapshot, rows, tables, folder, changes)"
-                             " VALUES (?,?,?,?,?,?,?,?,?)",
+                conn.execute(
+                    "INSERT INTO runs(key, url, taken_at, summary, snapshot, rows, tables, folder, changes, domain_health)"
+                    " VALUES (?,?,?,?,?,?,?,?,?,?)",
                              (key, url, datetime.now(timezone.utc).isoformat(timespec="seconds"),
-                              current.get("summary", ""), blob, rows, tables, folder, changes))
+                              current.get("summary", ""), blob, rows, tables, folder, changes, domain_health))
                 conn.execute("DELETE FROM runs WHERE key=? AND id NOT IN "
                              "(SELECT id FROM runs WHERE key=? ORDER BY id DESC LIMIT ?)", (key, key, KEEP_RUNS))
         finally:
@@ -146,6 +174,39 @@ def list_runs(db_path: Path, key: str) -> list[dict]:
         with closing(_connect(Path(db_path))) as conn:
             return [{"id": r[0], "taken_at": r[1], "rows": r[2] or 0, "tables": r[3] or 0, "changes": r[4] or "", "folder": r[5] or ""}
                     for r in conn.execute("SELECT id, taken_at, rows, tables, changes, folder FROM runs WHERE key=? ORDER BY id DESC", (key,))]
+    except (sqlite3.Error, OSError):
+        return []
+
+
+def domain_health_history(db_path: Path, key: str, limit: int = 10) -> list[dict[str, str]]:
+    """Recent per-origin diagnostics saved with each website snapshot."""
+    limit = max(0, min(int(limit), KEEP_RUNS))
+    if not limit:
+        return []
+    try:
+        with closing(_connect(Path(db_path))) as conn:
+            runs = conn.execute(
+                "SELECT taken_at, domain_health FROM runs WHERE key=? ORDER BY id DESC LIMIT ?",
+                (key, limit),
+            ).fetchall()
+            health = []
+            for taken_at, serialized_health in runs:
+                try:
+                    records = json.loads(serialized_health or "[]")
+                except (TypeError, ValueError):
+                    continue
+                for record in records:
+                    if not isinstance(record, dict):
+                        continue
+                    health.append({
+                        "taken_at": str(taken_at),
+                        "domain": str(record.get("domain", "")),
+                        "severity": str(record.get("severity", "")),
+                        "finding": str(record.get("finding", "")),
+                    })
+                    if len(health) >= MAX_HEALTH_HISTORY_ROWS:
+                        return health
+            return health
     except (sqlite3.Error, OSError):
         return []
 
@@ -217,11 +278,24 @@ def write_dashboard_html(db_path: Path, path: Path) -> Path:
         history = "".join(
             f"<tr><td>{escape(r['taken_at'][:16].replace('T', ' '))}</td><td>{r['rows']}</td><td>{r['tables']}</td><td>{escape(r['changes'])}</td></tr>"
             for r in runs[:10])
+        domain_health = domain_health_history(db_path, site["key"], limit=10)
+        health_rows = "".join(
+            f"<tr><td>{escape(row['taken_at'][:16].replace('T', ' '))}</td>"
+            f"<td>{escape(row['domain'])}</td><td>{escape(row['severity'])}</td>"
+            f"<td>{escape(row['finding'])}</td></tr>"
+            for row in domain_health
+        )
+        health_table = (
+            f'<h3>Domain health (recent runs)</h3><table><tr><th>When (UTC)</th><th>Domain</th>'
+            f'<th>Severity</th><th>Scorecard</th></tr>{health_rows}</table>'
+            if health_rows else ""
+        )
         body.append(
             f'<section><h2><a href="{escape(site["url"])}" rel="noopener noreferrer">{escape(site["url"])}</a></h2>'
             f'<p class="muted">{site["runs"]} run(s), last {escape(site["last"][:16].replace("T", " "))} UTC{link}</p>'
             f'<div class="row">{_sparkline(site["trend"])}<p>{escape(site["changes"])}</p></div>'
-            f'<table><tr><th>When (UTC)</th><th>Rows</th><th>Tables</th><th>What changed</th></tr>{history}</table></section>')
+            f'<table><tr><th>When (UTC)</th><th>Rows</th><th>Tables</th><th>What changed</th></tr>{history}</table>'
+            f'{health_table}</section>')
     if not body:
         body.append("<p>No runs saved yet. Get data from a website and it will appear here.</p>")
     page = f"""<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
