@@ -20,6 +20,8 @@ from license_manager import (
     public_key_pem,
     read_status,
     remove_license,
+    start_trial,
+    expiry_warning,
     verify_license,
 )
 from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey
@@ -226,6 +228,61 @@ class LicenseManagerTests(unittest.TestCase):
 
     def test_advanced_extraction_feature_is_known_by_license_admin(self):
         self.assertIn("advanced_extraction", KNOWN_FEATURES)
+
+
+    def test_free_trial_starts_once_and_expands_premium_features(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            history = DownloadHistory(Path(temporary) / "history.sqlite3")
+            first = start_trial(history, 7)
+            second = read_status(history)
+            self.assertTrue(first.valid)
+            self.assertTrue(second.valid)
+            self.assertTrue(second.trial)
+            self.assertTrue(second.has_feature("*"))
+            self.assertLessEqual(second.days_remaining, 7)
+
+    def test_expiry_warning_is_returned_for_near_expiry(self):
+        code = self.issue(expires=(date.today() + timedelta(days=5)).isoformat())
+        status = verify_license(code, target_device=self.device, public_key_pem=self.public_pem)
+        warning = expiry_warning(status, warning_days=7)
+        self.assertIn("expires in", warning)
+
+    def test_fixed_license_has_three_day_offline_grace_period(self):
+        code = issue_license(
+            self.private_pem,
+            target_device=self.device,
+            expires=(date.today() + timedelta(days=1)).isoformat(),
+            features=("*",),
+        )
+        status = verify_license(
+            code,
+            target_device=self.device,
+            public_key_pem=self.public_pem,
+            now=date.today() + timedelta(days=2),
+            grace_days=3,
+        )
+        self.assertTrue(status.valid)
+        self.assertTrue(status.in_grace)
+
+    def test_fixed_license_is_invalid_after_grace_period(self):
+        code = issue_license(
+            self.private_pem,
+            target_device=self.device,
+            expires=(date.today() + timedelta(days=1)).isoformat(),
+            features=("*",),
+        )
+        status = verify_license(
+            code,
+            target_device=self.device,
+            public_key_pem=self.public_pem,
+            now=date.today() + timedelta(days=5),
+            grace_days=3,
+        )
+        self.assertFalse(status.valid)
+        self.assertFalse(status.in_grace)
+
+    def test_advanced_license_lifecycle_features_are_known(self):
+        self.assertIn("licensing", KNOWN_FEATURES)
 
 
 if __name__ == "__main__":

@@ -2,6 +2,7 @@ import os
 import sys
 import tempfile
 import unittest
+from datetime import date, timedelta
 from pathlib import Path
 from unittest import mock
 
@@ -43,6 +44,40 @@ class PrivateAdminDashboardTests(unittest.TestCase):
     def tearDown(self):
         self.client.close()
         self.temporary.cleanup()
+
+    def test_admin_analytics_and_license_transfer(self):
+        customer_id = self.store.create_customer("Analytics Customer")
+        old_id = self.store.create_license(
+            customer_id=customer_id,
+            device_id="0123456789abcdef0123456789abcdef",
+            code="old-signed-code",
+            expires=(date.today() + timedelta(days=7)).isoformat(),
+            features=["*"],
+            issued_by="admin",
+            tier="monthly",
+            price=29.99,
+        )
+        analytics = self.store.analytics(expiring_days=30)
+        self.assertEqual(analytics["active"], 1)
+        self.assertEqual(analytics["expiring"], 1)
+        self.assertAlmostEqual(analytics["revenue_by_tier"]["monthly"], 29.99)
+
+        new_id = self.store.transfer_license(
+            old_id,
+            new_device_id="fedcba9876543210fedcba9876543210",
+            code="new-signed-code",
+            expires="On activation",
+            features=["*"],
+            issued_by="admin",
+            duration_seconds=30 * 86400,
+            tier="monthly",
+            price=29.99,
+        )
+        old = self.store.license(old_id)
+        new = self.store.license(new_id)
+        self.assertEqual(old["status"], "superseded")
+        self.assertEqual(new["status"], "active")
+        self.assertEqual(new["device_id"], "fedcba9876543210fedcba9876543210")
 
     def login(self):
         return self.client.post(

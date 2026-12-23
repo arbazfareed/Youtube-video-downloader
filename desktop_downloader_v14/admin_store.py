@@ -7,6 +7,7 @@ import json
 import secrets
 import sqlite3
 import threading
+import re
 from contextlib import closing
 from datetime import date, datetime, timedelta, timezone
 from pathlib import Path
@@ -136,6 +137,19 @@ class AdminStore:
                     "ALTER TABLE licenses ADD COLUMN duration_seconds INTEGER NOT NULL DEFAULT 0"
                 )
                 connection.commit()
+            columns = {
+                str(row["name"])
+                for row in connection.execute("PRAGMA table_info(licenses)").fetchall()
+            }
+            if "tier" not in columns:
+                connection.execute(
+                    "ALTER TABLE licenses ADD COLUMN tier TEXT NOT NULL DEFAULT 'standard'"
+                )
+            if "price" not in columns:
+                connection.execute(
+                    "ALTER TABLE licenses ADD COLUMN price REAL NOT NULL DEFAULT 0"
+                )
+            connection.commit()
 
     def ensure_session_secret(self) -> str:
         with self._lock, closing(self._connect()) as connection:
@@ -260,6 +274,8 @@ class AdminStore:
         issued_by: str,
         duration_days: int = 0,
         duration_seconds: int = 0,
+        tier: str = "standard",
+        price: float = 0,
     ) -> int:
         if not self.customer(customer_id):
             raise ValueError("Customer was not found.")
@@ -270,8 +286,8 @@ class AdminStore:
                 """
                 INSERT INTO licenses(
                     customer_id, device_id, code, expires, features, duration_days, duration_seconds,
-                    status, issued_at, issued_by
-                ) VALUES(?, ?, ?, ?, ?, ?, ?, 'active', ?, ?)
+                    status, issued_at, issued_by, tier, price
+                ) VALUES(?, ?, ?, ?, ?, ?, ?, 'active', ?, ?, ?, ?)
                 """,
                 (
                     customer_id,
@@ -283,6 +299,8 @@ class AdminStore:
                     max(0, int(duration_seconds)),
                     now,
                     issued_by,
+                    str(tier).strip()[:80] or "standard",
+                    max(0.0, float(price)),
                 ),
             )
             connection.commit()
@@ -312,6 +330,88 @@ class AdminStore:
                 (license_id,),
             ).fetchone()
         return dict(row) if row else None
+
+    def analytics(self, expiring_days: int = 30) -> dict:
+        expiring_days = max(1, min(expiring_days, 365))
+        today = date.today()
+        deadline = today + timedelta(days=expiring_days)
+        with closing(self._connect()) as connection:
+            licenses = connection.execute(
+                "SELECT status, expires, tier, price FROM licenses"
+            ).fetchall()
+        active = 0
+        expiring = 0
+        revenue_by_tier: dict[str, float] = {}
+        for row in licenses:
+            tier = str(row["tier"] or "standard")
+            price = float(row["price"] or 0)
+            revenue_by_tier[tier] = revenue_by_tier.get(tier, 0.0) + price
+            if str(row["status"]) != "active":
+                continue
+            expires = str(row["expires"] or "")
+            if expires in {"", "On activation"}:
+                active += 1
+                continue
+            try:
+                expiry = date.fromisoformat(expires[:10])
+            except ValueError:
+                continue
+            if expiry >= today:
+                active += 1
+                if expiry <= deadline:
+                    expiring += 1
+        return {
+            "active": active,
+            "expiring": expiring,
+            "revoked": sum(1 for row in licenses if str(row["status"]) == "revoked"),
+            "revenue_by_tier": dict(sorted(revenue_by_tier.items())),
+        }
+
+    def transfer_license(
+        self,
+        old_license_id: int,
+        *,
+        new_device_id: str,
+        code: str,
+        expires: str,
+        features: Iterable[str],
+        issued_by: str,
+        duration_days: int = 0,
+        duration_seconds: int = 0,
+        tier: str = "standard",
+        price: float = 0,
+    ) -> int:
+        old = self.license(old_license_id)
+        if old is None:
+            raise ValueError("License was not found.")
+        new_device_id = new_device_id.strip().casefold()
+        if not re.fullmatch(r"[0-9a-f]{32}", new_device_id):
+            raise ValueError("The new device ID must be 32 hexadecimal characters.")
+        new_id = self.create_license(
+            customer_id=int(old["customer_id"]),
+            device_id=new_device_id,
+            code=code,
+            expires=expires,
+            features=features,
+            issued_by=issued_by,
+            duration_days=duration_days,
+            duration_seconds=duration_seconds,
+            tier=tier or str(old.get("tier") or "standard"),
+            price=price if price >= 0 else float(old.get("price") or 0),
+        )
+        now = _utc_now()
+        with self._lock, closing(self._connect()) as connection:
+            connection.execute(
+                "UPDATE licenses SET status='superseded', superseded_by=? WHERE id=?",
+                (new_id, old_license_id),
+            )
+            connection.execute(
+                "INSERT INTO audit(at, actor, action, target, details) VALUES(?, ?, ?, ?, ?)",
+                (now, issued_by, "license_transferred", str(new_id),
+                 f"old_license={old_license_id}; new_device={new_device_id}"),
+            )
+            connection.commit()
+        return new_id
 
     def revoke_license(self, license_id: int) -> None:
         with self._lock, closing(self._connect()) as connection:

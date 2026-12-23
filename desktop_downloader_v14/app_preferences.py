@@ -34,17 +34,25 @@ from download_scheduler import (
 
 class PreferencesMixin:
     def _refresh_license_status(self) -> None:
-        from license_manager import read_status
+        from license_manager import read_status, expiry_warning
 
         if not hasattr(self, "license_status_text"):
             return
         status = read_status(self.history)
         if status.valid:
             feature_text = ", ".join(status.features) or "all premium features"
+            warning = expiry_warning(status)
             text = (
                 f"Premium active\nCustomer: {status.customer or 'Not specified'}\n"
                 f"Expires: {status.expires}\nFeatures: {feature_text}"
             )
+            if status.trial:
+                text = (
+                    f"Free trial active\nExpires: {status.expires}\n"
+                    f"Trial time remaining: {status.days_remaining} day(s)"
+                )
+            if warning:
+                text += f"\n\nWarning: {warning}"
         else:
             text = f"Not active — {status.message}\nThis computer ID: {status.device_id}"
         self.license_status_text.set(text)

@@ -23,6 +23,12 @@ from cryptography.hazmat.primitives.asymmetric.ed25519 import (
 LICENSE_SETTING_KEY = "premium_license"
 LICENSE_ACTIVATED_AT_KEY = "premium_license_activated_at"
 LICENSE_ACTIVATED_CODE_KEY = "premium_license_activated_code"
+TRIAL_STARTED_AT_KEY = "premium_trial_started_at"
+TRIAL_DAYS_KEY = "premium_trial_days"
+TRIAL_ENDED_AT_KEY = "premium_trial_ended_at"
+LICENSE_GRACE_DAYS_KEY = "premium_license_grace_days"
+DEFAULT_TRIAL_DAYS = 14
+DEFAULT_LICENSE_GRACE_DAYS = 3
 DEVICE_LICENSE_FEATURE = "*"
 KNOWN_FEATURES = (
     "premium_monitoring",
@@ -52,6 +58,9 @@ class LicenseStatus:
     expires: str = ""
     features: tuple[str, ...] = ()
     message: str = ""
+    days_remaining: int = 0
+    in_grace: bool = False
+    trial: bool = False
 
     def has_feature(self, feature: str) -> bool:
         return self.valid and (
@@ -248,6 +257,7 @@ def verify_license(
     public_key_pem: bytes | None = None,
     now: date | datetime | None = None,
     activated_at: str | None = None,
+    grace_days: int = 0,
 ) -> LicenseStatus:
     """Verify signature, device binding, expiry, and features locally."""
     public_key_pem = public_key_pem or APP_PUBLIC_KEY_PEM
@@ -349,6 +359,30 @@ def verify_license(
         current_date = now.date() if isinstance(now, datetime) else (now or date.today())
         expired = expires < current_date
     if expired:
+        grace = max(0, min(30, int(grace_days or 0)))
+        in_grace = False
+        if grace:
+            grace_now = now or (datetime.now(timezone.utc) if schema == 2 else date.today())
+            if schema == 2:
+                if isinstance(grace_now, date) and not isinstance(grace_now, datetime):
+                    grace_now = datetime.combine(grace_now, datetime.min.time())
+                grace_deadline = expires_at + timedelta(days=grace)
+                in_grace = grace_now < grace_deadline
+            else:
+                grace_deadline = expires + timedelta(days=grace)
+                current_date = grace_now.date() if isinstance(grace_now, datetime) else grace_now
+                in_grace = current_date < grace_deadline
+        if in_grace:
+            return LicenseStatus(
+                valid=True,
+                device_id=current_device,
+                customer=str(payload.get("customer", "")),
+                expires=expires_at.isoformat(timespec="seconds") if schema == 2 else expires.isoformat(),
+                features=tuple(str(value) for value in payload.get("features", [])),
+                message="License expired; offline grace period is active.",
+                in_grace=True,
+                days_remaining=0,
+            )
         return LicenseStatus(
             valid=False,
             device_id=current_device,
@@ -357,6 +391,18 @@ def verify_license(
             features=tuple(str(value) for value in payload.get("features", [])),
             message=f"The license expired on {expires.isoformat()}.",
         )
+    if schema == 2:
+        remaining_now = now if isinstance(now, datetime) else datetime.now(timezone.utc)
+        if remaining_now.tzinfo is None:
+            remaining_now = remaining_now.replace(tzinfo=timezone.utc)
+        if expires_at.tzinfo is None:
+            expires_at = expires_at.replace(tzinfo=timezone.utc)
+        remaining_days = max(0, (expires_at - remaining_now).days)
+    else:
+        remaining_date = now if isinstance(now, date) and not isinstance(now, datetime) else (
+            now.date() if isinstance(now, datetime) else date.today()
+        )
+        remaining_days = max(0, (expires - remaining_date).days)
     return LicenseStatus(
         valid=True,
         device_id=current_device,
@@ -364,7 +410,59 @@ def verify_license(
         expires=expires_at.isoformat(timespec="seconds") if schema == 2 else expires.isoformat(),
         features=tuple(str(value) for value in payload.get("features", [])),
         message="Premium license is active.",
+        days_remaining=remaining_days,
     )
+
+
+def start_trial(history, trial_days: int | None = None) -> LicenseStatus:
+    configured = int(trial_days if trial_days is not None else DEFAULT_TRIAL_DAYS)
+    configured = max(1, min(configured, 365))
+    started = history.get_setting(TRIAL_STARTED_AT_KEY, "")
+    if not started:
+        start = datetime.now(timezone.utc)
+        history.set_setting(TRIAL_STARTED_AT_KEY, start.isoformat(timespec="seconds"))
+    else:
+        try:
+            start = datetime.fromisoformat(started)
+            if start.tzinfo is None:
+                start = start.replace(tzinfo=timezone.utc)
+        except (TypeError, ValueError):
+            start = datetime.now(timezone.utc)
+            history.set_setting(TRIAL_STARTED_AT_KEY, start.isoformat(timespec="seconds"))
+    history.set_setting(TRIAL_DAYS_KEY, str(configured))
+    expires = start + timedelta(days=configured)
+    remaining = expires - datetime.now(timezone.utc)
+    if remaining.total_seconds() <= 0:
+        return LicenseStatus(
+            valid=False,
+            device_id=device_id(),
+            expires=expires.isoformat(timespec="seconds"),
+            features=(),
+            message="The free trial ended.",
+            days_remaining=0,
+        )
+    return LicenseStatus(
+        valid=True,
+        device_id=device_id(),
+        customer="Free trial",
+        expires=expires.isoformat(timespec="seconds"),
+        features=(DEVICE_LICENSE_FEATURE,),
+        message="Free trial is active.",
+        days_remaining=max(0, remaining.days),
+        trial=True,
+    )
+
+
+def expiry_warning(status: LicenseStatus, warning_days: int = 7) -> str:
+    if not status.valid or status.trial:
+        return ""
+    if status.in_grace:
+        return "Your premium license is in the offline grace period. Renew or activate a license soon."
+    if status.days_remaining <= 0:
+        return ""
+    if status.days_remaining <= max(1, warning_days):
+        return f"Your premium license expires in {status.days_remaining} day(s)."
+    return ""
 
 
 def read_status(
@@ -374,22 +472,33 @@ def read_status(
 ) -> LicenseStatus:
     code = history.get_setting(LICENSE_SETTING_KEY, "")
     if not code:
-        return LicenseStatus(
-            valid=False,
-            device_id=device_id(),
-            message="No premium license is activated.",
+        if history.get_setting(TRIAL_ENDED_AT_KEY, ""):
+            return LicenseStatus(
+                valid=False,
+                device_id=device_id(),
+                message="Premium trial or license is not active.",
+            )
+        trial_days = int(
+            history.get_setting(TRIAL_DAYS_KEY, str(DEFAULT_TRIAL_DAYS))
+            or DEFAULT_TRIAL_DAYS
         )
+        return start_trial(history, trial_days)
     activated_code = history.get_setting(LICENSE_ACTIVATED_CODE_KEY, "")
     activated_at = (
         history.get_setting(LICENSE_ACTIVATED_AT_KEY, "")
         if activated_code == code
         else None
     )
+    grace_days = int(
+        history.get_setting(LICENSE_GRACE_DAYS_KEY, str(DEFAULT_LICENSE_GRACE_DAYS))
+        or DEFAULT_LICENSE_GRACE_DAYS
+    )
     return verify_license(
         code,
         target_device=target_device,
         public_key_pem=public_key_pem,
         activated_at=activated_at,
+        grace_days=max(0, min(30, grace_days)),
     )
 
 
@@ -476,6 +585,10 @@ def remove_license(history) -> None:
     history.set_setting(LICENSE_SETTING_KEY, "")
     history.set_setting(LICENSE_ACTIVATED_CODE_KEY, "")
     history.set_setting(LICENSE_ACTIVATED_AT_KEY, "")
+    history.set_setting(
+        TRIAL_ENDED_AT_KEY,
+        datetime.now(timezone.utc).isoformat(timespec="seconds"),
+    )
 
 
 def has_premium_feature(history, feature: str) -> bool:
