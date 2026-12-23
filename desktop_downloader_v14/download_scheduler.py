@@ -65,7 +65,8 @@ class SlotGate:
         self._user_event.clear()
 
 
-_Entry = tuple[str, Future, Callable[..., Any], tuple, dict]
+_Entry = tuple[str, Future, Callable[..., Any], tuple, dict, int]
+PRIORITY_RANK = {"Low": 1, "Normal": 2, "High": 3, "Urgent": 4}
 
 
 class DownloadScheduler:
@@ -108,13 +109,26 @@ class DownloadScheduler:
     def gate(self, job_id: str, user_event: threading.Event) -> SlotGate:
         return SlotGate(self, job_id, user_event)
 
-    def submit(self, job_id: str, fn: Callable[..., Any], *args: Any, **kwargs: Any) -> Future:
+    def submit(
+        self,
+        job_id: str,
+        fn: Callable[..., Any],
+        *args: Any,
+        priority: str = "Normal",
+        **kwargs: Any,
+    ) -> Future:
         """Queue ``fn``; it starts as soon as fewer than ``max_parallel`` are running."""
         future: Future = Future()
         with self._cond:
             if self._closed:
                 raise RuntimeError("The download scheduler is shut down.")
-            self._pending.append((job_id, future, fn, args, kwargs))
+            rank = PRIORITY_RANK.get(str(priority).title(), 2)
+            self._pending.append((job_id, future, fn, args, kwargs, rank))
+            self._pending = deque(sorted(
+                self._pending,
+                key=lambda entry: entry[5],
+                reverse=True,
+            ))
             launch = self._pump_locked()
         self._launch(launch)
         return future
@@ -152,7 +166,7 @@ class DownloadScheduler:
 
     def _launch(self, entries: list[_Entry]) -> None:
         # Runs outside the lock because cancelling a future calls user callbacks.
-        for job_id, future, fn, args, kwargs in entries:
+        for job_id, future, fn, args, kwargs, _priority in entries:
             if not future.set_running_or_notify_cancel():
                 with self._cond:
                     self._active.discard(job_id)

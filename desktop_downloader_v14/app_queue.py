@@ -217,6 +217,7 @@ class QueueMixin:
                 "browser_cookies", "geo_bypass_country", "auto_extract", "cloud_provider", "cloud_folder",
                 "playlist_items",
                 "integrity_path", "integrity_sha256", "custom_headers",
+                "job_priority", "duplicate_file_policy", "filename_template",
             )
             if key in options
         }
@@ -273,6 +274,9 @@ class QueueMixin:
             "audio_languages": saved.get("audio_languages", "all"),
             "download_subtitles": saved.get("download_subtitles", False),
             "subtitle_languages": saved.get("subtitle_languages", "en,hi"),
+            "filename_template": saved.get("filename_template", ""),
+            "job_priority": saved.get("job_priority", "Normal"),
+            "duplicate_file_policy": saved.get("duplicate_file_policy", "rename"),
         }
 
     def clear_finished(self) -> int:

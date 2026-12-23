@@ -371,6 +371,12 @@ would need a separate application and platform-specific packaging.
   completion reports skipped errors without interrupting the rest of the list.
   YouTube sign-in challenges still require selecting browser cookies for access.
 - **Queue:** Up to three downloads run at once. Select a row to cancel it.
+- **Premium download productivity:** **Tools & utilities** >
+  **Download productivity** manages batch destination presets, safe
+  URL/uploader/mode organization rules, saved bandwidth profiles, duplicate
+  file rename/skip/replace policy, queue priorities, and SHA-256 integrity
+  reports. Cloud destination presets reuse the existing S3, Google Drive, and
+  Dropbox setup. These tools require the `download_productivity` license feature.
 - **Sidebar navigation:** Filter the queue to **All tasks**, **Downloading**,
   **Completed**, or **Media library**. The main screen keeps the link, save
   folder, common media choices, progress, and queue visible; less common
