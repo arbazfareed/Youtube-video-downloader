@@ -2,12 +2,14 @@
 from __future__ import annotations
 
 import re
+import zlib
 import xml.etree.ElementTree as ET
 from typing import Callable
 from urllib.parse import parse_qsl, urlencode, urlsplit, urlunsplit
 
 MAX_SITEMAP_FILES = 8
 MAX_SITEMAP_URLS = 5000
+MAX_SITEMAP_BYTES = 8 * 1024 * 1024
 
 _TRACKING = re.compile(
     r"^(utm_.*|fbclid|gclid|dclid|gbraid|wbraid|msclkid|yclid|mc_cid|mc_eid|igshid|_ga|_gl|ref|ref_src|"
@@ -94,11 +96,30 @@ def parse_sitemap(xml_text: str) -> tuple[list[str], list[str]]:
     return pages, children
 
 
+def _decompress_gzip_sitemap(payload: bytes, limit: int = MAX_SITEMAP_BYTES) -> str:
+    """Decode gzip with a hard cap on expanded bytes."""
+    decoder = zlib.decompressobj(16 + zlib.MAX_WBITS)
+    try:
+        decoded = decoder.decompress(payload, limit + 1)
+        if len(decoded) > limit or decoder.unconsumed_tail:
+            raise ValueError("expanded sitemap exceeds size limit")
+        decoded += decoder.flush(limit + 1 - len(decoded))
+    except zlib.error as error:
+        raise ValueError("invalid gzip sitemap") from error
+    if len(decoded) > limit:
+        raise ValueError("expanded sitemap exceeds size limit")
+    if not decoder.eof:
+        raise ValueError("incomplete gzip sitemap")
+    return decoded.decode("utf-8-sig", errors="replace")
+
+
 def discover_sitemap_urls(
     fetch: Callable[[str], str],
     start_url: str,
     same_site: Callable[[str, str], bool],
     limit: int = MAX_SITEMAP_URLS,
+    *,
+    fetch_bytes: Callable[[str], bytes] | None = None,
 ) -> tuple[list[str], list[str]]:
     """Page URLs listed in the site's sitemap(s).  ``fetch(url)`` returns text or raises.
 
@@ -121,11 +142,16 @@ def discover_sitemap_urls(
     seen_files: set[str] = set()
     while queue and fetched < MAX_SITEMAP_FILES and len(urls) < limit:
         sitemap = queue.pop(0)
-        if sitemap in seen_files or sitemap.lower().endswith(".gz"):
+        if sitemap in seen_files:
             continue
         seen_files.add(sitemap)
         try:
-            text = fetch(sitemap)
+            if urlsplit(sitemap).path.lower().endswith(".gz"):
+                if fetch_bytes is None:
+                    continue
+                text = _decompress_gzip_sitemap(fetch_bytes(sitemap))
+            else:
+                text = fetch(sitemap)
         except Exception:
             continue
         fetched += 1
