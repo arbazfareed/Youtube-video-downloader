@@ -14,6 +14,8 @@ import site_schedule
 DB_NAME = ".website-history.sqlite"
 KEEP_RUNS = 30                      # per website and settings
 MAX_HEALTH_HISTORY_ROWS = 1_000
+MAX_HISTORY_PAGES = 200
+MAX_HISTORY_PAGE_TEXT = 4000
 
 
 def config_key(url: str, follow: str, max_pages: int, rules_signature: str = "", rules_only: bool = False,
@@ -51,10 +53,30 @@ def _connect(path: Path) -> sqlite3.Connection:
 
 
 def _slim(current: dict, track_fields: list[str] | tuple[str, ...] | None = None) -> dict:
-    """Only what comparing needs (tables), not every page's text and links."""
+    """Keep comparable table data and a bounded text snapshot for page diffs."""
+    raw_pages = current.get("pages", [])
+    if not isinstance(raw_pages, list):
+        raw_pages = []
+    pages = []
+    for page in raw_pages[:MAX_HISTORY_PAGES]:
+        if not isinstance(page, dict):
+            continue
+        headings = page.get("headings", [])
+        pages.append({
+            "url": str(page.get("url") or ""),
+            "title": str(page.get("title") or ""),
+            "description": str(page.get("description") or ""),
+            "headings": [
+                [str(heading[0]), str(heading[1])]
+                for heading in headings
+                if isinstance(heading, (tuple, list)) and len(heading) >= 2
+            ],
+            "text": str(page.get("text") or "")[:MAX_HISTORY_PAGE_TEXT],
+        })
     return {"address": current.get("address", ""), "read_on": current.get("read_on", ""),
             "summary": current.get("summary", ""), "tables": current.get("tables", []),
-            "track_fields": list(track_fields or [])}
+            "track_fields": list(track_fields or []), "pages": pages,
+            "pages_truncated": len(raw_pages) >= MAX_HISTORY_PAGES}
 
 
 def last_run(db_path: Path, key: str) -> tuple[dict, str] | None:
@@ -67,6 +89,71 @@ def last_run(db_path: Path, key: str) -> tuple[dict, str] | None:
         return json.loads(gzip.decompress(row[0]).decode("utf-8")), row[1]
     except (sqlite3.Error, OSError, ValueError, EOFError):
         return None
+
+
+def page_diffs_for_run(db_path: Path, run_id: int) -> list[dict]:
+    """Page-level visible text diffs between this run and its previous run."""
+    try:
+        with closing(_connect(Path(db_path))) as conn:
+            row = conn.execute("SELECT key FROM runs WHERE id=?", (run_id,)).fetchone()
+            if not row:
+                return []
+            before = conn.execute(
+                "SELECT id FROM runs WHERE key=? AND id<? ORDER BY id DESC LIMIT 1",
+                (row[0], run_id),
+            ).fetchone()
+            if not before:
+                return []
+            previous = _snapshot(conn, before[0])
+            current = _snapshot(conn, run_id)
+            if previous is None or current is None:
+                return []
+            if "pages" not in previous:
+                return []
+        from unique_features import page_diff
+
+        old_pages = {
+            str(page.get("url") or ""): page
+            for page in previous.get("pages", [])
+            if isinstance(page, dict)
+        }
+        current_pages = [
+            page for page in current.get("pages", [])
+            if isinstance(page, dict)
+        ]
+        current_urls = {str(page.get("url") or "") for page in current_pages}
+        result = []
+        for page in current_pages:
+            address = str(page.get("url") or "")
+            if address not in old_pages:
+                if not previous.get("pages_truncated"):
+                    result.append({
+                        "url": address,
+                        "added": 1,
+                        "removed": 0,
+                        "changed": 0,
+                        "unchanged": 0,
+                        "diff": "New page in this run.",
+                    })
+                continue
+            diff = page_diff(old_pages[address], page)
+            if diff["added"] or diff["removed"] or diff["changed"]:
+                diff["url"] = address
+                result.append(diff)
+        if not current.get("pages_truncated"):
+            for address in old_pages:
+                if address not in current_urls:
+                    result.append({
+                        "url": address,
+                        "added": 0,
+                        "removed": 1,
+                        "changed": 0,
+                        "unchanged": 0,
+                        "diff": "Page no longer appears in this run.",
+                    })
+        return result
+    except (sqlite3.Error, OSError, ValueError, EOFError):
+        return []
 
 
 def _count_rows(current: dict) -> tuple[int, int]:

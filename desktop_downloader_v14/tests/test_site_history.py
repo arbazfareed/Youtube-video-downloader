@@ -1,5 +1,7 @@
 """SQLite export and 'what changed since last time' for every run."""
 import http.server
+import gzip
+import json
 import sqlite3
 import sys
 import tempfile
@@ -145,6 +147,92 @@ class HistoryTests(unittest.TestCase):
         run = site_history.list_runs(self.db, "tracked")[0]
         changes = site_history.changes_for_run(self.db, run["id"])
         self.assertEqual(changes[0]["changed"][0]["fields"], {"Price": ("10", "11")})
+
+    def test_page_text_diffs_are_persisted_and_retrievable(self):
+        first = snapshot([("Pen", "10")])
+        first["pages"] = [{
+            "url": "https://shop.test/product",
+            "title": "Pen",
+            "description": "Blue pen",
+            "headings": [(1, "Details")],
+            "text": "Price is 10.",
+            "links": [{"url": "https://shop.test/other"}],
+        }]
+        second = snapshot([("Pen", "10")])
+        second["pages"] = [{
+            "url": "https://shop.test/product",
+            "title": "Pen",
+            "description": "Blue pen",
+            "headings": [(1, "Details")],
+            "text": "Price is 12.",
+        }]
+        site_history.compare_and_record(self.db, "pages", "https://shop.test/", first)
+        site_history.compare_and_record(self.db, "pages", "https://shop.test/", second)
+
+        run = site_history.list_runs(self.db, "pages")[0]
+        diffs = site_history.page_diffs_for_run(self.db, run["id"])
+        self.assertEqual(len(diffs), 1)
+        self.assertEqual(diffs[0]["url"], "https://shop.test/product")
+        self.assertIn("\n-Price is 10.", diffs[0]["diff"])
+        self.assertIn("\n+Price is 12.", diffs[0]["diff"])
+
+    def test_page_history_is_bounded_and_omits_unneeded_links(self):
+        current = snapshot([])
+        current["pages"] = [
+            {"url": f"https://shop.test/{index}", "text": "x" * 5000, "links": ["not saved"]}
+            for index in range(site_history.MAX_HISTORY_PAGES + 1)
+        ]
+
+        saved = site_history._slim(current)
+        self.assertEqual(len(saved["pages"]), site_history.MAX_HISTORY_PAGES)
+        self.assertEqual(len(saved["pages"][0]["text"]), site_history.MAX_HISTORY_PAGE_TEXT)
+        self.assertNotIn("links", saved["pages"][0])
+
+    def test_page_additions_and_removals_are_reported(self):
+        first = snapshot([])
+        first["pages"] = [{"url": "https://shop.test/old", "text": "Old page"}]
+        second = snapshot([])
+        second["pages"] = [{"url": "https://shop.test/new", "text": "New page"}]
+        site_history.compare_and_record(self.db, "page-set", "https://shop.test/", first)
+        site_history.compare_and_record(self.db, "page-set", "https://shop.test/", second)
+
+        run = site_history.list_runs(self.db, "page-set")[0]
+        diffs = site_history.page_diffs_for_run(self.db, run["id"])
+        self.assertEqual(
+            {(diff["url"], diff["added"], diff["removed"]) for diff in diffs},
+            {
+                ("https://shop.test/new", 1, 0),
+                ("https://shop.test/old", 0, 1),
+            },
+        )
+
+    def test_older_history_without_page_snapshots_is_not_treated_as_empty(self):
+        site_history.compare_and_record(
+            self.db, "legacy-pages", "https://shop.test/", snapshot([])
+        )
+        with closing(sqlite3.connect(self.db)) as conn:
+            run_id, raw_snapshot = conn.execute(
+                "SELECT id, snapshot FROM runs WHERE key='legacy-pages'"
+            ).fetchone()
+            legacy_snapshot = json.loads(gzip.decompress(raw_snapshot).decode("utf-8"))
+            legacy_snapshot.pop("pages")
+            legacy_snapshot.pop("pages_truncated")
+            conn.execute(
+                "UPDATE runs SET snapshot=? WHERE id=?",
+                (
+                    gzip.compress(json.dumps(legacy_snapshot).encode("utf-8")),
+                    run_id,
+                ),
+            )
+            conn.commit()
+        current = snapshot([])
+        current["pages"] = [{"url": "https://shop.test/new", "text": "New page"}]
+        site_history.compare_and_record(
+            self.db, "legacy-pages", "https://shop.test/", current
+        )
+
+        run = site_history.list_runs(self.db, "legacy-pages")[0]
+        self.assertEqual(site_history.page_diffs_for_run(self.db, run["id"]), [])
 
     def test_javascript_and_public_feed_modes_have_separate_history(self):
         base = ("http://x/", "site", 5, "", False, False)

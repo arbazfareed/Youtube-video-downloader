@@ -33,6 +33,18 @@ from download_scheduler import (
 )
 
 class PreferencesMixin:
+    def open_license_feature_preview(self) -> None:
+        from unique_features import preview_license_feature
+
+        feature = getattr(self, "license_preview_feature", None)
+        feature_name = feature.get() if feature is not None else "professional exports"
+        title, description = preview_license_feature(feature_name)
+        messagebox.showinfo(
+            f"{title} preview",
+            f"{description}\n\nThis is a static demonstration. No premium action is executed.",
+            parent=getattr(self, "settings_window", self.root),
+        )
+
     def _refresh_license_status(self) -> None:
         from license_manager import read_status, expiry_warning
 

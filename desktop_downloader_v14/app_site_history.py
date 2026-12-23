@@ -78,13 +78,24 @@ class SiteHistoryMixin:
                 return
             run = state["runs"][int(chosen[0])]
             changes = site_history.changes_for_run(db, run["id"])
-            if changes is None:
+            page_diffs = site_history.page_diffs_for_run(db, run["id"])
+            if changes is None and not page_diffs:
                 show(self._t("This is the first saved run for these settings, so there is nothing to compare with."))
                 return
-            lines = [site_schedule.summarize(changes), ""]
-            for change in changes[:40]:
-                detail_text = f"{len(change['added'])} new, {len(change['removed'])} gone, {len(change['changed'])} changed"
-                lines.append(f"- {change['table']}: {change['status'].replace('_', ' ')} ({detail_text})")
+            lines = []
+            if changes is not None:
+                lines += [site_schedule.summarize(changes), ""]
+                for change in changes[:40]:
+                    detail_text = f"{len(change['added'])} new, {len(change['removed'])} gone, {len(change['changed'])} changed"
+                    lines.append(f"- {change['table']}: {change['status'].replace('_', ' ')} ({detail_text})")
+            if page_diffs:
+                lines += ["", "Page text diffs"]
+                for diff in page_diffs[:20]:
+                    lines.append(
+                        f"- {diff['url']}: {diff['added']} added, "
+                        f"{diff['removed']} removed, {diff['changed']} changed"
+                    )
+                    lines.extend(f"  {line}" for line in diff["diff"].splitlines()[2:22])
             show("\n".join(lines))
 
         sites.bind("<<TreeviewSelect>>", on_site)

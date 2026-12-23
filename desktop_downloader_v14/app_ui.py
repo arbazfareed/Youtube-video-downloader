@@ -1793,6 +1793,27 @@ class UiMixin:
             text=self._t("Remove license"),
             command=self._remove_premium_license,
         ).pack(side="left")
+        preview_frame = ttk.Frame(license_tab)
+        preview_frame.grid(row=4, column=0, columnspan=2, sticky="w", pady=(8, 0))
+        self.license_preview_feature = tk.StringVar(value="professional exports")
+        ttk.Combobox(
+            preview_frame,
+            textvariable=self.license_preview_feature,
+            values=(
+                "paid automation",
+                "professional exports",
+                "advanced extraction",
+                "download productivity",
+                "advanced monitoring",
+            ),
+            state="readonly",
+            width=26,
+        ).pack(side="left", padx=(0, 8))
+        ttk.Button(
+            preview_frame,
+            text=self._t("Preview premium feature"),
+            command=self.open_license_feature_preview,
+        ).pack(side="left")
         ttk.Label(
             license_tab,
             text=self._t(
@@ -1801,7 +1822,7 @@ class UiMixin:
             ),
             style="Hint.TLabel",
             wraplength=620,
-        ).grid(row=4, column=0, columnspan=2, sticky="w", pady=(12, 0))
+        ).grid(row=5, column=0, columnspan=2, sticky="w", pady=(12, 0))
         self._refresh_license_status()
 
         transfer = ttk.Frame(notebook, padding=16)

@@ -85,6 +85,7 @@ MAX_ROBOTS_CRAWL_DELAY = 30.0
 MAX_FETCH_ATTEMPTS = 3
 RETRYABLE_HTTP_STATUSES = {408, 425, 429, 500, 502, 503, 504}
 ADAPTIVE_BANDWIDTH_FLOOR = 128 * 1024   # effective payload throughput below 1 Mbps
+MIN_ADAPTIVE_BANDWIDTH_SAMPLE_BYTES = 32 * 1024
 MAX_ADAPTIVE_BANDWIDTH_PAUSE = 5.0
 
 _NOISE_TAGS = ("script", "style", "noscript", "template", "svg", "iframe", "form", "button", "select")
@@ -2671,7 +2672,8 @@ class Fetcher:
     def pause_for(self, url: str, base: float) -> float:
         """Seconds to wait before the next page: the longer of our delay and the site's Crawl-delay,
         plus bounded jitter and any origin-specific cooldown."""
-        pause = max(0.0, base, self.crawl_delay(url))
+        crawl_delay = self.crawl_delay(url)
+        pause = max(0.0, base, crawl_delay)
         origin = self._origin(url).casefold()
         throttles = self._domain_throttles.get(origin, 0)
         if throttles:
@@ -2691,7 +2693,11 @@ class Fetcher:
         cooldown = max(0.0, self._domain_cooldowns.get(origin, 0.0) - time.monotonic())
         pause = max(pause, cooldown)
         if pause:
-            pause += random.uniform(0.0, min(0.5, max(0.05, pause * 0.2)))
+            jitter_limit = min(0.5, max(0.05, pause * 0.2))
+            if crawl_delay >= MAX_ROBOTS_CRAWL_DELAY and pause <= MAX_ROBOTS_CRAWL_DELAY:
+                jitter_limit = min(jitter_limit, MAX_ROBOTS_CRAWL_DELAY - pause)
+            if jitter_limit:
+                pause += random.uniform(0.0, jitter_limit)
         return pause
 
     def get(self, url: str) -> tuple[str, int, str, str]:
@@ -2782,7 +2788,7 @@ class Fetcher:
         finally:
             response.close()
         elapsed = max(0.001, time.monotonic() - download_started)
-        if body:
+        if len(body) >= MIN_ADAPTIVE_BANDWIDTH_SAMPLE_BYTES:
             self._domain_last_transfer_rates[self._origin(url).casefold()] = len(body) / elapsed
         content_type = response.headers.get("Content-Type", "").split(";")[0].strip().casefold()
         encoding = response.encoding
