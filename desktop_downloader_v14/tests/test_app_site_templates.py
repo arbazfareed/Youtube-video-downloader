@@ -1,6 +1,7 @@
 """The website-data dialog can save, apply, and delete reusable templates."""
 
 import os
+import json
 import sys
 import tempfile
 import tkinter as tk
@@ -104,11 +105,76 @@ class ExtractionTemplateDialogTests(unittest.TestCase):
             [],
         )
 
+    def test_market_watch_settings_save_against_latest_schedule_snapshot(self):
+        snapshot_path = Path(self.temporary.name) / "snapshot.json"
+        snapshot_path.write_text(json.dumps({
+            "tables": [{
+                "name": "Products",
+                "columns": ["SKU", "Price"],
+                "rows": [{"SKU": "SKU-1", "Price": "12"}],
+            }],
+        }), encoding="utf-8")
+        schedule = site_schedule.Schedule(
+            url="https://example.test/products",
+            folder=self.temporary.name,
+            formats=["json"],
+            every_minutes=60,
+            last_json=str(snapshot_path),
+        )
+        self.history.set_setting(site_schedule.SETTING_KEY, site_schedule.dump([schedule]))
+        self.dialog_owner._site_schedule_win = tk.Toplevel(self.root)
+        self.dialog_owner._site_schedule_tree = ttk.Treeview(
+            self.dialog_owner._site_schedule_win,
+        )
+        self.dialog_owner._site_schedule_tree.insert("", "end", iid=schedule.id)
+        self.dialog_owner._site_schedule_tree.selection_set(schedule.id)
+        self.dialog_owner._site_schedules = MethodType(
+            SiteDataMixin._site_schedules,
+            self.dialog_owner,
+        )
+        self.dialog_owner._site_schedules_update = MethodType(
+            SiteDataMixin._site_schedules_update,
+            self.dialog_owner,
+        )
+        self.dialog_owner._site_market_watch_selected = MethodType(
+            SiteDataMixin._site_market_watch_selected,
+            self.dialog_owner,
+        )
+        self.dialog_owner._site_schedule_fill = lambda: None
+
+        with mock.patch("license_manager.has_premium_feature", return_value=True):
+            SiteDataMixin._site_market_watch_configure(self.dialog_owner)
+            window = [
+                widget for widget in self.dialog_owner._site_schedule_win.winfo_children()
+                if isinstance(widget, tk.Toplevel)
+            ][0]
+            combos = [
+                widget for widget in self._walk(window)
+                if isinstance(widget, ttk.Combobox)
+            ]
+            combos[1].set("SKU")
+            combos[2].set("Price")
+            save_button = next(
+                widget for widget in self._walk(window)
+                if isinstance(widget, ttk.Button)
+                and widget.cget("text") == "Save"
+            )
+            save_button.invoke()
+
+        saved = site_schedule.load(
+            self.history.get_setting(site_schedule.SETTING_KEY),
+        )[0]
+        self.assertEqual(saved.market_watch["table"], "Products")
+        self.assertEqual(saved.market_watch["product_field"], "SKU")
+        self.assertEqual(saved.market_watch["price_field"], "Price")
+
     @unittest.skipUnless(os.name == "nt", "Windows Task Scheduler UI")
     def test_schedule_window_toggles_the_per_user_task(self):
         self.dialog_owner._site_schedule_fill = lambda: None
         self.dialog_owner._site_schedule_run_selected = lambda: None
         self.dialog_owner._site_schedule_remove_selected = lambda: None
+        self.dialog_owner._site_market_watch_configure = lambda: None
+        self.dialog_owner._site_market_watch_dashboard = lambda: None
         self.dialog_owner._site_schedule_task_changed = MethodType(
             SiteDataMixin._site_schedule_task_changed,
             self.dialog_owner,

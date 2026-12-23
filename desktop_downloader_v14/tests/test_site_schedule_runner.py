@@ -79,6 +79,20 @@ class SiteScheduleRunnerTests(unittest.TestCase):
         self.assertEqual(saved.last_result, "2 new, 0 gone, 0 changed")
         self.assertEqual(saved.last_json, snapshot)
 
+    def test_market_watch_no_change_does_not_send_generic_change_alert(self):
+        execute = mock.Mock(
+            return_value=(
+                "No changes; Market Watch: 1 product(s) checked; no price or availability changes.",
+                "",
+            ),
+        )
+        with mock.patch("site_schedule_runner.automation_alerts.send_alert") as send_alert:
+            site_schedule_runner.run_due_schedules(
+                self.history, now=100, execute=execute,
+            )
+
+        send_alert.assert_not_called()
+
     def test_failed_schedule_is_reported_and_retried_at_next_interval(self):
         execute = mock.Mock(side_effect=ValueError("network unavailable"))
 
@@ -220,6 +234,49 @@ class SiteScheduleRunnerTests(unittest.TestCase):
             {}, {"tables": []}, track_fields=self.schedule.track_fields,
         )
         write_report.assert_called_once()
+
+    def test_execute_schedule_records_market_watch_snapshot(self):
+        output = Path(self.temporary.name) / "market-output"
+        output.mkdir()
+        self.schedule.market_watch = {
+            "table": "Products",
+            "product_field": "SKU",
+            "price_field": "Price",
+            "availability_field": "",
+            "currency": "USD",
+            "target_price": "10",
+        }
+        snapshot_data = {
+            "tables": [{
+                "name": "Products",
+                "columns": ["SKU", "Price"],
+                "rows": [{"SKU": "SKU-1", "Price": "12"}],
+            }],
+        }
+        site = SimpleNamespace(datasets=[object()], pages=[], notes=[])
+        with (
+            mock.patch(
+                "site_schedule_runner.read_status",
+                return_value=SimpleNamespace(
+                    has_feature=lambda feature: feature == "premium_monitoring",
+                ),
+            ),
+            mock.patch("site_schedule_runner.site_custom.parse_rules", return_value=[]),
+            mock.patch("site_schedule_runner.site_sample.checkpoint_name", return_value="checkpoint.json"),
+            mock.patch("site_schedule_runner.site_scraper.load_conditional_cache", return_value=({}, {})),
+            mock.patch("site_schedule_runner.site_scraper.scrape", return_value=site),
+            mock.patch("site_schedule_runner.site_scraper.save_conditional_cache"),
+            mock.patch("site_schedule_runner.site_export.export_site", return_value=(output, [])),
+            mock.patch("site_schedule_runner.site_export.site_to_dict", return_value=snapshot_data),
+        ):
+            result, _snapshot = site_schedule_runner.execute_schedule(
+                self.schedule, history=self.history,
+            )
+
+        self.assertIn("Market Watch: 1 product(s) checked", result)
+        self.assertTrue(
+            Path(self.temporary.name, ".market-watch.sqlite3").is_file(),
+        )
 
     def test_execute_schedule_converts_linked_assets_when_enabled(self):
         output = Path(self.temporary.name) / "markdown-output"

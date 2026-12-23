@@ -19,6 +19,7 @@ import site_sample
 import site_schedule
 import site_scraper
 import automation_alerts
+import market_watch
 import professional_reports
 import site_export
 from license_manager import read_status
@@ -38,6 +39,11 @@ def execute_schedule(
     history: DownloadHistory | None = None,
 ) -> tuple[str, str]:
     """Run one schedule without requiring Tk or GUI callbacks."""
+    watch_history: DownloadHistory | None = None
+    if schedule.market_watch:
+        watch_history = history or DownloadHistory()
+        if not read_status(watch_history).has_feature("premium_monitoring"):
+            raise PermissionError("Market Watch requires a premium_monitoring license.")
     settings = {
         "url": schedule.url,
         "folder": Path(schedule.folder),
@@ -152,6 +158,25 @@ def execute_schedule(
         result = site_schedule.summarize(changes)
     else:
         result = "First run (nothing to compare yet)"
+    if schedule.market_watch:
+        if watch_history is None:
+            raise RuntimeError("Market Watch history was not initialized.")
+        config = market_watch.validate_config(schedule.market_watch, current)
+        watch_result = market_watch.record_snapshot(
+            Path(watch_history.database_path).with_name(market_watch.DB_NAME),
+            schedule.id,
+            config,
+            current,
+        )
+        result += f"; {watch_result.summary}"
+        deliveries = market_watch.send_alerts(
+            watch_history, schedule.url, watch_result,
+        )
+        failures = [item for item in deliveries if item.startswith("Delivery failed:")]
+        for failure in failures:
+            LOGGER.error("Market Watch alert delivery failed: %s", failure)
+        if failures:
+            result += f"; {len(failures)} Market Watch alert delivery failure(s)"
     result += markdown_note
     return result, str(snapshot)
 
@@ -318,7 +343,10 @@ def run_due_schedules(
                         LOGGER.info("Failure alert sent through: %s", ", ".join(sent))
                     for delivery_failure in delivery_failures:
                         LOGGER.error("Failure alert delivery failed: %s", delivery_failure)
-            elif current.alert_changes and not result.startswith("First run") and result != "No changes":
+            elif (
+                current.alert_changes
+                and not result.startswith(("First run", "No changes"))
+            ):
                 attachments: list[str] = []
                 if (
                     current.professional_reports

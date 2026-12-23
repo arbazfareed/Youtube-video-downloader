@@ -24,6 +24,7 @@ import site_schedule
 import site_schedule_runner
 import site_scraper
 import site_task_scheduler
+import market_watch
 from site_scraper import RobotsDisallowed, ScrapeError
 
 LIMITS_TEXT = (
@@ -524,6 +525,11 @@ class SiteDataMixin:
                     lock_context.__exit__(None, None, None)
                     return site_schedule_runner.RunSkipped()
             try:
+                if settings.get("market_watch"):
+                    from license_manager import has_premium_feature
+
+                    if not has_premium_feature(self.history, "premium_monitoring"):
+                        raise PermissionError("Market Watch requires a premium_monitoring license.")
                 site = settings.get("_site")
                 if site is None:
                     checkpoint_name = site_sample.checkpoint_name(
@@ -622,6 +628,28 @@ class SiteDataMixin:
                     else:
                         change_text = "First run (nothing to compare yet)"
                     settings["_snapshot"] = str(snapshot)
+                    if settings.get("market_watch"):
+                        config = market_watch.validate_config(
+                            settings["market_watch"], current,
+                        )
+                        watch_result = market_watch.record_snapshot(
+                            Path(self.history.database_path).with_name(market_watch.DB_NAME),
+                            settings["schedule_id"],
+                            config,
+                            current,
+                        )
+                        change_text += f"; {watch_result.summary}"
+                        deliveries = market_watch.send_alerts(
+                            self.history, settings["url"], watch_result,
+                        )
+                        failures = [
+                            item for item in deliveries
+                            if item.startswith("Delivery failed:")
+                        ]
+                        if failures:
+                            change_text += (
+                                f"; {len(failures)} Market Watch alert delivery failure(s)"
+                            )
                     settings["_change_text"] = change_text
                 return site, folder, files
             except Exception as error:      # reported on the Tk thread below
@@ -883,6 +911,7 @@ class SiteDataMixin:
             "click_limit": schedule.click_limit, "track_fields": schedule.track_fields,
             "rules_text": schedule.rules_text, "rules_only": schedule.rules_only, "clean": schedule.clean, "use_feeds": schedule.use_feeds,
             "markdown_assets": schedule.markdown_assets,
+            "market_watch": schedule.market_watch,
             "schedule_id": schedule.id, "last_json": schedule.last_json})
 
     def _site_scheduled_run_finished(self, settings: dict, outcome) -> None:
@@ -1163,7 +1192,7 @@ class SiteDataMixin:
             return
         window = self._site_schedule_win = tk.Toplevel(self.root)
         window.title(self._t("Scheduled website data"))
-        window.geometry("800x360")
+        window.geometry("1100x400")
         window.columnconfigure(0, weight=1)
         window.rowconfigure(1, weight=1)
         if os.name == "nt":
@@ -1241,6 +1270,16 @@ class SiteDataMixin:
                 text=self._t("Professional reports"),
                 command=self._professional_report_window,
             ).pack(side="left", padx=4)
+        ttk.Button(
+            bar,
+            text=self._t("Market Watch settings"),
+            command=self._site_market_watch_configure,
+        ).pack(side="left", padx=4)
+        ttk.Button(
+            bar,
+            text=self._t("Market Watch dashboard"),
+            command=self._site_market_watch_dashboard,
+        ).pack(side="left", padx=4)
         ttk.Button(bar, text=self._t("Run now"), command=self._site_schedule_run_selected).pack(side="left", padx=4)
         ttk.Button(bar, text=self._t("Stop repeating"), command=self._site_schedule_remove_selected).pack(side="left", padx=4)
         ttk.Button(bar, text=self._t("Close"), command=window.destroy).pack(side="left", padx=4)
@@ -1278,6 +1317,210 @@ class SiteDataMixin:
         for s in self._site_schedules():
             nxt = time.strftime("%d %b %H:%M", time.localtime(s.next_run))
             tree.insert("", "end", iid=s.id, values=(s.url, names.get(s.every_minutes, f"{s.every_minutes} min"), nxt, s.last_result))
+
+    def _site_market_watch_selected(self) -> site_schedule.Schedule | None:
+        selected = self._site_schedule_tree.selection()
+        return next(
+            (schedule for schedule in self._site_schedules()
+             if selected and schedule.id == selected[0]),
+            None,
+        )
+
+    def _site_market_watch_configure(self) -> None:
+        from license_manager import has_premium_feature
+
+        if not has_premium_feature(self.history, "premium_monitoring"):
+            messagebox.showerror(
+                self._t("Premium license required"),
+                self._t("Market Watch requires a premium license."),
+                parent=getattr(self, "_site_schedule_win", self.root),
+            )
+            return
+        schedule = self._site_market_watch_selected()
+        if schedule is None:
+            messagebox.showinfo(
+                self._t("Market Watch"),
+                self._t("Select a schedule first."),
+                parent=self._site_schedule_win,
+            )
+            return
+        snapshot_path = Path(schedule.last_json) if schedule.last_json else None
+        try:
+            if snapshot_path is None or not snapshot_path.is_file():
+                raise OSError("Run this schedule once before configuring Market Watch.")
+            snapshot = json.loads(snapshot_path.read_text(encoding="utf-8"))
+        except (OSError, json.JSONDecodeError) as error:
+            messagebox.showerror(
+                self._t("Market Watch"),
+                str(error),
+                parent=self._site_schedule_win,
+            )
+            return
+        if not isinstance(snapshot, dict):
+            messagebox.showerror(
+                self._t("Market Watch"),
+                self._t("The latest snapshot is not a valid table export."),
+                parent=self._site_schedule_win,
+            )
+            return
+        tables = [
+            table for table in snapshot.get("tables", [])
+            if isinstance(table, dict)
+            and isinstance(table.get("name"), str)
+            and isinstance(table.get("columns"), list)
+        ]
+        if not tables:
+            messagebox.showerror(
+                self._t("Market Watch"),
+                self._t("The latest snapshot has no extractable tables."),
+                parent=self._site_schedule_win,
+            )
+            return
+
+        window = tk.Toplevel(self._site_schedule_win)
+        window.title(self._t("Market Watch settings"))
+        window.transient(self._site_schedule_win)
+        window.resizable(False, False)
+        body = ttk.Frame(window, padding=16)
+        body.grid(sticky="nsew")
+        body.columnconfigure(1, weight=1)
+        saved = schedule.market_watch if isinstance(schedule.market_watch, dict) else {}
+        table_names = [table["name"] for table in tables]
+        saved_table = saved.get("table", "")
+        table_var = tk.StringVar(value=saved_table if saved_table in table_names else table_names[0])
+        product_var = tk.StringVar(value=saved.get("product_field", ""))
+        price_var = tk.StringVar(value=saved.get("price_field", ""))
+        availability_var = tk.StringVar(value=saved.get("availability_field", ""))
+        currency_var = tk.StringVar(value=saved.get("currency", "USD"))
+        target_var = tk.StringVar(value=saved.get("target_price", ""))
+        labels = (
+            ("Table", table_var, table_names),
+            ("Product identifier", product_var, []),
+            ("Price field", price_var, []),
+            ("Availability field (optional)", availability_var, []),
+        )
+        combos = {}
+        for row, (label, variable, values) in enumerate(labels):
+            ttk.Label(body, text=self._t(label)).grid(row=row, column=0, sticky="w", padx=(0, 12), pady=4)
+            combo = ttk.Combobox(
+                body, textvariable=variable, values=values, state="readonly", width=36,
+            )
+            combo.grid(row=row, column=1, sticky="ew", pady=4)
+            combos[label] = combo
+        ttk.Label(body, text=self._t("Currency code")).grid(row=4, column=0, sticky="w", padx=(0, 12), pady=4)
+        ttk.Entry(body, textvariable=currency_var, width=39).grid(row=4, column=1, sticky="ew", pady=4)
+        ttk.Label(body, text=self._t("Target price (optional)")).grid(row=5, column=0, sticky="w", padx=(0, 12), pady=4)
+        ttk.Entry(body, textvariable=target_var, width=39).grid(row=5, column=1, sticky="ew", pady=4)
+        ttk.Label(
+            body,
+            text=self._t("Uses public page data only. Set an optional target to alert when price reaches it."),
+            wraplength=420,
+        ).grid(row=6, column=0, columnspan=2, sticky="w", pady=(8, 4))
+
+        def update_fields(_event=None) -> None:
+            table = next((item for item in tables if item["name"] == table_var.get()), None)
+            columns = [str(column) for column in table.get("columns", [])] if table else []
+            for label in ("Product identifier", "Price field"):
+                combo = combos[label]
+                old_value = combo.get()
+                combo.configure(values=columns)
+                if old_value not in columns:
+                    combo.set(columns[0] if columns else "")
+            availability_columns = [""] + columns
+            availability_combo = combos["Availability field (optional)"]
+            old_availability = availability_combo.get()
+            availability_combo.configure(values=availability_columns)
+            availability_combo.set(
+                old_availability if old_availability in availability_columns else "",
+            )
+
+        combos["Table"].bind("<<ComboboxSelected>>", update_fields)
+        update_fields()
+
+        buttons = ttk.Frame(body)
+        buttons.grid(row=7, column=0, columnspan=2, sticky="e", pady=(12, 0))
+
+        def save() -> None:
+            config = {
+                "table": table_var.get(),
+                "product_field": product_var.get(),
+                "price_field": price_var.get(),
+                "availability_field": availability_var.get(),
+                "currency": currency_var.get(),
+                "target_price": target_var.get(),
+            }
+            try:
+                validated = market_watch.validate_config(config, snapshot)
+                def save_schedule(schedules):
+                    for item in schedules:
+                        if item.id == schedule.id:
+                            item.market_watch = validated
+                    return schedules
+                schedules = self._site_schedules_update(save_schedule)
+                if not any(item.id == schedule.id for item in schedules):
+                    raise ValueError("The selected schedule no longer exists.")
+            except (market_watch.MarketWatchError, sqlite3.Error, ValueError) as error:
+                messagebox.showerror(self._t("Market Watch settings"), str(error), parent=window)
+                return
+            window.destroy()
+            self._site_schedule_fill()
+
+        def disable() -> None:
+            self._site_schedules_update(
+                lambda schedules: [
+                    self._clear_market_watch(item, schedule.id) for item in schedules
+                ],
+            )
+            window.destroy()
+            self._site_schedule_fill()
+
+        ttk.Button(buttons, text=self._t("Disable"), command=disable).pack(side="left", padx=4)
+        ttk.Button(buttons, text=self._t("Cancel"), command=window.destroy).pack(side="left", padx=4)
+        ttk.Button(buttons, text=self._t("Save"), command=save, style="Accent.TButton").pack(side="left", padx=4)
+        window.grab_set()
+
+    @staticmethod
+    def _clear_market_watch(
+        schedule: site_schedule.Schedule, schedule_id: str,
+    ) -> site_schedule.Schedule:
+        if schedule.id == schedule_id:
+            schedule.market_watch = {}
+        return schedule
+
+    def _site_market_watch_dashboard(self) -> None:
+        from license_manager import has_premium_feature
+
+        if not has_premium_feature(self.history, "premium_monitoring"):
+            messagebox.showerror(
+                self._t("Premium license required"),
+                self._t("Market Watch requires a premium license."),
+                parent=getattr(self, "_site_schedule_win", self.root),
+            )
+            return
+        schedule = self._site_market_watch_selected()
+        if schedule is None:
+            messagebox.showinfo(
+                self._t("Market Watch"),
+                self._t("Select a schedule first."),
+                parent=self._site_schedule_win,
+            )
+            return
+        if not schedule.market_watch:
+            messagebox.showinfo(
+                self._t("Market Watch"),
+                self._t("Configure Market Watch for this schedule first."),
+                parent=self._site_schedule_win,
+            )
+            return
+        try:
+            dashboard = market_watch.write_dashboard(
+                Path(self.history.database_path).with_name(market_watch.DB_NAME),
+                schedule.id,
+                Path(schedule.folder) / "market-watch.html",
+            )
+            self._open_path(dashboard)
+        except (OSError, sqlite3.Error) as error:
+            messagebox.showerror(self._t("Market Watch dashboard"), str(error), parent=self._site_schedule_win)
 
     def _site_schedule_run_selected(self) -> None:
         selected = self._site_schedule_tree.selection()
