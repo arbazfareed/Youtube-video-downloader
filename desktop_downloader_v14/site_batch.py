@@ -21,8 +21,8 @@ import site_export
 import site_scraper
 from site_scraper import RobotsDisallowed, ScrapeError
 
-MAX_BATCH_SITES = 500
-MAX_WORKERS = 6
+MAX_BATCH_SITES = 5000
+MAX_WORKERS = 12
 _DOMAIN_LIKE = re.compile(r"^(?:[^\W_](?:[^\W_]|-)*\.)+[^\W\d_]{2,}(?::\d+)?(?:[/?#].*)?$")
 
 
