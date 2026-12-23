@@ -31,6 +31,15 @@ class PremiumPlatformTests(unittest.TestCase):
         self.assertEqual(bytes_used["bytes_used"], 2048)
         self.assertEqual(self.store.snapshot("Engineering")["jobs"], 1)
 
+    def test_quota_reservation_is_atomic(self):
+        reserved, snapshot = self.store.reserve_job("Engineering", 2)
+        self.assertTrue(reserved)
+        reserved, snapshot = self.store.reserve_job("Engineering", 2)
+        self.assertTrue(reserved)
+        reserved, snapshot = self.store.reserve_job("Engineering", 2)
+        self.assertFalse(reserved)
+        self.assertEqual(snapshot["jobs"], 2)
+
     def test_team_key_authorization_and_quota(self):
         previous = os.environ.get("SMART_DOWNLOADER_TEAM_KEYS")
         os.environ["SMART_DOWNLOADER_TEAM_KEYS"] = (
@@ -85,6 +94,17 @@ class PremiumPlatformTests(unittest.TestCase):
         with self.assertRaises(HTTPException) as raised:
             api._authorized(credentials)
         self.assertIn(raised.exception.status_code, (401, 429))
+
+    def test_api_output_byte_counter_counts_downloaded_files(self):
+        output = Path(self.temporary.name) / "download"
+        output.mkdir()
+        (output / "first.bin").write_bytes(b"12345")
+        (output / "second.bin").write_bytes(b"123")
+        job = api.ApiJob(
+            "api-output",
+            api.JobRequest(url="https://example.test/file", output=str(output)),
+        )
+        self.assertEqual(api._count_output_bytes(job), 8)
 
     def test_large_batch_limit_is_above_the_old_limit(self):
         self.assertGreaterEqual(site_batch.MAX_BATCH_SITES, 5000)

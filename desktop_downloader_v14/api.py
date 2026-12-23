@@ -93,6 +93,7 @@ class JobRequest(BaseModel):
 class ApiJob:
     id: str
     request: JobRequest
+    team_name: str = ""
     status: str = "queued"
     progress: float | None = None
     details: str = ""
@@ -156,6 +157,25 @@ def _check_job_cancelled(job: ApiJob) -> None:
     """Honor API cancellation between download and post-processing stages."""
     if job.cancel_event.is_set():
         raise DownloadCancelled("Download cancelled by user.")
+
+
+def _count_output_bytes(job: ApiJob) -> int:
+    path = Path(job.request.output).expanduser()
+    if path.is_file():
+        try:
+            return path.stat().st_size
+        except OSError:
+            return 0
+    if not path.is_dir():
+        return 0
+    total = 0
+    for item in path.rglob("*"):
+        if item.is_file() and not item.is_symlink():
+            try:
+                total += item.stat().st_size
+            except OSError:
+                continue
+    return total
 
 
 def _run_job(job: ApiJob) -> None:
@@ -241,6 +261,8 @@ def _run_job(job: ApiJob) -> None:
                     f"Upload complete; local staging copy remains at "
                     f"{request.output}: {error}"
                 )
+        if job.team_name:
+            _TEAM_USAGE.add_bytes(job.team_name, _count_output_bytes(job))
         job.status = (
             "partial"
             if extraction_failed or job.details.startswith("Playlist partially complete:")
@@ -366,7 +388,14 @@ def create_job(
     with _JOBS_LOCK:
         _JOBS[job.id] = job
     if team_name and team_name != "owner":
-        _TEAM_USAGE.add_job(team_name)
+        from premium_platform import reserve_team_job
+
+        reserved, quota_error = reserve_team_job(_TEAM_USAGE, team_name)
+        if not reserved:
+            with _JOBS_LOCK:
+                _JOBS.pop(job.id, None)
+            raise HTTPException(status_code=429, detail=quota_error)
+        job.team_name = team_name
     _EXECUTOR.submit(job.id, _run_job, job)
     return job.public_record()
 

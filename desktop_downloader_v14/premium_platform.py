@@ -6,6 +6,7 @@ import json
 import os
 import sqlite3
 import threading
+import hmac
 from contextlib import closing
 from dataclasses import dataclass
 from datetime import datetime, timezone
@@ -148,6 +149,42 @@ class TeamUsageStore:
             "bytes_used": int(row["bytes_used"]),
         }
 
+    def reserve_job(self, team_name: str, monthly_limit: int) -> tuple[bool, dict]:
+        """Atomically reserve one job under a monthly quota."""
+        now = datetime.now(timezone.utc).isoformat(timespec="seconds")
+        month = self.month()
+        with self._lock, closing(self._connect()) as connection:
+            row = connection.execute(
+                "SELECT jobs FROM team_usage WHERE team_name=? AND month=?",
+                (team_name, month),
+            ).fetchone()
+            used = int(row["jobs"]) if row else 0
+            if used >= monthly_limit:
+                snapshot = self.snapshot(team_name)
+                return False, snapshot
+            connection.execute(
+                """
+                INSERT INTO team_usage(team_name, month, api_calls, jobs, bytes_used, updated_at)
+                VALUES(?, ?, 0, 1, 0, ?)
+                ON CONFLICT(team_name, month) DO UPDATE SET
+                    jobs = team_usage.jobs + 1,
+                    updated_at = excluded.updated_at
+                """,
+                (team_name, month, now),
+            )
+            connection.commit()
+            row = connection.execute(
+                "SELECT api_calls, jobs, bytes_used FROM team_usage WHERE team_name=? AND month=?",
+                (team_name, month),
+            ).fetchone()
+        return True, {
+            "team": team_name,
+            "month": month,
+            "api_calls": int(row["api_calls"]),
+            "jobs": int(row["jobs"]),
+            "bytes_used": int(row["bytes_used"]),
+        }
+
     def add_bytes(self, team_name: str, byte_count: int) -> dict:
         month = self.month()
         now = datetime.now(timezone.utc).isoformat(timespec="seconds")
@@ -213,9 +250,20 @@ class TeamUsageStore:
 def authorize_team_key(store: TeamUsageStore, supplied: str) -> tuple[str | None, str | None]:
     """Return (team name, error). Quota is measured in API jobs, not read calls."""
     for team in team_keys():
-        if hashlib.sha256(supplied.encode("utf-8")).hexdigest() == _digest(team.key):
+        supplied_digest = hashlib.sha256(supplied.encode("utf-8")).hexdigest()
+        if hmac.compare_digest(supplied_digest, _digest(team.key)):
             snapshot = store.snapshot(team.name)
             if snapshot["jobs"] >= team.monthly_limit:
                 return None, f"Monthly job quota reached for team '{team.name}'."
             return team.name, None
     return None, "Unknown team API key."
+
+
+def reserve_team_job(store: TeamUsageStore, team_name: str) -> tuple[bool, str]:
+    team = next((item for item in team_keys() if item.name == team_name), None)
+    if team is None:
+        return False, f"Unknown team '{team_name}'."
+    reserved, snapshot = store.reserve_job(team.name, team.monthly_limit)
+    if not reserved:
+        return False, f"Monthly job quota reached for team '{team.name}'."
+    return True, ""
