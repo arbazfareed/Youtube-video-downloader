@@ -214,6 +214,7 @@ class SiteRulesMixin:
         dialog.rowconfigure(5, weight=1)
         ttk.Label(dialog, wraplength=680, justify="left", text=self._t(
             "Tell the app exactly what to collect. One line per field:  Name: CSS selector. "
+            "Separate backup selectors with  ||  (for example  .new-price || .price). "
             "Add  @href  or  @src  to read a link or image address. "
             "'items:' gives one row per match. Use your browser's Inspect panel to find selectors.")).grid(
             row=0, column=0, sticky="w", padx=12, pady=(10, 4))

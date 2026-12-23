@@ -10,7 +10,7 @@ if TYPE_CHECKING:
 MAX_DIAGNOSTIC_ROWS = 5_000
 
 
-def dataset(site: "SiteData") -> "Dataset":
+def dataset(site: "SiteData", domain_health: dict | list[dict] | None = None) -> "Dataset":
     from site_scraper import Dataset
     from site_soft404 import LABELS as SOFT_FAILURE_LABELS
 
@@ -30,6 +30,28 @@ def dataset(site: "SiteData") -> "Dataset":
         f"{len(empty_pages)} page(s) with no readable data; {len(weak_tables)} low-confidence table(s).",
         "Review the findings below; page and time limits may mean other site pages were not read.",
     ])
+    health_entries = [domain_health] if isinstance(domain_health, dict) else domain_health or []
+    for health in health_entries:
+        requests = int(health.get("requests", 0))
+        success_rate = float(health.get("success_rate", 0.0))
+        average_latency = float(health.get("average_latency_ms", 0.0))
+        blocks = int(health.get("blocks", 0))
+        block_rate = float(health.get("block_rate", 0.0))
+        rows.append([
+            "Domain health",
+            "Warning" if blocks else "Info",
+            str(health.get("domain", "")),
+            (
+                f"{requests} request attempt(s); {health.get('successes', 0)} succeeded; "
+                f"{success_rate:.0%} success rate; {average_latency:.0f} ms average response-header latency; "
+                f"{health.get('retries', 0)} retry attempt(s); "
+                f"{blocks} restricted/throttled response(s) ({block_rate:.0%})."
+            ),
+            (
+                "Honor the site's cooldown and access policy; narrow the crawl or use an approved public feed."
+                if blocks else "Use this per-crawl scorecard to spot slow or unreliable domains."
+            ),
+        ])
 
     suggestions = {
         "robots": "Choose a URL permitted by robots.txt or ask the site owner for an approved export.",
@@ -87,7 +109,17 @@ def dataset(site: "SiteData") -> "Dataset":
             break
 
     for note in site.notes:
-        if note.startswith("Stopped after"):
+        if note.startswith("Selector/schema drift:"):
+            rows.append([
+                "Extraction schema drift", "Warning", site.start_url, note[:500],
+                "Review the page layout and update or test the field's selector candidates.",
+            ])
+        elif note.startswith("Fallback selector used:"):
+            rows.append([
+                "Selector fallback", "Info", site.start_url, note[:500],
+                "The primary selector did not provide a value; verify the fallback still targets the intended field.",
+            ])
+        elif note.startswith("Stopped after"):
             rows.append([
                 "Crawl limit", "Info", site.start_url, note[:500],
                 "Increase the page limit or resume the crawl to read more pages.",

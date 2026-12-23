@@ -131,6 +131,9 @@ class FeedRobustnessTests(unittest.TestCase):
         def wait(self, seconds):
             pass
 
+        def pause_for(self, url, delay):
+            return delay
+
     def read(self, platform, payload):
         return site_platforms.read_feed(self.Fake(json.dumps(payload) if not isinstance(payload, str) else payload),
                                         platform, "http://x.test/", 0)

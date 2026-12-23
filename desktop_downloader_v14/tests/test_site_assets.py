@@ -103,6 +103,39 @@ class AssetTests(unittest.TestCase):
         self.assertEqual(saved, [])
         self.assertIn("Unsafe", problems[0])
 
+    def test_low_free_space_skips_asset_before_network_request(self):
+        with tempfile.TemporaryDirectory() as tmp, \
+             mock.patch.object(site_assets.shutil, "disk_usage", return_value=mock.Mock(
+                 free=site_assets.MIN_FREE_SPACE_BYTES - 1)), \
+             mock.patch.object(site_assets, "safe_get") as request:
+            saved, problems = site_assets.save_assets(self.site(["/a.png"]), Path(tmp), images=True)
+
+        self.assertEqual(saved, [])
+        self.assertTrue(any("free disk space" in problem for problem in problems))
+        request.assert_not_called()
+
+    def test_disk_reserve_during_stream_removes_partial_asset(self):
+        calls = {"count": 0}
+
+        def disk_usage(_path):
+            calls["count"] += 1
+            free = (
+                site_assets.MIN_FREE_SPACE_BYTES + len(FILES["/a.png"]) + 1
+                if calls["count"] == 1
+                else site_assets.MIN_FREE_SPACE_BYTES + len(FILES["/a.png"]) - 1
+            )
+            return mock.Mock(free=free)
+
+        with tempfile.TemporaryDirectory() as tmp, mock.patch.object(
+            site_assets.shutil, "disk_usage", side_effect=disk_usage,
+        ):
+            saved, problems = site_assets.save_assets(self.site(["/a.png"]), Path(tmp), images=True)
+
+        self.assertEqual(saved, [])
+        self.assertTrue(any("preserve" in problem for problem in problems))
+        image_dir = Path(tmp) / "images"
+        self.assertEqual(list(image_dir.iterdir()) if image_dir.exists() else [], [])
+
     def test_document_links_include_structured_text_and_archive_formats(self):
         page = site_scraper.PageData(
             url=self.base + "/",

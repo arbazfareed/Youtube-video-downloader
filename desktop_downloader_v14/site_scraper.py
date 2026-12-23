@@ -26,6 +26,7 @@ import io
 import ipaddress
 import json
 import os
+import random
 import re
 import shutil
 import socket
@@ -2440,6 +2441,16 @@ class Fetcher:
         self.browser_action_notes: list[str] = []
         self.throttled = 0              # times the site asked us to slow down (429 / 503)
         self.last_seconds = 0.0         # how long the last page took to arrive
+        self.request_count = 0
+        self.successful_requests = 0
+        self.failed_requests = 0
+        self.retry_count = 0
+        self.blocked_responses = 0
+        self.total_request_seconds = 0.0
+        self._domain_throttles: dict[str, int] = {}
+        self._domain_cooldowns: dict[str, float] = {}
+        self._domain_metrics: dict[str, dict[str, int | float]] = {}
+        self._domain_last_seconds: dict[str, float] = {}
         # ETag/Last-Modified validators known from a previous run (url -> {"etag":.., "last_modified":..}),
         # sent back as If-None-Match / If-Modified-Since so an unchanged page costs a 304, not a full read.
         self.conditional = dict(conditional) if conditional else {}
@@ -2475,30 +2486,100 @@ class Fetcher:
                     pass
         return fallback
 
+    def _record_request(self, url: str, status: int | None, elapsed: float) -> None:
+        self.request_count += 1
+        self.total_request_seconds += elapsed
+        origin = self._origin(url).casefold()
+        metrics = self._domain_metrics.setdefault(origin, {
+            "requests": 0, "successes": 0, "failures": 0, "retries": 0, "blocks": 0, "seconds": 0.0,
+        })
+        metrics["requests"] += 1
+        metrics["seconds"] += elapsed
+        if status is not None and status < 400:
+            self.successful_requests += 1
+            metrics["successes"] += 1
+        else:
+            self.failed_requests += 1
+            metrics["failures"] += 1
+        if status in {401, 403, 429, 503}:
+            self.blocked_responses += 1
+            metrics["blocks"] += 1
+
+    def _record_retry(self, url: str) -> None:
+        self.retry_count += 1
+        origin = self._origin(url).casefold()
+        metrics = self._domain_metrics.setdefault(origin, {
+            "requests": 0, "successes": 0, "failures": 0, "retries": 0, "blocks": 0, "seconds": 0.0,
+        })
+        metrics["retries"] += 1
+
+    def _record_throttle(self, url: str, response: requests.Response) -> None:
+        self.throttled += 1
+        origin = self._origin(url).casefold()
+        count = self._domain_throttles.get(origin, 0) + 1
+        self._domain_throttles[origin] = count
+        backoff = min(60.0, 2.0 ** min(count - 1, 6))
+        cooldown = max(self._retry_after(response, 0.0), backoff)
+        until = time.monotonic() + cooldown
+        self._domain_cooldowns[origin] = max(self._domain_cooldowns.get(origin, 0.0), until)
+
+    def health_summary(self, url: str) -> dict[str, str | int | float]:
+        """Per-crawl request health for this origin, suitable for the diagnostics export."""
+        origin = self._origin(url)
+        metrics = self._domain_metrics.get(origin.casefold(), {})
+        attempts = int(metrics.get("requests", 0))
+        successes = int(metrics.get("successes", 0))
+        blocks = int(metrics.get("blocks", 0))
+        return {
+            "domain": urlsplit(origin).netloc,
+            "requests": attempts,
+            "successes": successes,
+            "failures": int(metrics.get("failures", 0)),
+            "success_rate": successes / attempts if attempts else 0.0,
+            "average_latency_ms": float(metrics.get("seconds", 0.0)) * 1000 / attempts if attempts else 0.0,
+            "retries": int(metrics.get("retries", 0)),
+            "blocks": blocks,
+            "block_rate": blocks / attempts if attempts else 0.0,
+        }
+
+    def health_summaries(self) -> list[dict[str, str | int | float]]:
+        """Return scorecards for every origin contacted during this crawl."""
+        return [self.health_summary(origin) for origin in sorted(self._domain_metrics)]
+
     def _get_with_retries(self, url: str, *, timeout: float | None = None, stream: bool = False,
                           headers: dict[str, str] | None = None):
         """Retry only transient transport/server failures; never retry policy or content errors."""
         last_error = None
         for attempt in range(MAX_FETCH_ATTEMPTS):
             self._check_cancelled()
+            started = time.monotonic()
             try:
                 response = safe_get(
                     self.session, url, proxy=self._fetch_proxy(),
                     timeout=(min(10.0, self.timeout), min(5.0, self.timeout)) if timeout is None else timeout,
                     stream=stream, headers=headers)
             except requests.exceptions.SSLError:
+                self._record_request(url, None, time.monotonic() - started)
                 raise
             except requests.exceptions.RequestException as error:
+                self._record_request(url, None, time.monotonic() - started)
                 last_error = error
                 if attempt + 1 >= MAX_FETCH_ATTEMPTS:
                     raise
+                self._record_retry(url)
                 self.wait(min(4.0, 0.5 * (2 ** attempt)))
                 continue
+            self._record_request(url, response.status_code, time.monotonic() - started)
+            if response.status_code in {429, 503}:
+                self._record_throttle(url, response)
             if response.status_code not in RETRYABLE_HTTP_STATUSES or attempt + 1 >= MAX_FETCH_ATTEMPTS:
                 return response
-            if response.status_code in {429, 503}:
-                self.throttled += 1
+            self._record_retry(url)
             delay = self._retry_after(response, min(4.0, 0.5 * (2 ** attempt)))
+            if response.status_code in {429, 503}:
+                origin = self._origin(url).casefold()
+                cooldown = max(0.0, self._domain_cooldowns.get(origin, 0.0) - time.monotonic())
+                delay = max(delay, cooldown)
             response.close()
             self.wait(delay)
         if last_error:
@@ -2586,12 +2667,19 @@ class Fetcher:
 
     def pause_for(self, url: str, base: float) -> float:
         """Seconds to wait before the next page: the longer of our delay and the site's Crawl-delay,
-        plus extra when the site is slow or has asked us to back off."""
-        pause = max(base, self.crawl_delay(url))
-        if self.throttled:
-            pause += min(10.0, 1.0 * self.throttled)
-        if self.last_seconds > 3.0:
-            pause += min(5.0, self.last_seconds / 2)
+        plus bounded jitter and any origin-specific cooldown."""
+        pause = max(0.0, base, self.crawl_delay(url))
+        origin = self._origin(url).casefold()
+        throttles = self._domain_throttles.get(origin, 0)
+        if throttles:
+            pause += min(10.0, 1.0 * throttles)
+        last_seconds = self._domain_last_seconds.get(origin, 0.0)
+        if last_seconds > 3.0:
+            pause += min(5.0, last_seconds / 2)
+        cooldown = max(0.0, self._domain_cooldowns.get(origin, 0.0) - time.monotonic())
+        pause = max(pause, cooldown)
+        if pause:
+            pause += random.uniform(0.0, min(0.5, max(0.05, pause * 0.2)))
         return pause
 
     def get(self, url: str) -> tuple[str, int, str, str]:
@@ -2601,6 +2689,7 @@ class Fetcher:
             return self._get(url)
         finally:
             self.last_seconds = time.monotonic() - started
+            self._domain_last_seconds[self._origin(url).casefold()] = self.last_seconds
 
     def _get(self, url: str) -> tuple[str, int, str, str]:
         self._check_cancelled()
@@ -3566,7 +3655,7 @@ def scrape(
         for page in site.pages[1:]:
             site.notes.extend(f"{page.final_url}: {n}" for n in page.notes)
     import site_diagnostics
-    site.datasets.append(site_diagnostics.dataset(site))
+    site.datasets.append(site_diagnostics.dataset(site, fetcher.health_summaries()))
     site.conditional = dict(getattr(fetcher, "new_conditional", {}))
     if owns_fetcher:
         fetcher.close()

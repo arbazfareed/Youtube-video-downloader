@@ -4,6 +4,7 @@ from __future__ import annotations
 import csv
 import hashlib
 import re
+import shutil
 import threading
 import time
 from concurrent.futures import ThreadPoolExecutor
@@ -26,6 +27,7 @@ IMAGE_TYPES = {"image/jpeg": ".jpg", "image/png": ".png", "image/gif": ".gif", "
 MAX_FILE_SECONDS = 300.0
 MAX_FILES = 300
 MAX_TOTAL_BYTES = 1024 * 1024 * 1024        # whole batch of assets from one site
+MIN_FREE_SPACE_BYTES = 256 * 1024 * 1024    # preserve headroom on the destination volume
 
 
 def collect_urls(site: SiteData, images: bool, documents: bool) -> list[tuple[str, str]]:
@@ -87,6 +89,13 @@ def save_assets(
             if budget["used"] >= MAX_TOTAL_BYTES:
                 return f"{url}: skipped, the {MAX_TOTAL_BYTES // 2**20} MB total limit was reached"
         try:
+            target_dir = folder / kind
+            target_dir.mkdir(parents=True, exist_ok=True)
+            if shutil.disk_usage(target_dir).free < MIN_FREE_SPACE_BYTES:
+                return (
+                    f"{url}: skipped to preserve at least {MIN_FREE_SPACE_BYTES // 2**20} MB "
+                    "of free disk space"
+                )
             with safe_get(session, url, stream=True, timeout=25, headers={"Referer": referer},
                           proxy=proxy_ref["proxy"]) as response:
                 if response.status_code >= 400:
@@ -94,8 +103,6 @@ def save_assets(
                 content_type = response.headers.get("Content-Type", "").split(";")[0].strip().casefold()
                 if kind == "images" and content_type and not content_type.startswith("image/"):
                     return f"{url}: not an image"
-                target_dir = folder / kind
-                target_dir.mkdir(parents=True, exist_ok=True)
                 target = target_dir / _filename(url, index, content_type)
                 size = 0
                 digest = hashlib.sha256()
@@ -109,15 +116,20 @@ def save_assets(
                             if time.monotonic() - started > MAX_FILE_SECONDS:
                                 return f"{url}: sent too slowly (more than {int(MAX_FILE_SECONDS)} seconds), skipped"
                             with lock:
+                                if shutil.disk_usage(target_dir).free - len(chunk) < MIN_FREE_SPACE_BYTES:
+                                    raise ScrapeError(
+                                        f"Stopped to preserve {MIN_FREE_SPACE_BYTES // 2**20} MB of free disk space.",
+                                        "storage",
+                                    )
                                 if budget["used"] + len(chunk) > MAX_TOTAL_BYTES:
                                     return (
                                         f"{url}: too large, skipped "
                                         f"({MAX_TOTAL_BYTES // 2**20} MB total limit)"
                                     )
                                 budget["used"] += len(chunk)
-                            size += len(chunk)
-                            digest.update(chunk)
-                            handle.write(chunk)
+                                size += len(chunk)
+                                digest.update(chunk)
+                                handle.write(chunk)
                     if cancelled and cancelled():
                         return f"{url}: cancelled while downloading"
                     complete = True
@@ -133,7 +145,7 @@ def save_assets(
                     return f"{url}: empty"
                 info[target] = (url, kind, size, digest.hexdigest())
                 return target
-        except (requests.RequestException, ScrapeError) as error:
+        except (requests.RequestException, ScrapeError, OSError) as error:
             return f"{url}: {error}"
 
     done = 0

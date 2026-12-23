@@ -659,6 +659,54 @@ class NetworkTests(unittest.TestCase):
             self.assertFalse(fetcher.allowed("https://example.test/"))
         self.assertIs(fetcher._robots["https://example.test"], False)
 
+    def test_throttle_retries_record_domain_health_and_honor_retry_after_cooldown(self):
+        from unittest import mock
+        from unittest.mock import Mock
+
+        fetcher = site_scraper.Fetcher(respect_robots=False)
+        fetcher.wait = lambda _seconds: None
+        response = Mock()
+        response.status_code = 429
+        response.headers = {"Retry-After": "8"}
+        with (
+            mock.patch.object(site_scraper, "safe_get", return_value=response) as request,
+            mock.patch.object(fetcher, "_fetch_proxy", return_value=None),
+        ):
+            fetcher._get_with_retries("https://example.test/data")
+
+        self.assertEqual(request.call_count, site_scraper.MAX_FETCH_ATTEMPTS)
+        self.assertGreaterEqual(fetcher.pause_for("https://example.test/next", 0), 8)
+        health = fetcher.health_summary("https://example.test/")
+        self.assertEqual((health["requests"], health["successes"], health["failures"]), (3, 0, 3))
+        self.assertEqual((health["retries"], health["blocks"]), (2, 3))
+        response.close.assert_called()
+
+    def test_health_scorecards_keep_origins_separate(self):
+        from unittest import mock
+        from unittest.mock import Mock
+
+        fetcher = site_scraper.Fetcher(respect_robots=False)
+        success = Mock(status_code=200)
+        restricted = Mock(status_code=403)
+        with (
+            mock.patch.object(site_scraper, "safe_get", side_effect=[success, restricted]),
+            mock.patch.object(fetcher, "_fetch_proxy", return_value=None),
+        ):
+            fetcher._get_with_retries("https://one.example/")
+            fetcher._get_with_retries("https://two.example/")
+
+        first = fetcher.health_summary("https://one.example/")
+        second = fetcher.health_summary("https://two.example/")
+        self.assertEqual((first["requests"], first["success_rate"], first["blocks"]), (1, 1.0, 0))
+        self.assertEqual((second["requests"], second["success_rate"], second["blocks"]), (1, 0.0, 1))
+
+    def test_request_jitter_is_bounded_and_added_to_configured_delay(self):
+        from unittest import mock
+
+        fetcher = site_scraper.Fetcher(respect_robots=False)
+        with mock.patch.object(site_scraper.random, "uniform", return_value=0.2):
+            self.assertEqual(fetcher.pause_for("https://example.test/", 1.0), 1.2)
+
     def test_json_and_csv_links_become_tables(self):
         site = site_scraper.scrape(self.base + "/api/items")
         table = site.datasets[0]
