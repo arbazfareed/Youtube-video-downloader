@@ -19,6 +19,8 @@ import site_sample
 import site_schedule
 import site_scraper
 import automation_alerts
+import professional_reports
+import site_export
 from license_manager import read_status
 from history_store import DownloadHistory
 from site_schedule import Schedule
@@ -31,7 +33,10 @@ class RunSkipped:
     """A GUI schedule tick that found another process already running a crawl."""
 
 
-def execute_schedule(schedule: Schedule) -> tuple[str, str]:
+def execute_schedule(
+    schedule: Schedule,
+    history: DownloadHistory | None = None,
+) -> tuple[str, str]:
     """Run one schedule without requiring Tk or GUI callbacks."""
     settings = {
         "url": schedule.url,
@@ -95,6 +100,23 @@ def execute_schedule(schedule: Schedule) -> tuple[str, str]:
     folder, _files = site_export.export_site(
         site, Path(schedule.folder), schedule.formats,
     )
+    professional_files: list[Path] = []
+    if schedule.professional_reports:
+        report_history = history or DownloadHistory()
+        license_status = read_status(report_history)
+        if not license_status.has_feature("professional_exports"):
+            LOGGER.warning(
+                "Professional report generation skipped: professional_exports license required."
+            )
+        else:
+            report_settings = professional_reports.load_settings(report_history)
+            report_settings.selected_template = schedule.report_template
+            professional_files = professional_reports.export_professional_report(
+                site,
+                folder,
+                report_settings,
+                formats=schedule.report_formats,
+            )
     markdown_note = ""
     if schedule.markdown_assets:
         saved_assets, asset_problems = site_assets.save_assets(
@@ -270,7 +292,10 @@ def run_due_schedules(
             snapshot_path = ""
             for attempt in range(retry_limit):
                 try:
-                    result, snapshot_path = executor(current)
+                    if executor is execute_schedule:
+                        result, snapshot_path = executor(current, history=history)
+                    else:
+                        result, snapshot_path = executor(current)
                     break
                 except Exception as error:
                     result = f"Failed: {type(error).__name__}: {error}"[:200]
@@ -294,10 +319,23 @@ def run_due_schedules(
                     for delivery_failure in delivery_failures:
                         LOGGER.error("Failure alert delivery failed: %s", delivery_failure)
             elif current.alert_changes and not result.startswith("First run") and result != "No changes":
+                attachments: list[str] = []
+                if (
+                    current.professional_reports
+                    and license_status.has_feature("professional_exports")
+                    and snapshot_path
+                ):
+                    output_folder = Path(snapshot_path).parent
+                    attachments = [
+                        str(path)
+                        for path in output_folder.glob("professional-report.*")
+                        if path.is_file()
+                    ]
                 sent, delivery_failures = automation_alerts.send_alert(
                     history,
                     "Smart Downloader detected website changes",
                     f"Schedule: {current.url}\nResult: {result}\nSnapshot: {snapshot_path}",
+                    attachments=attachments,
                 )
                 if sent:
                     LOGGER.info("Change alert sent through: %s", ", ".join(sent))
