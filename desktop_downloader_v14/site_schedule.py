@@ -43,6 +43,7 @@ class Schedule:
     last_run: float = 0.0
     last_json: str = ""
     last_result: str = "Not run yet"
+    market_watch: dict[str, str] = field(default_factory=dict)
 
 
 def load(raw: str) -> list[Schedule]:

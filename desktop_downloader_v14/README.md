@@ -417,6 +417,12 @@ would need a separate application and platform-specific packaging.
   or account password is required. Unattended automation requires the
   `unattended_scheduler` premium feature. Turn the option off to remove the
   task; app-open scheduling continues to work.
+- **Market Watch:** For a selected schedule, choose **Market Watch settings** to
+  map a product identifier, price, and optional availability field from its latest
+  snapshot. Price history is stored locally; target-price crossings and restocks
+  use the configured alert channels. **Market Watch dashboard** opens a local HTML
+  report with current values and price trends. This feature requires the
+  `premium_monitoring` entitlement and does not sign in to sites or bypass blocks.
 - **Paid automation alerts and retries:** Open **Scheduled website data** >
   **Alert settings** to configure email/SMTP, Telegram, and WhatsApp (Twilio)
   notifications. The runner retries temporary crawl failures with exponential
