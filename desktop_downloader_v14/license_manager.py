@@ -27,6 +27,7 @@ DEVICE_LICENSE_FEATURE = "*"
 KNOWN_FEATURES = (
     "premium_monitoring",
     "advanced_exports",
+    "advanced_extraction",
     "professional_exports",
     "download_productivity",
     "unattended_scheduler",

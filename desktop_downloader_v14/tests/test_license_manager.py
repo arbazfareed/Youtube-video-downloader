@@ -10,6 +10,7 @@ if str(BASE_DIR) not in sys.path:
 
 from history_store import DownloadHistory
 from license_manager import (
+    KNOWN_FEATURES,
     LICENSE_SETTING_KEY,
     activate_license,
     has_premium_feature,
@@ -222,6 +223,9 @@ class LicenseManagerTests(unittest.TestCase):
         )
         self.assertFalse(status.valid)
         self.assertIn("expired", status.message)
+
+    def test_advanced_extraction_feature_is_known_by_license_admin(self):
+        self.assertIn("advanced_extraction", KNOWN_FEATURES)
 
 
 if __name__ == "__main__":
