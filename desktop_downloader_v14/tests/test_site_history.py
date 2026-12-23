@@ -329,6 +329,8 @@ class DashboardTests(unittest.TestCase):
                          (gzip.compress(json.dumps(snapshot([("A", "1")])).encode()),))
             conn.commit()
         self.assertEqual(site_history.list_sites(old)[0]["url"], "http://old/")
+        with closing(sqlite3.connect(old)) as conn:
+            self.assertIn("domain_health", {row[1] for row in conn.execute("PRAGMA table_info(runs)")})
         self.assertTrue(site_history.record_run(old, "k", "http://old/", snapshot([("A", "1"), ("B", "2")])))
         self.assertEqual(site_history.list_sites(old)[0]["rows"], 2)
 
@@ -346,6 +348,37 @@ class DashboardTests(unittest.TestCase):
         self.assertIn("&lt;b&gt;evil&lt;/b&gt;", text)
         self.assertNotIn("src=", text)                             # no external resources
         self.assertNotIn("<script", text)
+
+    def test_dashboard_shows_recent_domain_health_from_saved_runs(self):
+        def health_snapshot(finding):
+            current = snapshot([("Pen", "10")])
+            current["tables"].append({
+                "name": "Crawl diagnostics",
+                "kind": "diagnostics",
+                "source": "",
+                "columns": ["Check", "Severity", "Page", "Finding", "Suggested next step"],
+                "rows": [{
+                    "Check": "Domain health",
+                    "Severity": "Info",
+                    "Page": "shop&cdn.test",
+                    "Finding": finding,
+                    "Suggested next step": "Review the scorecard.",
+                }],
+            })
+            return current
+
+        site_history.compare_and_record(
+            self.db, "health", "http://shop.test/", health_snapshot("75% success rate"))
+        site_history.compare_and_record(
+            self.db, "health", "http://shop.test/", health_snapshot("90% success rate"))
+
+        history = site_history.domain_health_history(self.db, "health")
+        self.assertEqual([row["finding"] for row in history], ["90% success rate", "75% success rate"])
+        page = site_history.write_dashboard_html(self.db, self.base / "health.html").read_text(encoding="utf-8")
+        self.assertIn("Domain health (recent runs)", page)
+        self.assertIn("90% success rate", page)
+        self.assertIn("shop&amp;cdn.test", page)
+        self.assertNotIn("shop&cdn.test</td>", page)
 
     def test_empty_history_still_makes_a_page_and_never_raises(self):
         empty = self.base / "none.sqlite"

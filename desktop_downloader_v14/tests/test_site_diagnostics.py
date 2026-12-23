@@ -44,6 +44,33 @@ class CrawlDiagnosticsTests(unittest.TestCase):
         self.assertTrue(any(row["Check"] == "JavaScript selector" for row in findings))
         self.assertTrue(any(row["Check"] == "Load-more action" for row in findings))
 
+    def test_report_includes_selector_drift_and_domain_health(self):
+        site = site_scraper.SiteData(
+            "https://example.test/",
+            notes=[
+                "Selector/schema drift: rule 'Products' field(s) Price were always empty.",
+                "Fallback selector used: Price.",
+            ],
+        )
+        report = site_diagnostics.dataset(site, {
+            "domain": "example.test",
+            "requests": 4,
+            "successes": 3,
+            "success_rate": 0.75,
+            "average_latency_ms": 125.0,
+            "retries": 1,
+            "blocks": 1,
+            "block_rate": 0.25,
+        })
+        findings = [dict(zip(report.headers, row)) for row in report.rows]
+
+        self.assertTrue(any(row["Check"] == "Extraction schema drift" for row in findings))
+        self.assertTrue(any(row["Check"] == "Selector fallback" for row in findings))
+        health = next(row for row in findings if row["Check"] == "Domain health")
+        self.assertEqual(health["Severity"], "Warning")
+        self.assertIn("75% success rate", health["Finding"])
+        self.assertIn("1 restricted/throttled response", health["Finding"])
+
 
 if __name__ == "__main__":
     unittest.main()

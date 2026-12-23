@@ -1,17 +1,16 @@
 """Known website platforms: read their public product / post feeds instead of guessing from layout.
 
-Shopify, WooCommerce and WordPress sites publish a machine-readable feed of their products or
-posts at a standard address.  When one exists it is more complete and more exact than any layout
-guessing (real prices, stock, SKUs, dates).  The feed is fetched through the same polite,
-robots-respecting, address-checked fetcher as normal pages; if anything about it is unavailable
-the normal page reading simply stands.
+Shopify, WooCommerce, WordPress, Drupal and Magento sites may publish public machine-readable
+product or post endpoints. When one exists it is more exact than layout guessing. Feeds use the
+same polite, robots-respecting, address-checked fetcher as normal pages, and are only used when
+available without authentication; otherwise normal page reading simply stands.
 """
 from __future__ import annotations
 
 import json
 import re
 from html import unescape
-from urllib.parse import urlsplit
+from urllib.parse import urlencode, urlsplit
 
 from site_scraper import Dataset, Fetcher, RobotsDisallowed, ScrapeError, score_dataset
 
@@ -20,7 +19,7 @@ MAX_FEED_REQUESTS = 25
 
 
 def detect(html: str) -> str:
-    """'shopify' | 'woocommerce' | 'wordpress' | '' from the markers in a page's source."""
+    """Identify a supported platform from markers in a page's source."""
     low = (html or "")[:400_000].casefold()
     if "cdn.shopify.com" in low or "shopify.theme" in low or ".myshopify.com" in low:
         return "shopify"
@@ -28,6 +27,14 @@ def detect(html: str) -> str:
         return "woocommerce"
     if "wp-content/" in low or "wp-json" in low or 'content="wordpress' in low:
         return "wordpress"
+    if (
+        "drupal-settings-json" in low
+        or "data-drupal-selector" in low
+        or re.search(r'<meta[^>]+name=["\']generator["\'][^>]+content=["\']drupal', low)
+    ):
+        return "drupal"
+    if any(marker in low for marker in ("x-magento-init", "mage/requirejs", "magento_ui/js", "data-mage-init")):
+        return "magento"
     return ""
 
 
@@ -55,7 +62,9 @@ def _money(value) -> str:
 def _paged(fetcher: Fetcher, url_for_page, extract, per_page: int, delay: float, report) -> list:
     items: list = []
     for page in range(1, MAX_FEED_REQUESTS + 1):
-        data = _json(fetcher, url_for_page(page))
+        address = url_for_page(page)
+        fetcher.wait(fetcher.pause_for(address, delay))
+        data = _json(fetcher, address)
         batch = extract(data)
         if not batch:
             break
@@ -63,7 +72,6 @@ def _paged(fetcher: Fetcher, url_for_page, extract, per_page: int, delay: float,
         report(f"Reading the site's data feed: {len(items)} items so far")
         if len(batch) < per_page or len(items) >= MAX_FEED_ITEMS:
             break
-        fetcher.wait(delay)
     return items[:MAX_FEED_ITEMS]
 
 
@@ -135,8 +143,92 @@ def _wordpress(fetcher, origin: str, path: str, delay: float, report):
     return "Posts (WordPress feed)", headers, rows
 
 
-_READERS = {"shopify": _shopify, "woocommerce": _woocommerce, "wordpress": _wordpress}
-_LABEL = {"shopify": "Shopify", "woocommerce": "WooCommerce", "wordpress": "WordPress"}
+def _drupal(fetcher, origin: str, path: str, delay: float, report):
+    endpoint = f"{origin}/jsonapi/node/article"
+
+    def address(page):
+        query = urlencode({
+            "page[limit]": 100,
+            "page[offset]": (page - 1) * 100,
+            "sort": "-created",
+        })
+        return f"{endpoint}?{query}"
+
+    items = _paged(
+        fetcher, address,
+        lambda data: data.get("data") if isinstance(data, dict) else None,
+        100, delay, report,
+    )
+    headers = ["Title", "Published", "Updated", "Status", "Summary", "URL", "ID"]
+    rows = []
+    for item in items:
+        attributes = item.get("attributes") or {}
+        body = attributes.get("body") or {}
+        links = item.get("links") or {}
+        self_link = links.get("self") or {}
+        rows.append([
+            _plain(attributes.get("title", "")),
+            str(attributes.get("created", ""))[:10],
+            str(attributes.get("changed", ""))[:10],
+            "published" if attributes.get("status") else "unpublished",
+            _plain(body.get("summary") or body.get("value") or "")[:400],
+            str(self_link.get("href") or ""),
+            str(item.get("id") or ""),
+        ])
+    return "Articles (Drupal JSON:API)", headers, rows
+
+
+def _magento(fetcher, origin: str, path: str, delay: float, report):
+    endpoint = f"{origin}/rest/V1/products"
+
+    def address(page):
+        query = urlencode({
+            "searchCriteria[pageSize]": 100,
+            "searchCriteria[currentPage]": page,
+        })
+        return f"{endpoint}?{query}"
+
+    items = _paged(
+        fetcher, address,
+        lambda data: data.get("items") if isinstance(data, dict) else None,
+        100, delay, report,
+    )
+    headers = ["Name", "SKU", "Price", "Type", "Status", "Visibility", "Brand", "Description", "Product ID"]
+    rows = []
+    for product in items:
+        attributes = product.get("custom_attributes") or []
+        attribute_map = {
+            entry.get("attribute_code"): entry.get("value")
+            for entry in attributes if isinstance(entry, dict) and entry.get("attribute_code")
+        }
+        rows.append([
+            _plain(product.get("name", "")),
+            str(product.get("sku") or ""),
+            _money(product.get("price")),
+            str(product.get("type_id") or ""),
+            str(product.get("status") or ""),
+            str(product.get("visibility") or ""),
+            str(attribute_map.get("manufacturer") or ""),
+            _plain(attribute_map.get("description") or "")[:400],
+            str(product.get("id") or ""),
+        ])
+    return "Products (Magento REST)", headers, rows
+
+
+_READERS = {
+    "shopify": _shopify,
+    "woocommerce": _woocommerce,
+    "wordpress": _wordpress,
+    "drupal": _drupal,
+    "magento": _magento,
+}
+_LABEL = {
+    "shopify": "Shopify",
+    "woocommerce": "WooCommerce",
+    "wordpress": "WordPress",
+    "drupal": "Drupal",
+    "magento": "Magento",
+}
 
 
 def read_feed(fetcher: Fetcher, platform: str, start_url: str, delay: float = 1.0, report=None) -> tuple[list[Dataset], list[str]]:

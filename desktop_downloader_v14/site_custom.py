@@ -12,6 +12,7 @@ Plain-text format (blank line or ``---`` between rules)::
 "table:" names the result, "items" gives one row per match (leave it out for one row per page). "@attribute" reads an
 attribute (href, src…) instead of the text. Lines starting with # are comments. Selectors are
 CSS selectors, the kind you copy from the browser's "Inspect" panel.
+Separate fallback selectors with ``||``; the first selector with a non-empty value wins.
 """
 from __future__ import annotations
 
@@ -57,10 +58,17 @@ def _check_selector(selector: str, line_no: int) -> None:
     from bs4 import BeautifulSoup
     if len(selector) > MAX_SELECTOR:
         raise RuleError(f"Line {line_no}: the selector is too long.")
-    try:
-        BeautifulSoup("<div></div>", "html.parser").select(selector)
-    except Exception as error:            # soupsieve raises several error types
-        raise RuleError(f"Line {line_no}: '{selector}' is not a valid CSS selector ({str(error).splitlines()[0][:80]}).") from error
+    candidates = [candidate.strip() for candidate in selector.split("||")]
+    if any(not candidate for candidate in candidates):
+        raise RuleError(f"Line {line_no}: fallback selectors cannot be empty.")
+    for candidate in candidates:
+        try:
+            BeautifulSoup("<div></div>", "html.parser").select(candidate)
+        except Exception as error:            # soupsieve raises several error types
+            raise RuleError(
+                f"Line {line_no}: '{candidate}' is not a valid CSS selector "
+                f"({str(error).splitlines()[0][:80]})."
+            ) from error
 
 
 def parse_rules(text: str) -> list[Rule]:
@@ -131,18 +139,26 @@ def signature(rules: list[Rule]) -> str:
     return hashlib.sha256(blob.encode("utf-8")).hexdigest()[:16] if rules else ""
 
 
-def _value(node, spec: Field, base_url: str) -> str:
-    target = node
-    if spec.selector != ":scope":
-        target = node.select_one(spec.selector)
-    if target is None:
-        return ""
-    if spec.attr:
-        raw = target.get(spec.attr, "")
-        raw = " ".join(raw) if isinstance(raw, list) else str(raw or "")
-        raw = raw.strip()
-        return urljoin(base_url, raw) if spec.attr in _LINK_ATTRS and raw and not raw.startswith(("javascript:", "data:")) else raw
-    return re.sub(r"\s+", " ", target.get_text(" ", strip=True))
+def _value(node, spec: Field, base_url: str) -> tuple[str, int]:
+    for index, selector in enumerate(spec.selector.split("||")):
+        selector = selector.strip()
+        target = node if selector == ":scope" else node.select_one(selector)
+        if target is None:
+            continue
+        if spec.attr:
+            raw = target.get(spec.attr, "")
+            raw = " ".join(raw) if isinstance(raw, list) else str(raw or "")
+            raw = raw.strip()
+            value = (
+                urljoin(base_url, raw)
+                if spec.attr in _LINK_ATTRS and raw and not raw.startswith(("javascript:", "data:"))
+                else raw
+            )
+        else:
+            value = re.sub(r"\s+", " ", target.get_text(" ", strip=True))
+        if value:
+            return value, index
+    return "", -1
 
 
 def apply_rules(soup, base_url: str, rules: list[Rule]):
@@ -156,20 +172,36 @@ def apply_rules(soup, base_url: str, rules: list[Rule]):
             nodes = []
         headers = [f.name for f in rule.fields]
         rows = []
+        fallback_fields: set[str] = set()
         for node in nodes[:MAX_ROWS]:
-            row = [_value(node, f, base_url) for f in rule.fields]
+            row = []
+            for field_spec in rule.fields:
+                value, selector_index = _value(node, field_spec, base_url)
+                row.append(value)
+                if selector_index > 0:
+                    fallback_fields.add(field_spec.name)
             if any(row):
                 rows.append(row)
         if not rows:
-            reason = (f"your selector '{rule.items}' matched nothing" if rule.items and not nodes
-                      else "none of the field selectors found anything")
-            out.append((None, f"Rule '{rule.name}' found no data on this page: {reason}."))
+            reason = (
+                f"your selector '{rule.items}' matched nothing"
+                if rule.items and not nodes
+                else "none of the field selectors found anything"
+            )
+            out.append((None, f"Selector/schema drift: rule '{rule.name}' found no data on this page: {reason}."))
             continue
         dataset = Dataset(rule.name, "custom", headers, rows)
         score_dataset(dataset)
         empty = [h for i, h in enumerate(headers) if not any(r[i] for r in rows)]
-        note = (f"Rule '{rule.name}': the field(s) {', '.join(empty)} were always empty. Check their selectors."
-                if empty else "")
+        notes = []
+        if empty:
+            notes.append(
+                f"Selector/schema drift: rule '{rule.name}' field(s) {', '.join(empty)} were always empty. "
+                "Check their selector candidates."
+            )
+        if fallback_fields:
+            notes.append(f"Fallback selector used: {', '.join(sorted(fallback_fields))}.")
+        note = " ".join(notes)
         out.append((dataset, note))
     return out
 

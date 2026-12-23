@@ -123,9 +123,23 @@ class SiteDataMixin:
                      values=["Don't repeat", *site_schedule.EVERY]).pack(side="left", padx=6)
         ttk.Label(repeat_row, text=self._t("(only while this app is open)")).pack(side="left")
         sample = tk.BooleanVar(value=False)
+        sample_pages = tk.IntVar(value=site_sample.SAMPLE_PAGES)
+        sample_row = ttk.Frame(body)
+        sample_row.grid(row=22, column=0, sticky="w", pady=(2, 0))
         ttk.Checkbutton(
-            body, text=self._t("Try a small sample first (only the first 10 pages, nothing is repeated or compared)"),
-            variable=sample).grid(row=22, column=0, sticky="w", pady=(2, 0))
+            sample_row, text=self._t("Try a small sample first (no repeats or history comparisons)"),
+            variable=sample).pack(side="left")
+        ttk.Label(sample_row, text=self._t("Maximum sample pages (10-25):")).pack(side="left", padx=(8, 3))
+        sample_count = ttk.Spinbox(
+            sample_row, from_=site_sample.MIN_SAMPLE_PAGES, to=site_sample.MAX_SAMPLE_PAGES,
+            textvariable=sample_pages, width=4, state="disabled",
+        )
+        sample_count.pack(side="left")
+
+        def update_sample_count(*_args) -> None:
+            sample_count.configure(state="readonly" if sample.get() else "disabled")
+
+        sample.trace_add("write", update_sample_count)
         render = tk.BooleanVar(value=False)
         scroll_for_more = tk.BooleanVar(value=False)
         wait_selector = tk.StringVar(value="")
@@ -461,7 +475,7 @@ class SiteDataMixin:
                 "clean": profile.clean, "use_feeds": profile.use_feeds,
             }
             if sample.get():
-                settings = site_sample.apply_sample_mode(settings)
+                settings = site_sample.apply_sample_mode(settings, sample_pages.get())
             dialog.destroy()
             self._run_site_scrape(settings)
 

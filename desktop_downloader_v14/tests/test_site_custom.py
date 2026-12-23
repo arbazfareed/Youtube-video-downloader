@@ -39,6 +39,13 @@ class ParseRulesTests(unittest.TestCase):
         self.assertEqual([(f.name, f.selector, f.attr) for f in rules[0].fields],
                          [("Name", ".nm", ""), ("Link", ".go", "href"), ("Cost", ".cost", ""), ("Photo", "img", "src")])
 
+    def test_fallback_candidates_are_validated_and_empty_candidates_rejected(self):
+        parsed = site_custom.parse_rules("Name: .new-name || .old-name")
+        self.assertEqual(parsed[0].fields[0].selector, ".new-name || .old-name")
+        with self.assertRaises(site_custom.RuleError) as caught:
+            site_custom.parse_rules("Name: .new-name || ")
+        self.assertIn("cannot be empty", str(caught.exception))
+
     def test_selector_with_hash_id_is_not_treated_as_a_comment(self):
         rules = site_custom.parse_rules("Title: div #main h1")
         self.assertEqual(rules[0].fields[0].selector, "div #main h1")
@@ -90,6 +97,25 @@ class ApplyRulesTests(unittest.TestCase):
     def test_always_empty_field_is_called_out(self):
         page = site_scraper.parse_page(HTML, "http://x.test/", rules=site_custom.parse_rules("items: .x1\nName: .nm\nOops: .typo"), rules_only=True)
         self.assertTrue(any("Oops" in n and "always empty" in n for n in page.notes))
+
+    def test_field_uses_backup_selector_and_reports_fallback(self):
+        page = site_scraper.parse_page(
+            HTML,
+            "http://x.test/",
+            rules=site_custom.parse_rules("items: .x1\nName: .missing || .nm"),
+            rules_only=True,
+        )
+        self.assertEqual(page.datasets[0].rows, [["Alpha"], ["Beta"], ["Gamma"]])
+        self.assertTrue(any(n.startswith("Fallback selector used: Name") for n in page.notes))
+
+    def test_primary_selector_wins_without_fallback_note(self):
+        page = site_scraper.parse_page(
+            HTML,
+            "http://x.test/",
+            rules=site_custom.parse_rules("items: .x1\nName: .nm || .missing"),
+            rules_only=True,
+        )
+        self.assertFalse(any(n.startswith("Fallback selector used:") for n in page.notes))
 
     def test_javascript_and_data_links_are_not_turned_into_urls(self):
         html = '<a class="a" href="javascript:void(0)">x</a>'

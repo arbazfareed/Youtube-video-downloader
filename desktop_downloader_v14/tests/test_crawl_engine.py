@@ -112,7 +112,8 @@ class CrawlEngineTests(unittest.TestCase):
         self.assertTrue(any("Slowed down" in n for n in site.notes))
 
     def test_normal_site_keeps_the_normal_delay(self):
-        site, pauses = self.crawl()
+        with mock.patch.object(site_scraper.random, "uniform", return_value=0.0):
+            site, pauses = self.crawl()
         self.assertTrue(all(abs(p - 0.1) < 0.01 for p in pauses), pauses)
         self.assertFalse(any("Slowed down" in n for n in site.notes))
 

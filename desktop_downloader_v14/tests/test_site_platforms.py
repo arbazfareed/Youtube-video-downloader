@@ -33,6 +33,8 @@ STATE = {"kind": "shopify", "robots": "", "feed_status": 200, "requests": []}
 SHOPIFY_HOME = '<html><head><title>Shop</title><script src="https://cdn.shopify.com/s/x.js"></script></head><body><main><h1>Home</h1><a href="/collections/all">All</a></main></body></html>'
 WOO_HOME = '<html><head><title>Woo</title></head><body class="woocommerce home"><main><h1>Home</h1></main></body></html>'
 WP_HOME = '<html><head><title>Blog</title><meta name="generator" content="WordPress 6.4"><link rel="stylesheet" href="/wp-content/x.css"></head><body><main><h1>Blog</h1></main></body></html>'
+DRUPAL_HOME = '<html><head><title>News</title><meta name="generator" content="Drupal 10"></head><body><main><h1>News</h1></main></body></html>'
+MAGENTO_HOME = '<html><head><title>Store</title><script type="text/x-magento-init">{}</script></head><body><main><h1>Store</h1></main></body></html>'
 PLAIN = "<html><head><title>Plain</title></head><body><main><h1>Plain</h1><p>Hello there friend.</p></main></body></html>"
 
 
@@ -61,9 +63,16 @@ class H(http.server.BaseHTTPRequestHandler):
         query = parse_qs(parts.query)
         STATE["requests"].append(self.path)
         page = int(query.get("page", ["1"])[0])
+        current_page = int(query.get("searchCriteria[currentPage]", ["1"])[0])
         if parts.path == "/robots.txt":
             return self.send(STATE["robots"], "text/plain", 200 if STATE["robots"] else 404)
-        feed = parts.path in ("/products.json", "/wp-json/wc/store/v1/products", "/wp-json/wp/v2/posts") or parts.path.endswith("/products.json")
+        feed = (
+            parts.path in (
+                "/products.json", "/wp-json/wc/store/v1/products", "/wp-json/wp/v2/posts",
+                "/jsonapi/node/article", "/rest/V1/products",
+            )
+            or parts.path.endswith("/products.json")
+        )
         if feed:
             if STATE["feed_status"] != 200:
                 return self.send("{}", status=STATE["feed_status"])
@@ -77,10 +86,36 @@ class H(http.server.BaseHTTPRequestHandler):
                           "short_description": "<p>Nice <b>mug</b></p>", "permalink": f"http://x/m{i}", "images": [{"src": "http://x/i.jpg"}]}
                          for i in range(3)]
                 return self.send(json.dumps(prods if page == 1 else []))
+            if parts.path == "/jsonapi/node/article":
+                articles = [{
+                    "id": "article-1",
+                    "attributes": {
+                        "title": "Public Drupal story",
+                        "created": "2026-01-02T08:00:00",
+                        "changed": "2026-01-03T09:00:00",
+                        "status": True,
+                        "body": {"summary": "<p>Story summary</p>", "value": "<p>Full story</p>"},
+                    },
+                    "links": {"self": {"href": "http://x/jsonapi/node/article/article-1"}},
+                }]
+                return self.send(json.dumps({"data": articles if page == 1 else []}))
+            if parts.path == "/rest/V1/products":
+                products = [{
+                    "id": 4, "name": "Public Magento item", "sku": "M-4", "price": 14.5,
+                    "type_id": "simple", "status": 1, "visibility": 4,
+                    "custom_attributes": [
+                        {"attribute_code": "manufacturer", "value": "Acme"},
+                        {"attribute_code": "description", "value": "<p>Item details</p>"},
+                    ],
+                }]
+                return self.send(json.dumps({"items": products if current_page == 1 else []}))
             posts = [{"id": 1, "date": "2024-03-01T08:00:00", "modified": "2024-03-02T08:00:00", "link": "http://x/p1",
                       "title": {"rendered": "Hello &amp; welcome"}, "excerpt": {"rendered": "<p>First post.</p>"}}]
             return self.send(json.dumps(posts if page == 1 else []))
-        home = {"shopify": SHOPIFY_HOME, "woo": WOO_HOME, "wp": WP_HOME, "plain": PLAIN}[STATE["kind"]]
+        home = {
+            "shopify": SHOPIFY_HOME, "woo": WOO_HOME, "wp": WP_HOME,
+            "drupal": DRUPAL_HOME, "magento": MAGENTO_HOME, "plain": PLAIN,
+        }[STATE["kind"]]
         self.send(home, "text/html")
 
 
@@ -109,12 +144,17 @@ class PlatformTests(unittest.TestCase):
 
     @staticmethod
     def feed(site):
-        return next(d for d in site.datasets if d.name.endswith("feed)"))
+        return next(
+            d for d in site.datasets
+            if d.kind == "structured" and d.source.endswith("feed)")
+        )
 
     def test_detection(self):
         self.assertEqual(site_platforms.detect(SHOPIFY_HOME), "shopify")
         self.assertEqual(site_platforms.detect(WOO_HOME), "woocommerce")
         self.assertEqual(site_platforms.detect(WP_HOME), "wordpress")
+        self.assertEqual(site_platforms.detect(DRUPAL_HOME), "drupal")
+        self.assertEqual(site_platforms.detect(MAGENTO_HOME), "magento")
         self.assertEqual(site_platforms.detect(PLAIN), "")
 
     def test_shopify_feed_gives_every_product_across_pages(self):
@@ -147,6 +187,23 @@ class PlatformTests(unittest.TestCase):
         table = self.feed(self.scrape(use_feeds=True))
         self.assertEqual(table.rows[0][:3], ["Hello & welcome", "2024-03-01", "2024-03-02"])
         self.assertEqual(table.rows[0][3], "First post.")
+
+    def test_drupal_public_jsonapi_feed(self):
+        STATE["kind"] = "drupal"
+        table = self.feed(self.scrape(use_feeds=True))
+        self.assertEqual(table.name, "Articles (Drupal JSON:API)")
+        row = dict(zip(table.headers, table.rows[0]))
+        self.assertEqual((row["Title"], row["Published"], row["Summary"], row["ID"]),
+                         ("Public Drupal story", "2026-01-02", "Story summary", "article-1"))
+
+    def test_magento_anonymous_rest_feed(self):
+        STATE["kind"] = "magento"
+        table = self.feed(self.scrape(use_feeds=True))
+        self.assertEqual(table.name, "Products (Magento REST)")
+        row = dict(zip(table.headers, table.rows[0]))
+        self.assertEqual((row["Name"], row["SKU"], row["Price"], row["Brand"], row["Description"]),
+                         ("Public Magento item", "M-4", "14.50", "Acme", "Item details"))
+        self.assertTrue(any("searchCriteria%5BcurrentPage%5D" in path for path in STATE["requests"]))
 
     def test_off_by_default_and_for_single_page_mode(self):
         self.assertFalse(any(d.name.endswith("feed)") for d in self.scrape().datasets))
