@@ -27,6 +27,12 @@ class SiteScheduleRunnerTests(unittest.TestCase):
         self.history = DownloadHistory(
             Path(self.temporary.name) / "history.sqlite3",
         )
+        license_patch = mock.patch(
+            "site_schedule_runner.read_status",
+            return_value=SimpleNamespace(has_feature=lambda feature: feature == "unattended_scheduler"),
+        )
+        license_patch.start()
+        self.addCleanup(license_patch.stop)
         self.schedule = site_schedule.Schedule(
             url="https://example.test/catalog",
             folder=self.temporary.name,
@@ -87,6 +93,41 @@ class SiteScheduleRunnerTests(unittest.TestCase):
         )[0]
         self.assertIn("Failed: ValueError: network unavailable", saved.last_result)
         self.assertEqual(saved.next_run, 3700)
+
+    def test_failed_schedule_retries_before_reporting_failure(self):
+        self.schedule.retry_count = 2
+        self.history.set_setting(
+            site_schedule.SETTING_KEY,
+            site_schedule.dump([self.schedule]),
+        )
+        execute = mock.Mock(
+            side_effect=[
+                ValueError("temporary failure"),
+                ValueError("temporary failure"),
+                ("No changes", ""),
+            ],
+        )
+
+        with mock.patch("site_schedule_runner.time.sleep"):
+            result = site_schedule_runner.run_due_schedules(
+                self.history, now=100, execute=execute,
+            )
+
+        self.assertEqual(result, 0)
+        self.assertEqual(execute.call_count, 3)
+
+    def test_unattended_runner_requires_premium_license(self):
+        with mock.patch(
+            "site_schedule_runner.read_status",
+            return_value=SimpleNamespace(has_feature=lambda feature: False),
+        ):
+            result = site_schedule_runner.run_due_schedules(
+                self.history,
+                now=100,
+                execute=mock.Mock(),
+            )
+
+        self.assertEqual(result, 2)
 
     def test_completed_run_does_not_restore_a_schedule_removed_during_crawl(self):
         def remove_schedule(_schedule):

@@ -43,12 +43,17 @@ def main() -> int:
     issue = subparsers.add_parser("issue")
     issue.add_argument("--private", required=True, type=Path)
     issue.add_argument("--device", required=True)
-    expiry_group = issue.add_mutually_exclusive_group(required=True)
+    expiry_group = issue.add_mutually_exclusive_group(required=False)
     expiry_group.add_argument("--expires", help="Fixed YYYY-MM-DD expiry")
     expiry_group.add_argument(
         "--duration-days",
         type=int,
         help="Subscription starts on customer activation",
+    )
+    issue.add_argument(
+        "--duration",
+        choices=("1-month", "3-month", "6-month", "1-year"),
+        help="Named subscription duration",
     )
     expiry_group.add_argument(
         "--duration-seconds",
@@ -70,6 +75,18 @@ def main() -> int:
     if args.list_features:
         print("\n".join(KNOWN_FEATURES))
         return 0
+    if args.duration:
+        duration_days = {
+            "1-month": 30,
+            "3-month": 90,
+            "6-month": 180,
+            "1-year": 365,
+        }[args.duration]
+        if args.duration_days or args.duration_seconds or args.expires:
+            parser.error("--duration cannot be combined with another expiry option")
+        args.duration_days = duration_days
+    if not any((args.expires, args.duration_days, args.duration_seconds, args.duration)):
+        parser.error("Choose --expires, --duration, --duration-days, or --duration-seconds")
     key_data = args.private.read_bytes()
     features = (
         ["*"]

@@ -18,6 +18,8 @@ import site_export
 import site_sample
 import site_schedule
 import site_scraper
+import automation_alerts
+from license_manager import read_status
 from history_store import DownloadHistory
 from site_schedule import Schedule
 
@@ -233,6 +235,10 @@ def run_due_schedules(
     _configure_logging(history)
     if history.get_setting(site_schedule.TASK_ENABLED_KEY, "0") != "1":
         return 0
+    license_status = read_status(history)
+    if not license_status.has_feature("unattended_scheduler"):
+        LOGGER.error("Unattended automation is disabled: premium license required.")
+        return 2
 
     failures = 0
     with exclusive_run_lock(history) as acquired:
@@ -259,16 +265,44 @@ def run_due_schedules(
                 [current], run_time,
             ):
                 continue
-            try:
-                result, snapshot_path = executor(current)
-            except Exception as error:
+            retry_limit = 1 + max(0, min(10, int(getattr(current, "retry_count", 2))))
+            result = ""
+            snapshot_path = ""
+            for attempt in range(retry_limit):
+                try:
+                    result, snapshot_path = executor(current)
+                    break
+                except Exception as error:
+                    result = f"Failed: {type(error).__name__}: {error}"[:200]
+                    snapshot_path = ""
+                    LOGGER.error(
+                        "Unattended schedule %s failed on attempt %d/%d (%s).",
+                        current.id, attempt + 1, retry_limit, type(error).__name__,
+                    )
+                    if attempt + 1 < retry_limit:
+                        time.sleep(min(30, 2 ** attempt))
+            if result.startswith("Failed:"):
                 failures += 1
-                result = f"Failed: {type(error).__name__}: {error}"[:200]
-                snapshot_path = ""
-                LOGGER.error(
-                    "Unattended schedule %s failed (%s).",
-                    current.id, type(error).__name__,
+                if current.alert_failures:
+                    sent, delivery_failures = automation_alerts.send_alert(
+                        history,
+                        "Smart Downloader automation failed",
+                        f"Schedule: {current.url}\nResult: {result}",
+                    )
+                    if sent:
+                        LOGGER.info("Failure alert sent through: %s", ", ".join(sent))
+                    for delivery_failure in delivery_failures:
+                        LOGGER.error("Failure alert delivery failed: %s", delivery_failure)
+            elif current.alert_changes and not result.startswith("First run") and result != "No changes":
+                sent, delivery_failures = automation_alerts.send_alert(
+                    history,
+                    "Smart Downloader detected website changes",
+                    f"Schedule: {current.url}\nResult: {result}\nSnapshot: {snapshot_path}",
                 )
+                if sent:
+                    LOGGER.info("Change alert sent through: %s", ", ".join(sent))
+                for delivery_failure in delivery_failures:
+                    LOGGER.error("Change alert delivery failed: %s", delivery_failure)
             completed_at = time.time() if now is None else now
             _persist_result(
                 history, current.id, result, snapshot_path, completed_at,
