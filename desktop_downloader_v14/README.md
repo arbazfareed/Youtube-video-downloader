@@ -398,6 +398,14 @@ would need a separate application and platform-specific packaging.
   backoff, sends failure alerts after final failure, and sends change alerts
   when a later snapshot differs. Browser rendering and Tesseract OCR remain
   available for pages and linked assets that require them.
+- **Professional exports:** Open **Scheduled website data** >
+  **Professional reports** to configure a company or customer name, report title,
+  subtitle, accent color, footer, logo, white-label mode, and template. The
+  report engine produces branded Excel dashboards with charts and table sheets,
+  branded DOCX reports, PDF reports, and combined Markdown reports across site
+  snapshots. Scheduled runs can attach enabled report formats to email change
+  notifications. Professional export generation requires the
+  `professional_exports` premium feature.
 - **Convert local media to MP3:** Choose **Convert to MP3** in the sidebar,
   select an audio or video file, and choose an `.mp3` destination. The source
   file is preserved. FFmpeg must be installed; conversion runs in the

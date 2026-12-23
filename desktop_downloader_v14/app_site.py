@@ -7,7 +7,7 @@ import threading
 import tkinter as tk
 from collections.abc import Callable
 from pathlib import Path
-from tkinter import messagebox, simpledialog, ttk
+from tkinter import filedialog, messagebox, simpledialog, ttk
 from urllib.parse import urlsplit
 
 import json
@@ -1016,6 +1016,132 @@ class SiteDataMixin:
         ttk.Button(buttons, text=self._t("Save"), command=save, style="Accent.TButton").pack(side="left", padx=4)
         ttk.Button(buttons, text=self._t("Close"), command=window.destroy).pack(side="left")
 
+    def _professional_report_window(self) -> None:
+        import professional_reports
+
+        from license_manager import has_premium_feature
+        if not has_premium_feature(self.history, "professional_exports"):
+            messagebox.showerror(
+                "Premium license required",
+                "Professional white-label reports require the professional_exports license feature.",
+                parent=getattr(self, "_site_schedule_win", self.root),
+            )
+            return
+
+        existing = professional_reports.load_settings(self.history)
+        window = tk.Toplevel(self.root)
+        window.title(self._t("Professional report settings"))
+        window.geometry("620x520")
+        window.transient(self.root)
+
+        company = tk.StringVar(value=existing.branding.company_name)
+        report_title = tk.StringVar(value=existing.branding.report_title)
+        subtitle = tk.StringVar(value=existing.branding.subtitle)
+        primary = tk.StringVar(value=existing.branding.primary_color)
+        footer = tk.StringVar(value=existing.branding.footer_text)
+        logo = tk.StringVar(value=existing.branding.logo_path)
+        hide_brand = tk.BooleanVar(value=existing.branding.hide_product_branding)
+        selected = tk.StringVar(value=existing.selected_template)
+        xlsx = tk.BooleanVar(value="xlsx" in professional_reports.selected_template(existing).formats)
+        docx = tk.BooleanVar(value="docx" in professional_reports.selected_template(existing).formats)
+        pdf = tk.BooleanVar(value="pdf" in professional_reports.selected_template(existing).formats)
+        deliver = tk.BooleanVar(value=False)
+
+        body = ttk.Frame(window, padding=12)
+        body.pack(fill="both", expand=True)
+        fields = (
+            ("Company / customer name", company),
+            ("Report title", report_title),
+            ("Subtitle", subtitle),
+            ("Primary color (hex)", primary),
+            ("Footer text", footer),
+            ("Logo file", logo),
+        )
+        for row, (label, variable) in enumerate(fields):
+            ttk.Label(body, text=self._t(label)).grid(row=row, column=0, sticky="w", pady=4)
+            ttk.Entry(body, textvariable=variable).grid(row=row, column=1, sticky="ew", padx=(8, 0), pady=4)
+
+        template_row = len(fields)
+        ttk.Label(body, text=self._t("Template")).grid(row=template_row, column=0, sticky="w", pady=4)
+        ttk.Combobox(
+            body,
+            textvariable=selected,
+            values=[template.id for template in existing.templates],
+            state="readonly",
+        ).grid(row=template_row, column=1, sticky="ew", padx=(8, 0), pady=4)
+
+        format_row = template_row + 1
+        ttk.Label(body, text=self._t("Formats")).grid(row=format_row, column=0, sticky="w", pady=4)
+        format_frame = ttk.Frame(body)
+        format_frame.grid(row=format_row, column=1, sticky="w", padx=(8, 0), pady=4)
+        ttk.Checkbutton(format_frame, text="Excel", variable=xlsx).pack(side="left", padx=(0, 8))
+        ttk.Checkbutton(format_frame, text="DOCX", variable=docx).pack(side="left", padx=(0, 8))
+        ttk.Checkbutton(format_frame, text="PDF", variable=pdf).pack(side="left")
+        ttk.Checkbutton(body, text=self._t("Deliver reports with scheduled website runs"), variable=deliver).grid(
+            row=format_row + 1, column=0, columnspan=2, sticky="w", pady=(8, 4),
+        )
+        ttk.Checkbutton(body, text=self._t("Remove Smart Downloader branding"), variable=hide_brand).grid(
+            row=format_row + 2, column=0, columnspan=2, sticky="w", pady=4,
+        )
+        body.columnconfigure(1, weight=1)
+
+        def choose_logo() -> None:
+            path = filedialog.askopenfilename(
+                parent=window,
+                title=self._t("Choose logo"),
+                filetypes=[("Images", "*.png *.jpg *.jpeg"), ("All files", "*.*")],
+            )
+            if path:
+                logo.set(path)
+
+        ttk.Button(body, text=self._t("Choose logo"), command=choose_logo).grid(
+            row=len(fields) + 4, column=1, sticky="w", padx=(8, 0), pady=4,
+        )
+
+        def save() -> None:
+            color = "".join(character for character in primary.get() if character.isalnum())
+            if len(color) != 6:
+                messagebox.showerror("Professional report settings", "Use a six-character hexadecimal color, for example 2F5597.", parent=window)
+                return
+            formats = [name for enabled, name in ((xlsx.get(), "xlsx"), (docx.get(), "docx"), (pdf.get(), "pdf")) if enabled]
+            if not formats:
+                messagebox.showerror("Professional report settings", "Choose at least one report format.", parent=window)
+                return
+            settings = professional_reports.ProfessionalReportSettings(
+                branding=professional_reports.ReportBranding(
+                    company_name=company.get().strip() or "Smart Downloader",
+                    report_title=report_title.get().strip() or "Website Data Report",
+                    subtitle=subtitle.get().strip(),
+                    primary_color=color,
+                    footer_text=footer.get().strip(),
+                    logo_path=logo.get().strip(),
+                    hide_product_branding=hide_brand.get(),
+                ),
+                templates=existing.templates,
+                selected_template=selected.get(),
+            )
+            for template in settings.templates:
+                if template.id == selected.get():
+                    template.formats = formats
+            try:
+                professional_reports.save_settings(self.history, settings)
+                schedules = self._site_schedules()
+                for schedule in schedules:
+                    schedule.professional_reports = deliver.get()
+                    schedule.report_template = selected.get()
+                    schedule.report_formats = formats
+                self._site_schedules_save(schedules)
+            except Exception as error:
+                messagebox.showerror("Professional report settings", str(error), parent=window)
+                return
+            messagebox.showinfo("Professional report settings", "Settings saved.", parent=window)
+            window.destroy()
+
+        buttons = ttk.Frame(body)
+        buttons.grid(row=len(fields) + 5, column=0, columnspan=2, sticky="e", pady=(12, 0))
+        ttk.Button(buttons, text=self._t("Save"), command=save, style="Accent.TButton").pack(side="left", padx=4)
+        ttk.Button(buttons, text=self._t("Close"), command=window.destroy).pack(side="left")
+
     def _site_schedule_window(self) -> None:
         window = getattr(self, "_site_schedule_win", None)
         if window is not None and window.winfo_exists():
@@ -1094,6 +1220,12 @@ class SiteDataMixin:
                 bar,
                 text=self._t("Alert settings"),
                 command=self._automation_alert_window,
+            ).pack(side="left", padx=4)
+        if hasattr(self, "_professional_report_window"):
+            ttk.Button(
+                bar,
+                text=self._t("Professional reports"),
+                command=self._professional_report_window,
             ).pack(side="left", padx=4)
         ttk.Button(bar, text=self._t("Run now"), command=self._site_schedule_run_selected).pack(side="left", padx=4)
         ttk.Button(bar, text=self._t("Stop repeating"), command=self._site_schedule_remove_selected).pack(side="left", padx=4)

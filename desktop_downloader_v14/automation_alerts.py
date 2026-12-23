@@ -5,12 +5,14 @@ from __future__ import annotations
 import json
 import smtplib
 import ssl
+import mimetypes
 from dataclasses import asdict, dataclass, field
 from email.message import EmailMessage
 from urllib.parse import urlencode
 from urllib.request import Request, urlopen
 
 from history_store import DownloadHistory
+from pathlib import Path
 
 
 ALERT_SETTINGS_KEY = "paid_automation_alerts"
@@ -50,7 +52,12 @@ def save_config(history: DownloadHistory, config: AlertConfig) -> None:
     history.set_setting(ALERT_SETTINGS_KEY, json.dumps(asdict(config), ensure_ascii=False))
 
 
-def _send_email(config: AlertConfig, subject: str, message: str) -> list[str]:
+def _send_email(
+    config: AlertConfig,
+    subject: str,
+    message: str,
+    attachments: list[str] | tuple[str, ...] = (),
+) -> list[str]:
     if not all((config.email_host, config.email_from, config.email_to)):
         raise RuntimeError("Email host, sender, and at least one recipient are required.")
     mail = EmailMessage()
@@ -58,6 +65,21 @@ def _send_email(config: AlertConfig, subject: str, message: str) -> list[str]:
     mail["From"] = config.email_from
     mail["To"] = ", ".join(config.email_to)
     mail.set_content(message)
+    for attachment_text in attachments:
+        attachment = Path(attachment_text).expanduser()
+        if not attachment.is_file():
+            continue
+        content_type, encoding = mimetypes.guess_type(attachment.name)
+        if content_type:
+            maintype, subtype = content_type.split("/", 1)
+        else:
+            maintype, subtype = "application", "octet-stream"
+        mail.add_attachment(
+            attachment.read_bytes(),
+            maintype=maintype,
+            subtype=subtype,
+            filename=attachment.name,
+        )
     context = ssl.create_default_context()
     with smtplib.SMTP(config.email_host, config.email_port, timeout=30) as smtp:
         if config.email_use_tls:
@@ -111,14 +133,19 @@ def _send_whatsapp(config: AlertConfig, subject: str, message: str) -> list[str]
     return ["WhatsApp"]
 
 
-def send_alert(history: DownloadHistory, subject: str, message: str) -> tuple[list[str], list[str]]:
+def send_alert(
+    history: DownloadHistory,
+    subject: str,
+    message: str,
+    attachments: list[str] | tuple[str, ...] = (),
+) -> tuple[list[str], list[str]]:
     """Send enabled alert channels. Returns (sent_channels, failures)."""
     config = load_config(history)
     sent: list[str] = []
     failures: list[str] = []
     if config.email_enabled:
         try:
-            sent.extend(_send_email(config, subject, message))
+            sent.extend(_send_email(config, subject, message, attachments))
         except Exception as error:
             failures.append(f"Email: {error}")
     if config.telegram_enabled:
