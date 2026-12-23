@@ -383,6 +383,12 @@ would need a separate application and platform-specific packaging.
   page text and extracted tables. Site profiles are matched to a host; reusable
   extraction templates can be applied to other sites. Both save extraction
   rules and related page settings locally.
+- **Advanced data extraction:** Open **Custom rules…** > **Advanced tools** for
+  premium reusable selectors and a local rule marketplace. It can discover
+  public form fields and likely script/API endpoints without submitting forms
+  or making API calls, suggest normalized headers and duplicate rows, and
+  compare export snapshots. Cleaning assistance is deterministic and local;
+  page data is not sent to an external AI service.
 - **Scheduled website re-checks:** A repeated scrape normally runs only while
   the app is open. On Windows, open **Scheduled…** and enable **Run repeats
   while the app is closed** to register a per-user Task Scheduler job. The
