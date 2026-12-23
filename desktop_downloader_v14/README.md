@@ -487,6 +487,24 @@ would need a separate application and platform-specific packaging.
 - **Bandwidth caps:** Set an individual job cap and an optional global cap
   (Unlimited, 256 KB/s, 512 KB/s, 1 MB/s, 2 MB/s, or 5 MB/s). The global cap is
   shared across app downloads; the per-download cap can further restrict one job.
+- **Smart bandwidth work hours:** Open **Speed schedule** and add the 09:00–
+  18:00 work-hours preset to apply a 1 MB/s shared limit during work hours.
+  Outside that window, the normal shared limit resumes automatically.
+- **Byte-fingerprint dedupe:** Completed local downloads with integrity records
+  are indexed by SHA-256. For direct-file URLs without proxy, browser-cookie,
+  or custom-header settings, a pre-queue warning is shown when a server
+  provides an explicit SHA-256 checksum matching an unchanged completed file
+  in history. Other servers are checked after download; weak ETag or file-size
+  hints are never treated as proof of identical content. Matching completed
+  files are reported beside the download details.
+- **Premium feature previews:** Free-tier users can open the Premium tab,
+  choose a premium feature, and view a static one-click demo without starting
+  or installing the premium action.
+- **Page change diffs:** Website history compares cached page text and headings
+  from the current and previous run, and shows added, removed, and changed page
+  counts plus changed text alongside the existing table-change summary. To
+  bound history size, each run stores text for up to 200 pages, with up to 4,000
+  characters per page.
 - **Duplicate detection:** A URL already queued, scheduled, or downloading
   cannot be added again. The app can also ask before repeating a completed
   download; turn off **Warn if already downloaded** in **More settings** >

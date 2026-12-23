@@ -84,6 +84,11 @@ class SpeedScheduleMixin:
             side="left", padx=4
         )
         ttk.Button(
+            bar,
+            text=self._t("Add 09:00–18:00"),
+            command=self._add_work_hours_window,
+        ).pack(side="left", padx=4)
+        ttk.Button(
             bar, text=self._t("Turn on/off"), command=self._speed_window_toggle_selected
         ).pack(side="left", padx=4)
         ttk.Button(bar, text=self._t("Remove"), command=self._speed_window_remove_selected).pack(
@@ -101,6 +106,23 @@ class SpeedScheduleMixin:
                 "", "end", iid=win.id,
                 values=(hours, _speed_label(win.limit), self._t("Yes") if win.enabled else self._t("No")),
             )
+
+    def _add_work_hours_window(self) -> None:
+        preset = speed_schedule.work_hours_window(
+            work_start="09:00",
+            work_end="18:00",
+            work_limit=MAX_SPEEDS["1 MB/s"],
+        )
+        windows = self._speed_windows()
+        duplicate = any(
+            window.start_minutes == preset.start_minutes
+            and window.end_minutes == preset.end_minutes
+            for window in windows
+        )
+        if not duplicate:
+            self._speed_windows_save(windows + [preset])
+            self._speed_schedule_fill()
+            self._apply_effective_bandwidth_limit()
 
     def _speed_window_toggle_selected(self) -> None:
         selected = self._speed_schedule_tree.selection()

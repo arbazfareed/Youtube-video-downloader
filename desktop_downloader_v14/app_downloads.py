@@ -301,6 +301,45 @@ class DownloadsMixin:
             messagebox.showerror("Invalid download option", str(error))
             return
 
+        if (
+            source == "direct file"
+            and not torrent_url
+            and cloud_provider == "local"
+            and not proxy_value
+            and browser_cookies == "none"
+            and not custom_headers
+            and (previous_download is None or not self.warn_on_duplicates.get())
+        ):
+            try:
+                from unique_features import (
+                    find_remote_sha256_duplicates,
+                    probe_remote_sha256,
+                )
+
+                remote_sha256 = probe_remote_sha256(url)
+                matches = (
+                    find_remote_sha256_duplicates(
+                        remote_sha256,
+                        self.history.list_records(include_hidden=True),
+                    )
+                    if remote_sha256
+                    else []
+                )
+            except (OSError, sqlite3.Error, ValueError) as error:
+                messagebox.showwarning(
+                    "Fingerprint check unavailable",
+                    f"Could not check saved file fingerprints: {error}\n"
+                    "The download can still be queued.",
+                )
+            else:
+                if matches and not messagebox.askyesno(
+                    "Identical file in history",
+                    "The server's SHA-256 matches this completed file:\n\n"
+                    f"{matches[0].path}\n\nQueue the file anyway?",
+                    default=messagebox.NO,
+                ):
+                    return
+
         destination = (
             Path(tempfile.mkdtemp(prefix="smart-downloader-cloud-"))
             if cloud_provider != "local"

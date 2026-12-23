@@ -250,6 +250,23 @@ class EventsMixin:
                                 Path(integrity_path),
                                 integrity_sha256,
                             )
+                            try:
+                                from unique_features import find_fingerprint_duplicates
+
+                                matches = find_fingerprint_duplicates(
+                                    Path(integrity_path),
+                                    self.history_records,
+                                )
+                                if matches:
+                                    display_detail = (
+                                        f"{display_detail} | Fingerprint duplicate found "
+                                        f"in history: {matches[0].path}"
+                                    )
+                            except (OSError, ValueError) as error:
+                                display_detail = (
+                                    f"{display_detail} | Could not verify duplicate fingerprint: "
+                                    f"{error}"
+                                )
                         checksum = self.verified_checksums.pop(job_id, None)
                         if checksum:
                             algorithm, digest = checksum

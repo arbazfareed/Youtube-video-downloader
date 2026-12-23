@@ -79,3 +79,16 @@ def load(raw: str) -> list[SpeedWindow]:
 
 def dump(windows: list[SpeedWindow]) -> str:
     return json.dumps([asdict(window) for window in windows])
+
+
+def work_hours_window(
+    work_start: str = "09:00",
+    work_end: str = "18:00",
+    work_limit: int | None = 1 * 1024 * 1024,
+) -> SpeedWindow:
+    """Convenience preset for the common 09:00–18:00 work-hours case."""
+    return SpeedWindow(
+        start_minutes=parse_time(work_start),
+        end_minutes=parse_time(work_end),
+        limit=work_limit,
+    )
