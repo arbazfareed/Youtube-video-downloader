@@ -395,6 +395,13 @@ would need a separate application and platform-specific packaging.
   or making API calls, suggest normalized headers and duplicate rows, and
   compare export snapshots. Cleaning assistance is deterministic and local;
   page data is not sent to an external AI service.
+- **Premium platform capabilities:** Batch site processing supports up to
+  5,000 sites with resumable progress and combined CSV/XLSX/Markdown summaries.
+  The REST API accepts optional team keys configured with
+  `SMART_DOWNLOADER_TEAM_KEYS` and reports monthly team usage through
+  `GET /usage`. Team keys can enforce monthly job quotas. Custom activation
+  durations, scheduled monitoring, alerts, branded reports, advanced extraction,
+  OCR, and document workflows use the existing premium feature entitlements.
 - **Scheduled website re-checks:** A repeated scrape normally runs only while
   the app is open. On Windows, open **Scheduled…** and enable **Run repeats
   while the app is closed** to register a per-user Task Scheduler job. The

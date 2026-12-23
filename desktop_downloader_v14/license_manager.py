@@ -32,6 +32,9 @@ KNOWN_FEATURES = (
     "download_productivity",
     "unattended_scheduler",
     "licensing",
+    "api_team_usage",
+    "large_scale_batch",
+    "ocr_document_workflows",
 )
 
 APP_PUBLIC_KEY_PEM = b"""-----BEGIN PUBLIC KEY-----

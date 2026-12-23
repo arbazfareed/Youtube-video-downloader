@@ -29,6 +29,7 @@ from download_engine import (
     parse_custom_headers,
 )
 from handoff import make_qr_png, mobile_handoff_url
+from premium_platform import TeamUsageStore
 try:
     from torrent_engine import is_torrent_url
 except ModuleNotFoundError as error:
@@ -47,6 +48,7 @@ _EXECUTOR = DownloadScheduler(DEFAULT_PARALLEL_DOWNLOADS)
 _JOBS: dict[str, "ApiJob"] = {}
 _JOBS_LOCK = threading.Lock()
 _BANDWIDTH_LIMITER = GlobalBandwidthLimiter()
+_TEAM_USAGE = TeamUsageStore()
 
 
 @asynccontextmanager
@@ -91,6 +93,7 @@ class JobRequest(BaseModel):
 class ApiJob:
     id: str
     request: JobRequest
+    team_name: str = ""
     status: str = "queued"
     progress: float | None = None
     details: str = ""
@@ -115,15 +118,31 @@ class ApiJob:
 
 def _authorized(
     credentials: HTTPAuthorizationCredentials | None = Depends(_SECURITY),
-) -> None:
-    if credentials is None or credentials.scheme.lower() != "bearer" or not hmac.compare_digest(
+) -> str | None:
+    if credentials is not None and credentials.scheme.lower() == "bearer" and hmac.compare_digest(
         credentials.credentials, _TOKEN
     ):
+        return "owner"
+    if credentials is not None and credentials.scheme.lower() == "bearer":
+        from premium_platform import authorize_team_key
+
+        try:
+            team_name, error = authorize_team_key(_TEAM_USAGE, credentials.credentials)
+        except ValueError as team_error:
+            raise HTTPException(status_code=503, detail=str(team_error)) from team_error
+        if team_name is not None:
+            _TEAM_USAGE.add_call(team_name)
+            return team_name
         raise HTTPException(
-            status_code=status.HTTP_401_UNAUTHORIZED,
-            detail="A valid Bearer token is required.",
+            status_code=429 if error and "quota" in error.lower() else 401,
+            detail=error or "A valid Bearer or team API key is required.",
             headers={"WWW-Authenticate": "Bearer"},
         )
+    raise HTTPException(
+        status_code=status.HTTP_401_UNAUTHORIZED,
+        detail="A valid Bearer token or team API key is required.",
+        headers={"WWW-Authenticate": "Bearer"},
+    )
 
 
 def _get_job(job_id: str) -> ApiJob:
@@ -138,6 +157,25 @@ def _check_job_cancelled(job: ApiJob) -> None:
     """Honor API cancellation between download and post-processing stages."""
     if job.cancel_event.is_set():
         raise DownloadCancelled("Download cancelled by user.")
+
+
+def _count_output_bytes(job: ApiJob) -> int:
+    path = Path(job.request.output).expanduser()
+    if path.is_file():
+        try:
+            return path.stat().st_size
+        except OSError:
+            return 0
+    if not path.is_dir():
+        return 0
+    total = 0
+    for item in path.rglob("*"):
+        if item.is_file() and not item.is_symlink():
+            try:
+                total += item.stat().st_size
+            except OSError:
+                continue
+    return total
 
 
 def _run_job(job: ApiJob) -> None:
@@ -223,6 +261,8 @@ def _run_job(job: ApiJob) -> None:
                     f"Upload complete; local staging copy remains at "
                     f"{request.output}: {error}"
                 )
+        if job.team_name:
+            _TEAM_USAGE.add_bytes(job.team_name, _count_output_bytes(job))
         job.status = (
             "partial"
             if extraction_failed or job.details.startswith("Playlist partially complete:")
@@ -317,14 +357,27 @@ def _validate_request(request: JobRequest) -> None:
         raise HTTPException(status_code=422, detail=str(error)) from error
 
 
+@app.get("/usage")
+def usage(team_name: str | None = Depends(_authorized)) -> dict[str, Any]:
+    if team_name and team_name != "owner":
+        return _TEAM_USAGE.snapshot(team_name)
+    return {
+        "month": TeamUsageStore.month(),
+        "teams": _TEAM_USAGE.snapshots(),
+    }
+
+
 @app.get("/jobs", dependencies=[Depends(_authorized)])
 def list_jobs() -> list[dict[str, Any]]:
     with _JOBS_LOCK:
         return [job.public_record() for job in _JOBS.values()]
 
 
-@app.post("/jobs", status_code=status.HTTP_202_ACCEPTED, dependencies=[Depends(_authorized)])
-def create_job(request: JobRequest) -> dict[str, Any]:
+@app.post("/jobs", status_code=status.HTTP_202_ACCEPTED)
+def create_job(
+    request: JobRequest,
+    team_name: str | None = Depends(_authorized),
+) -> dict[str, Any]:
     _validate_request(request)
     if request.cloud_provider.lower() != "local":
         request.output = tempfile.mkdtemp(prefix="smart-downloader-cloud-")
@@ -334,6 +387,15 @@ def create_job(request: JobRequest) -> dict[str, Any]:
     job.resume_event.set()
     with _JOBS_LOCK:
         _JOBS[job.id] = job
+    if team_name and team_name != "owner":
+        from premium_platform import reserve_team_job
+
+        reserved, quota_error = reserve_team_job(_TEAM_USAGE, team_name)
+        if not reserved:
+            with _JOBS_LOCK:
+                _JOBS.pop(job.id, None)
+            raise HTTPException(status_code=429, detail=quota_error)
+        job.team_name = team_name
     _EXECUTOR.submit(job.id, _run_job, job)
     return job.public_record()
 
