@@ -129,6 +129,10 @@ class ExtractionTemplateDialogTests(unittest.TestCase):
                     site_schedule.TASK_ENABLED_KEY, "0",
                 ),
             ) as disable,
+            mock.patch(
+                "license_manager.has_premium_feature",
+                return_value=True,
+            ),
         ):
             SiteDataMixin._site_schedule_window(self.dialog_owner)
             checkbutton = next(

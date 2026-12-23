@@ -1089,7 +1089,12 @@ class SiteDataMixin:
         tree.grid(row=1, column=0, sticky="nsew", padx=12, pady=4)
         bar = ttk.Frame(window)
         bar.grid(row=2, column=0, sticky="e", padx=12, pady=(4, 10))
-        ttk.Button(bar, text=self._t("Alert settings"), command=self._automation_alert_window).pack(side="left", padx=4)
+        if hasattr(self, "_automation_alert_window"):
+            ttk.Button(
+                bar,
+                text=self._t("Alert settings"),
+                command=self._automation_alert_window,
+            ).pack(side="left", padx=4)
         ttk.Button(bar, text=self._t("Run now"), command=self._site_schedule_run_selected).pack(side="left", padx=4)
         ttk.Button(bar, text=self._t("Stop repeating"), command=self._site_schedule_remove_selected).pack(side="left", padx=4)
         ttk.Button(bar, text=self._t("Close"), command=window.destroy).pack(side="left", padx=4)
