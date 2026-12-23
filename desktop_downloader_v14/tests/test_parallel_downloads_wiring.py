@@ -132,6 +132,27 @@ class ParallelDownloadWiringTests(unittest.TestCase):
             self.assertTrue(wait_until(lambda: "0" in self.gates))
         self.assertIsInstance(self.gates["0"], SlotGate)
 
+    def test_job_priority_is_passed_to_the_scheduler(self):
+        register_job(self.app, "priority")
+        self.app.download_options["priority"]["job_priority"] = "Urgent"
+        with (
+            patch("app_downloads.download_url", side_effect=lambda *a, **k: "saved"),
+            patch.object(
+                self.app.download_scheduler,
+                "submit",
+                wraps=self.app.download_scheduler.submit,
+            ) as submit,
+        ):
+            self.app._submit_download("priority")
+            self.app._download_futures["priority"].result(timeout=3)
+        self.assertTrue(
+            any(
+                call.kwargs.get("priority") == "Urgent"
+                for call in submit.call_args_list
+            ),
+            "urgent job priority was not passed to the scheduler",
+        )
+
     def test_background_tasks_are_not_blocked_by_running_downloads(self):
         with patch("app_downloads.download_url", side_effect=self.fake_download):
             for index in range(3):

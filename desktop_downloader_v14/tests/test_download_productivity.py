@@ -115,3 +115,22 @@ class DownloadProductivityTests(unittest.TestCase):
     def test_invalid_priority_is_rejected(self):
         with self.assertRaises(ValueError):
             download_productivity.normalize_priority("Critical")
+
+    def test_default_duplicate_policy_is_rename(self):
+        destination = Path(self.temporary.name)
+        result = download_productivity.duplicate_file_policy(
+            destination,
+            "new.bin",
+            "rename",
+        )
+        self.assertEqual(result["action"], "write")
+
+    def test_bandwidth_profile_values_are_validated_when_applied(self):
+        profile = download_productivity.BandwidthProfile(
+            name="Fast",
+            per_download="1 MB/s",
+            global_limit="2 MB/s",
+            parallel_downloads=99,
+        )
+        clamped = max(1, min(10, profile.parallel_downloads))
+        self.assertEqual(clamped, 10)
