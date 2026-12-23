@@ -131,6 +131,26 @@ class ParallelLimitTests(unittest.TestCase):
         self.assertTrue(started_second.wait(2), "second download waited for the first one's callback")
         callback_release.set()
 
+    def test_high_priority_queued_download_starts_before_normal(self):
+        scheduler = DownloadScheduler(1)
+        release = threading.Event()
+        order = []
+
+        def job(name):
+            order.append(name)
+            if name == "first":
+                release.wait(5)
+
+        first = scheduler.submit("first", job, "first")
+        normal = scheduler.submit("normal", job, "normal")
+        urgent = scheduler.submit("urgent", job, "urgent", priority="Urgent")
+        time.sleep(0.1)
+        release.set()
+        for future in (first, normal, urgent):
+            future.result(timeout=5)
+        self.assertEqual(order[0], "first")
+        self.assertEqual(order.index("urgent"), 1)
+
 
 class CancelAndShutdownTests(unittest.TestCase):
     def test_cancelling_a_queued_download_skips_it_and_keeps_counts_right(self):

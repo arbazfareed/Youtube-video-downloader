@@ -337,6 +337,9 @@ class UiMixin:
             label="Add several links", command=self.open_batch_dialog,
         )
         self.tools_menu.add_command(
+            label="Download productivity…", command=self.open_download_productivity_window,
+        )
+        self.tools_menu.add_command(
             label="Download an image sequence", command=self.open_sequence_dialog,
         )
         self.tools_menu.add_command(

@@ -217,6 +217,7 @@ class QueueMixin:
                 "browser_cookies", "geo_bypass_country", "auto_extract", "cloud_provider", "cloud_folder",
                 "playlist_items",
                 "integrity_path", "integrity_sha256", "custom_headers",
+                "job_priority", "duplicate_file_policy", "filename_template",
             )
             if key in options
         }

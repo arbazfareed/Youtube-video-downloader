@@ -77,9 +77,10 @@ from app_ui import UiMixin
 from app_channel_watch import ChannelWatchMixin
 from app_speed_schedule import SpeedScheduleMixin
 from app_filename_template import FilenameTemplateMixin
+from app_download_productivity import DownloadProductivityMixin
 from download_scheduler import DEFAULT_PARALLEL_DOWNLOADS, DownloadScheduler
 
-class DownloaderApp(UiMixin, ThemeMixin, PreferencesMixin, QueueMixin, DownloadsMixin, MediaMixin, EventsMixin, SiteDataMixin, SiteBatchMixin, SiteRulesMixin, SiteHistoryMixin, FitPlannerMixin, WifiMixin, VideoEditMixin, ChannelWatchMixin, SpeedScheduleMixin, FilenameTemplateMixin):
+class DownloaderApp(UiMixin, ThemeMixin, PreferencesMixin, QueueMixin, DownloadsMixin, MediaMixin, EventsMixin, SiteDataMixin, SiteBatchMixin, SiteRulesMixin, SiteHistoryMixin, FitPlannerMixin, WifiMixin, VideoEditMixin, ChannelWatchMixin, SpeedScheduleMixin, FilenameTemplateMixin, DownloadProductivityMixin):
     def open_wifi_autoconnect_manager(self) -> None:
         """Manage automatic connection for saved Wi-Fi profiles without blocking the UI."""
         if not wifi_autoconnect_manager.platform.system() == "Windows":

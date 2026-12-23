@@ -31,6 +31,7 @@ from app_support import (
     MAX_SPEEDS,
 )
 from link_compatibility import normalize_link_text, split_pasted_links
+import download_productivity
 
 class DownloadsMixin:
     @staticmethod
@@ -169,6 +170,21 @@ class DownloadsMixin:
             return
         url = normalize_link_text(url)
         selected_destination = Path(self.destination.get()).expanduser()
+        try:
+            from license_manager import has_premium_feature
+            import download_productivity
+            if has_premium_feature(self.history, "download_productivity"):
+                rules = download_productivity.load_organization_rules(self.history)
+                organized_destination, _rule_name = download_productivity.organization_destination(
+                    rules,
+                    url=url,
+                    mode=self.mode.get(),
+                )
+                if organized_destination is not None:
+                    organized_destination.mkdir(parents=True, exist_ok=True)
+                    selected_destination = organized_destination
+        except (OSError, ValueError):
+            pass
         provider_setting = getattr(self, "cloud_provider", None)
         provider_label = provider_setting.get() if provider_setting else "Local folder"
         cloud_folder_setting = getattr(self, "cloud_folder", None)
@@ -350,6 +366,12 @@ class DownloadsMixin:
             if getattr(self, "subtitle_languages", None)
             else "en,hi",
             "filename_template": self._filename_template(),
+            "job_priority": download_productivity.get_job_priority(
+                self.history, job_id
+            ),
+            "duplicate_file_policy": self.history.get_setting(
+                "duplicate_file_policy", "rename"
+            ),
         }
         self.history.set_setting("retry_attempts", str(retry_policy.attempts))
         self.history.set_setting("retry_base_delay", str(retry_policy.base_delay))
@@ -403,7 +425,14 @@ class DownloadsMixin:
             engine_resume_event = scheduler.gate(job_id, resume_event)
 
             def submit(fn, *args, **kwargs):
-                return scheduler.submit(job_id, fn, *args, **kwargs)
+                priority = options.get("job_priority", "Normal")
+                return scheduler.submit(
+                    job_id,
+                    fn,
+                    *args,
+                    priority=priority,
+                    **kwargs,
+                )
         else:
             engine_resume_event = resume_event
             submit = self.executor.submit
